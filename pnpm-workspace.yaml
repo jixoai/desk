@@ -1,4 +1,6 @@
 packages:
-  - packages/*
+  - 'packages/*'
+
+# 允许执行安装期构建脚本的依赖（pnpm 默认拦截，未声明时 CI 会报 ERR_PNPM_IGNORED_BUILDS）
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: true
