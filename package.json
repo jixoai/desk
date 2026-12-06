@@ -4,8 +4,8 @@
   "packageManager": "pnpm@12.6.0",
   "engines": { "node": ">=22" },
   "scripts": {
-    "build": "pnpm -r --filter './packages/*' build",
-    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm --filter @gaubee/devices-shared build && pnpm --filter @gaubee/devices-web build && pnpm --filter @gaubee/devices build && pnpm --filter @gaubee/devices-relay build",
+    "typecheck": "pnpm --filter @gaubee/devices-shared build && pnpm -r typecheck",
     "test": "pnpm -r --if-present test",
     "dev:web": "pnpm --filter @gaubee/devices-web dev",
     "relay": "pnpm --filter @gaubee/devices-relay start",

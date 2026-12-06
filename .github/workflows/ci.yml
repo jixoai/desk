@@ -17,6 +17,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # 依赖包先有 dist 才能被其它包解析（clean checkout 下没有构建产物）
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
