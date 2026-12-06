@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------ */
+/* 设计变量：浅色 / 深色（跟随 prefers-color-scheme）                   */
+/* ------------------------------------------------------------------ */
+
+:root {
+  color-scheme: light;
+
+  --gd-canvas: #f7f7f8;
+  --gd-surface: #ffffff;
+  --gd-muted: #f1f1f3;
+  --gd-border: #e5e5e8;
+  --gd-border-strong: #d4d4d9;
+  --gd-fg: #17171a;
+  --gd-fg-muted: #55555e;
+  --gd-fg-subtle: #8a8a94;
+
+  --gd-primary: #17171a;
+  --gd-primary-hover: #2c2c33;
+  --gd-primary-fg: #fbfbfc;
+
+  --gd-accent: #2f6fed;
+  --gd-success: #14804a;
+  --gd-danger: #d1242f;
+  --gd-danger-hover: #b31e28;
+  --gd-danger-fg: #ffffff;
+
+  --gd-overlay: rgb(247 247 248 / 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --gd-canvas: #0a0a0c;
+    --gd-surface: #121215;
+    --gd-muted: #1b1b20;
+    --gd-border: #26262c;
+    --gd-border-strong: #3a3a42;
+    --gd-fg: #f2f2f4;
+    --gd-fg-muted: #a3a3ad;
+    --gd-fg-subtle: #70707a;
+
+    --gd-primary: #f2f2f4;
+    --gd-primary-hover: #dcdce1;
+    --gd-primary-fg: #131316;
+
+    --gd-accent: #6b9bff;
+    --gd-success: #3fb950;
+    --gd-danger: #f2686e;
+    --gd-danger-hover: #f0525a;
+    --gd-danger-fg: #1a1a1c;
+
+    --gd-overlay: rgb(10 10 12 / 0.5);
+  }
+}
+
+@theme {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+}
+
+@theme inline {
+  --color-canvas: var(--gd-canvas);
+  --color-surface: var(--gd-surface);
+  --color-muted: var(--gd-muted);
+  --color-border: var(--gd-border);
+  --color-border-strong: var(--gd-border-strong);
+  --color-fg: var(--gd-fg);
+  --color-fg-muted: var(--gd-fg-muted);
+  --color-fg-subtle: var(--gd-fg-subtle);
+  --color-primary: var(--gd-primary);
+  --color-primary-hover: var(--gd-primary-hover);
+  --color-primary-fg: var(--gd-primary-fg);
+  --color-accent: var(--gd-accent);
+  --color-success: var(--gd-success);
+  --color-danger: var(--gd-danger);
+  --color-danger-hover: var(--gd-danger-hover);
+  --color-danger-fg: var(--gd-danger-fg);
+}
+
+/* ------------------------------------------------------------------ */
+/* 基础样式                                                             */
+/* ------------------------------------------------------------------ */
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: var(--gd-canvas);
+    color: var(--gd-fg);
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+      "Helvetica Neue", Arial, sans-serif;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  #root {
+    min-height: 100dvh;
+  }
+
+  /* 键盘焦点清晰可见；文本输入框改用边框 + ring，避免双重描边 */
+  :focus-visible {
+    outline: 2px solid var(--gd-accent);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--gd-accent) 24%, transparent);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 动效与图层                                                           */
+/* ------------------------------------------------------------------ */
+
+@keyframes gd-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes gd-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes gd-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.gd-overlay {
+  background: var(--gd-overlay);
+  -webkit-backdrop-filter: blur(5px) contrast(0.9);
+  backdrop-filter: blur(5px) contrast(0.9);
+  animation: gd-fade-in 140ms ease-out;
+}
+
+.gd-dialog-panel {
+  animation: gd-pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow:
+    0 1px 2px -1px rgb(0 0 0 / 0.06),
+    0 16px 40px -16px rgb(0 0 0 / 0.18);
+}
+
+.gd-toast {
+  animation: gd-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow:
+    0 1px 2px -1px rgb(0 0 0 / 0.06),
+    0 12px 32px -14px rgb(0 0 0 / 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  .gd-dialog-panel {
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.3),
+      0 20px 44px -16px rgb(0 0 0 / 0.65);
+  }
+
+  .gd-toast {
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.3),
+      0 12px 32px -14px rgb(0 0 0 / 0.6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

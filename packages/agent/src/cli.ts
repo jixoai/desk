@@ -1,0 +1,265 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync } from 'node:fs';
+import { arch, hostname, platform, release } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import type { AgentHello } from '@gaubee/devices-shared';
+import { loadConfig, requireConfig } from './config.js';
+import { daemonStatus, removePidFile, startDaemon, stopDaemon, writePidFile } from './daemon.js';
+import { runDoctor } from './doctor.js';
+import { ensureEngine } from './engine.js';
+import { enrollDevice } from './enroll.js';
+import { runLan } from './lan.js';
+import { bold, createLogger, dim, green, red, yellow } from './log.js';
+import { logPath } from './paths.js';
+import { screenRelayStatus } from './screen-relay.js';
+import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
+import { TunnelClient } from './tunnel.js';
+import { packageVersion } from './version.js';
+
+const log = createLogger('devices');
+
+const HELP = `${bold('Gaubee Devices')} — 注册设备并通过浏览器远程控制 (基于 screen-relay)
+
+${bold('用法')}
+  devices <命令> [参数]
+
+${bold('命令')}
+  enroll <serverUrl> --code <CODE> [--name 名称]   把本机注册到 relay
+  up [-d] [--port 8080]                            启动 screen-relay 并连接 relay（默认前台）
+  down                                             停止后台 agent 与 screen-relay
+  status [--json]                                  查看注册/在线/会话状态
+  lan [--port 8080] [--proxy-port 8081] [--json]   局域网直连（无需 relay、无需证书）
+  doctor [--json] [--open]                         自检：依赖、权限、连通性
+  service install|uninstall|status                 开机自启 / 后台常驻
+  logs [-n 50]                                     查看后台日志
+  version                                          版本号
+
+${bold('示例')}
+  npx @gaubee/devices enroll https://devices.gaubee.com --code ABCDE-FGHJK
+  devices up -d
+  devices lan
+
+${dim('macOS 首次使用需授予「屏幕与系统音频录制」和「辅助功能」权限（devices doctor --open）。')}`;
+
+interface Parsed {
+  command: string | undefined;
+  positionals: string[];
+  flags: Record<string, string | boolean>;
+}
+
+function parse(argv: string[]): Parsed {
+  const flags: Record<string, string | boolean> = {};
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') { positionals.push(...argv.slice(i + 1)); break; }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      if (eq !== -1) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        continue;
+      }
+      const name = arg.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('-')) { flags[name] = next; i++; }
+      else flags[name] = true;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      const short = arg.slice(1);
+      if (short === 'd') flags.detach = true;
+      else if (short === 'h') flags.help = true;
+      else if (short === 'n') {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('-')) { flags.n = next; i++; } else flags.n = true;
+      } else flags[short] = true;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  return { command: positionals.shift(), positionals, flags };
+}
+
+function numberFlag(flags: Record<string, string | boolean>, name: string, fallback: number): number {
+  const raw = flags[name];
+  if (raw === undefined || raw === true) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`--${name} 需要正整数`);
+  return value;
+}
+
+function tailLines(path: string, count: number): string[] {
+  if (!existsSync(path)) return [];
+  const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
+  return lines.slice(-count);
+}
+
+async function cmdEnroll(serverUrl: string | undefined, flags: Parsed['flags']): Promise<number> {
+  if (!serverUrl) throw new Error('用法: devices enroll <serverUrl> --code <CODE> [--name 名称]');
+  if (typeof flags.code !== 'string') throw new Error('缺少 --code <CODE>（在控制台「添加设备」里生成）');
+  const name = typeof flags.name === 'string' ? flags.name : undefined;
+  const data = await enrollDevice({ serverUrl, code: flags.code, name }, log);
+  console.log('');
+  log.info(`设备名: ${data.device.name}`);
+  log.info(`控制地址: ${data.viewerHost}`);
+  console.log('');
+  console.log('  下一步：');
+  console.log(`    ${bold('devices up -d')}            后台运行并连接 relay`);
+  console.log(`    ${bold('devices service install')}   开机自启（推荐）`);
+  console.log(`    ${bold('devices lan')}               局域网直连模式`);
+  console.log('');
+  return 0;
+}
+
+async function cmdUp(flags: Parsed['flags']): Promise<number> {
+  const detach = flags.detach === true || flags.d === true;
+  if (detach) {
+    const status = startDaemon(log);
+    log.info(`已在后台启动 (pid ${status.pid})`);
+    log.info(`查看日志: devices logs`);
+    return 0;
+  }
+  const config = requireConfig();
+  const port = numberFlag(flags, 'port', 8080);
+  const engine = await ensureEngine({ port }, log);
+  log.info(`screen-relay 就绪: 127.0.0.1:${engine.port}${engine.token ? '（已生成 token）' : ''}`);
+
+  writePidFile(process.pid);
+  const hello: AgentHello = {
+    type: 'hello',
+    slug: config.slug,
+    name: config.name,
+    platform: platform(),
+    arch: arch(),
+    hostname: hostname(),
+    agentVersion: packageVersion(),
+  };
+
+  let stopping = false;
+  const tunnel = new TunnelClient({
+    serverUrl: config.serverUrl,
+    deviceToken: config.token,
+    enginePort: engine.port,
+    getEngineToken: () => engine.token,
+    hello,
+    log,
+    onFatal: (message) => { log.error(message); shutdown(1); },
+  });
+
+  function shutdown(code: number): void {
+    if (stopping) return;
+    stopping = true;
+    tunnel.stop();
+    removePidFile();
+    process.exit(code);
+  }
+
+  process.once('SIGINT', () => { log.info('收到 SIGINT，正在退出…'); shutdown(0); });
+  process.once('SIGTERM', () => { log.info('收到 SIGTERM，正在退出…'); shutdown(0); });
+
+  tunnel.start();
+  log.info(`设备: ${bold(config.name)} (${config.slug})`);
+  log.info(`控制入口: ${config.viewerHost}`);
+  if (process.env.DEVICES_DAEMON !== '1') {
+    log.info(dim('前台运行中，Ctrl-C 退出；后台常驻用 devices up -d'));
+  }
+  await new Promise<void>(() => { /* 常驻 */ });
+  return 0;
+}
+
+async function cmdStatus(flags: Parsed['flags']): Promise<number> {
+  const config = loadConfig();
+  const daemon = daemonStatus();
+  const session = await screenRelayStatus();
+  let relayOk: boolean | null = null;
+  if (config) {
+    try {
+      const response = await fetch(`${config.serverUrl}/api/health`, { signal: AbortSignal.timeout(6000) });
+      relayOk = response.ok;
+    } catch { relayOk = false; }
+  }
+  const report = {
+    version: packageVersion(),
+    enrolled: Boolean(config),
+    device: config ? { name: config.name, slug: config.slug, serverUrl: config.serverUrl, viewerHost: config.viewerHost } : null,
+    daemon,
+    session: session ? { state: session.state, port: session.port, url: session.url } : null,
+    relayReachable: relayOk,
+  };
+  if (flags.json === true) {
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    return 0;
+  }
+  console.log('');
+  console.log(`  ${bold('Gaubee Devices')} ${dim('v' + report.version)}`);
+  console.log('');
+  if (config) {
+    console.log(`  设备          ${config.name} (${config.slug})`);
+    console.log(`  控制地址      ${config.viewerHost}`);
+    console.log(`  relay         ${config.serverUrl} ${relayOk === null ? '' : relayOk ? green('可达') : red('不可达')}`);
+  } else {
+    console.log(`  设备          ${yellow('未注册 — devices enroll <serverUrl> --code <CODE>')}`);
+  }
+  console.log(`  后台 agent    ${daemon.running ? green(`运行中 (pid ${daemon.pid})`) : dim('未运行')}`);
+  console.log(`  screen-relay  ${session ? `${session.state} :${session.port ?? '?'}` : dim('未启动')}`);
+  console.log('');
+  return 0;
+}
+
+async function cmdLan(flags: Parsed['flags']): Promise<number> {
+  const port = numberFlag(flags, 'port', 8080);
+  const proxyPort = numberFlag(flags, 'proxy-port', port + 1);
+  const bind = typeof flags.bind === 'string' ? flags.bind : '0.0.0.0';
+  await runLan({ port, proxyPort, bind, json: flags.json === true, log }, log);
+  return 0;
+}
+
+async function cmdLogs(flags: Parsed['flags']): Promise<number> {
+  const count = numberFlag(flags, 'n', 80);
+  const lines = tailLines(logPath(), count);
+  if (lines.length === 0) { log.info(`暂无日志（${logPath()}）`); return 0; }
+  console.log(lines.join('\n'));
+  return 0;
+}
+
+function cmdService(action: string | undefined): number {
+  if (action === 'install') { serviceInstall(log); return 0; }
+  if (action === 'uninstall') { serviceUninstall(log); return 0; }
+  if (action === 'status') { console.log(serviceStatus()); return 0; }
+  throw new Error('用法: devices service install|uninstall|status');
+}
+
+async function cmdDoctor(flags: Parsed['flags']): Promise<number> {
+  return runDoctor({ json: flags.json === true, open: flags.open === true, port: numberFlag(flags, 'port', 8080) }, log);
+}
+
+export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+  const parsed = parse(argv);
+  if (parsed.flags.help === true || parsed.flags.h === true || parsed.command === undefined || parsed.command === 'help') {
+    console.log(HELP);
+    return 0;
+  }
+  switch (parsed.command) {
+    case 'version': console.log(packageVersion()); return 0;
+    case 'enroll': return cmdEnroll(parsed.positionals[0], parsed.flags);
+    case 'up': return cmdUp(parsed.flags);
+    case 'down': await stopDaemon(log); return 0;
+    case 'status': return cmdStatus(parsed.flags);
+    case 'lan': return cmdLan(parsed.flags);
+    case 'doctor': return cmdDoctor(parsed.flags);
+    case 'service': return cmdService(parsed.positionals[0]);
+    case 'logs': return cmdLogs(parsed.flags);
+    default: throw new Error(`未知命令: ${parsed.command}（devices --help）`);
+  }
+}
+
+const isEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]!).href;
+if (isEntry) {
+  main()
+    .then((code) => process.exit(code))
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(red('错误: ') + message);
+      process.exit(1);
+    });
+}

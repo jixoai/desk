@@ -1,0 +1,121 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  buildCookie, parseCookies, VIEW_COOKIE, VIEW_COOKIE_TTL_MS, verifyViewerCookie, verifyViewerTicket, viewerCookieValue,
+} from './auth.js';
+import type { RelayContext } from './context.js';
+
+function htmlPage(status: number, title: string, message: string, link?: { href: string; label: string }): { status: number; body: string } {
+  const anchor = link ? `<p><a href="${link.href}">${link.label}</a></p>` : '';
+  return {
+    status,
+    body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<title>${title}</title><body style="font:15px/1.7 system-ui,-apple-system,'PingFang SC',sans-serif;max-width:560px;margin:15vh auto;padding:0 24px;color:#111;background:#fff">` +
+      `<h1 style="font-size:20px;margin:0 0 12px">${title}</h1><p style="color:#555;margin:0 0 16px">${message}</p>${anchor}</body>`,
+  };
+}
+
+function sendPage(res: ServerResponse, page: { status: number; body: string }, extraHeaders: Record<string, string> = {}): void {
+  res.writeHead(page.status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-frame-options': 'DENY',
+    ...extraHeaders,
+  });
+  res.end(page.body);
+}
+
+function cookieOptions(ctx: RelayContext) {
+  return { secure: ctx.config.viewerScheme === 'https', maxAge: VIEW_COOKIE_TTL_MS };
+}
+
+/** 构造转发给 agent 的原始请求头。 */
+export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean }): Buffer {
+  const strip = new Set(['connection', 'keep-alive', 'proxy-connection', 'te']);
+  if (!options.keepUpgrade) {
+    strip.add('upgrade');
+    strip.add('transfer-encoding');
+  }
+  const lines: string[] = [`${req.method} ${req.url} HTTP/1.1`];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    const name = req.rawHeaders[i]!;
+    const value = req.rawHeaders[i + 1]!;
+    if (strip.has(name.toLowerCase())) continue;
+    lines.push(`${name}: ${value}`);
+  }
+  // WS 握手必须保留 Upgrade 语义；普通 HTTP 一律短连接，简化 stream 生命周期。
+  lines.push(options.keepUpgrade ? 'Connection: Upgrade' : 'Connection: close');
+  return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
+}
+
+/**
+ * viewer 域下的所有流量：鉴权（cookie）后把原始字节隧道给设备。
+ */
+export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const device = ctx.store.findDeviceBySlug(slug);
+  if (!device) {
+    sendPage(res, htmlPage(404, '设备不存在', `没有找到 ${slug} 对应的设备，可能在控制台已被删除。`));
+    return;
+  }
+
+  if (url.pathname === '/__auth') {
+    const ticket = url.searchParams.get('t') ?? '';
+    const deviceId = verifyViewerTicket(ctx.config.cookieSecret, ticket);
+    if (deviceId !== device.id) {
+      sendPage(res, htmlPage(401, '链接无效或已过期', '请回到控制台重新点击「控制」。'));
+      return;
+    }
+    const cookie = buildCookie(VIEW_COOKIE, viewerCookieValue(ctx.config.cookieSecret, device.id), cookieOptions(ctx));
+    res.writeHead(302, { location: '/', 'set-cookie': cookie, 'cache-control': 'no-store' });
+    res.end();
+    return;
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  if (!verifyViewerCookie(ctx.config.cookieSecret, device.id, cookies[VIEW_COOKIE])) {
+    sendPage(res, htmlPage(401, '需要鉴权', '这个页面只能在登录控制台后通过「控制」按钮打开，链接会过期。', { href: ctx.config.appOrigin, label: '打开控制台' }));
+    return;
+  }
+
+  const tunnel = ctx.tunnels.get(device.id);
+  if (!tunnel || !tunnel.alive) {
+    sendPage(res, htmlPage(503, '设备离线', `${device.name} 当前不在线。请在设备上运行 devices up 或 devices service install。`, { href: ctx.config.appOrigin, label: '打开控制台' }));
+    return;
+  }
+
+  const socket = req.socket;
+  socket.setTimeout(0);
+  socket.setNoDelay(true);
+  ctx.log.debug(`viewer ${slug} ${req.method} ${req.url}`);
+  const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: false }), socket);
+  if (streamId === null) {
+    sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
+    return;
+  }
+  req.on('data', (chunk: Buffer) => tunnel.sendData(streamId, chunk));
+}
+
+/** viewer 域下的 WebSocket 升级：鉴权后原样转发握手，然后双向裸管道。 */
+export function handleViewerUpgrade(ctx: RelayContext, slug: string, req: IncomingMessage, socket: import('node:net').Socket, head: Buffer): void {
+  const reject = (status: string, message: string) => {
+    socket.write(`HTTP/1.1 ${status}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(message)}\r\nconnection: close\r\n\r\n${message}`);
+    socket.destroy();
+  };
+  const device = ctx.store.findDeviceBySlug(slug);
+  if (!device) { reject('404 Not Found', 'device not found'); return; }
+  const cookies = parseCookies(req.headers.cookie);
+  if (!verifyViewerCookie(ctx.config.cookieSecret, device.id, cookies[VIEW_COOKIE])) { reject('401 Unauthorized', 'unauthorized'); return; }
+  const origin = req.headers.origin;
+  if (origin && origin !== `${ctx.config.viewerScheme}://${slug}.${ctx.config.viewerDomain}${ctx.config.viewerPortSuffix}`) {
+    reject('403 Forbidden', 'cross-origin websocket rejected'); return;
+  }
+  const tunnel = ctx.tunnels.get(device.id);
+  if (!tunnel || !tunnel.alive) { reject('503 Service Unavailable', 'device offline'); return; }
+
+  socket.setTimeout(0);
+  socket.setNoDelay(true);
+  const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: true }), socket);
+  if (streamId === null) { reject('503 Service Unavailable', 'device offline'); return; }
+  if (head.length > 0) tunnel.sendData(streamId, head);
+  socket.on('data', (chunk: Buffer) => tunnel.sendData(streamId, chunk));
+  socket.on('close', () => tunnel.closeStream(streamId));
+}

@@ -1,0 +1,114 @@
+import net from 'node:net';
+import type { Logger } from './log.js';
+import { rewriteRequestHead } from './rewrite.js';
+
+export interface LocalProxyOptions {
+  listenHost: string;
+  listenPort: number;
+  enginePort: number;
+  getEngineToken: () => string | null;
+  /** 局域网访问密钥：通过 ?key= 换取 cookie。 */
+  key: string;
+  log: Logger;
+}
+
+const HEAD_LIMIT = 64 * 1024;
+const COOKIE_NAME = 'gd_lan';
+
+function findHeadEnd(buf: Buffer): number {
+  return buf.indexOf('\r\n\r\n');
+}
+
+function headerValue(head: string, name: string): string | null {
+  for (const line of head.split('\r\n')) {
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    if (line.slice(0, idx).trim().toLowerCase() === name) return line.slice(idx + 1).trim();
+  }
+  return null;
+}
+
+function hasValidCookie(head: string, key: string): boolean {
+  const cookie = headerValue(head, 'cookie');
+  if (!cookie) return false;
+  for (const part of cookie.split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name === COOKIE_NAME && rest.join('=') === key) return true;
+  }
+  return false;
+}
+
+function unauthorized(): Buffer {
+  const body = '<!doctype html><meta charset="utf-8"><title>Gaubee Devices</title>' +
+    '<body style="font:14px/1.6 system-ui;padding:48px;max-width:520px;margin:auto">' +
+    '<h1 style="font-size:18px">需要访问密钥</h1>' +
+    '<p style="color:#555">请使用 <code>devices lan</code> 打印的完整链接（包含 <code>?key=</code>）。</p></body>';
+  return Buffer.from('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\nConnection: close\r\n\r\n' + body, 'utf8');
+}
+
+function redirectWithCookie(key: string): Buffer {
+  return Buffer.from(`HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: ${COOKIE_NAME}=${key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, 'utf8');
+}
+
+/**
+ * 局域网直连代理。
+ *
+ * engine 只认回环 Host，因此不能直接 --bind 0.0.0.0 给别的机器用（会 403）。
+ * 这个代理监听局域网地址，做三件事：cookie 鉴权、Host 改写成回环、注入 engine token。
+ */
+export function startLocalProxy(options: LocalProxyOptions): net.Server {
+  const { log } = options;
+  const server = net.createServer((client) => {
+    let head = Buffer.alloc(0);
+    const onData = (chunk: Buffer) => {
+      head = Buffer.concat([head, chunk]);
+      const end = findHeadEnd(head);
+      if (end === -1) {
+        if (head.length > HEAD_LIMIT) client.destroy();
+        return;
+      }
+      client.off('data', onData);
+      const headText = head.subarray(0, end).toString('latin1');
+      const rest = head.subarray(end);
+      const [requestLine = ''] = headText.split('\r\n');
+      const [method = 'GET', target = '/'] = requestLine.split(' ');
+
+      // ?key= 换 cookie
+      try {
+        const url = new URL(target, 'http://local');
+        const key = url.searchParams.get('key');
+        if (key) {
+          if (key !== options.key) { client.end(unauthorized()); return; }
+          client.end(redirectWithCookie(options.key));
+          return;
+        }
+      } catch { /* ignore */ }
+
+      if (!hasValidCookie(headText, options.key)) { client.end(unauthorized()); return; }
+
+      const rewritten = rewriteRequestHead(Buffer.from(headText + '\r\n\r\n', 'latin1'), {
+        token: options.getEngineToken(),
+        hostOverride: `127.0.0.1:${options.enginePort}`,
+        stripOrigin: true,
+      });
+      const upstream = net.connect({ host: '127.0.0.1', port: options.enginePort }, () => {
+        upstream.write(rewritten);
+        if (rest.length) upstream.write(rest);
+        client.pipe(upstream).pipe(client);
+      });
+      upstream.on('error', (error) => {
+        log.debug(`local proxy upstream error: ${error.message}`);
+        if (!client.destroyed) client.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+      });
+      client.on('error', () => upstream.destroy());
+      upstream.on('close', () => { if (!client.destroyed) client.destroy(); });
+      client.on('close', () => upstream.destroy());
+      void method;
+    };
+    client.on('data', onData);
+    client.on('error', () => {});
+  });
+  server.on('error', (error) => log.error(`局域网代理启动失败: ${error.message}`));
+  server.listen(options.listenPort, options.listenHost);
+  return server;
+}

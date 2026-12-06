@@ -1,0 +1,14 @@
+{
+  "name": "gaubee-devices",
+  "private": true,
+  "packageManager": "pnpm@10.0.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "pnpm -r --filter './packages/*' build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "dev:web": "pnpm --filter @gaubee/devices-web dev",
+    "relay": "pnpm --filter @gaubee/devices-relay start",
+    "agent": "pnpm --filter @gaubee/devices exec tsx src/cli.ts"
+  }
+}

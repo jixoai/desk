@@ -1,0 +1,29 @@
+# 部署到 /opt/devices/
+#   docker compose up -d --build
+services:
+  relay:
+    image: gaubee-devices-relay:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-node:22-alpine}
+    container_name: devices-relay
+    restart: unless-stopped
+    ports:
+      # 只绑回环：TLS 与路由由宿主机 edge nginx 负责
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - ../data:/data
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:-https://devices.gaubee.com}
+      VIEWER_DOMAIN: ${VIEWER_DOMAIN:-gaubee.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?必须在 .env 里设置 ADMIN_PASSWORD}
+      COOKIE_SECRET: ${COOKIE_SECRET:-}
+      PORT: "18080"
+      DATA_DIR: /data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

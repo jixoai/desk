@@ -1,0 +1,32 @@
+{
+  "name": "@gaubee/devices",
+  "version": "0.1.0",
+  "description": "Register a device with your Gaubee Devices relay and control it from the browser. Also exposes screen-relay on the LAN.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Gaubee/devices.git", "directory": "packages/agent" },
+  "homepage": "https://github.com/Gaubee/devices#readme",
+  "bugs": { "url": "https://github.com/Gaubee/devices/issues" },
+  "publishConfig": { "access": "public" },
+  "keywords": ["remote-desktop", "screen-relay", "webrtc", "tunnel", "self-hosted"],
+  "type": "module",
+  "bin": { "devices": "./dist/cli.js" },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@gaubee/devices-shared": "workspace:*",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.7.2"
+  }
+}
