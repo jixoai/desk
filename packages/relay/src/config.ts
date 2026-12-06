@@ -19,6 +19,8 @@ export interface RelayConfig {
   viewerPortSuffix: string;
   /** 除 appHost 外，还视为控制面的 Host（如内网 IP、调试别名）。 */
   extraAppHosts: ReadonlySet<string>;
+  /** 若非空，则把 viewer 的 server_name 片段写到该路径（供宿主机 nginx 同步）。 */
+  serverNamesPath: string;
   cookieSecret: string;
   /** 启动时用 ADMIN_PASSWORD（或首次生成）算好的 scrypt 摘要 */
   adminPasswordHash: string;
@@ -120,6 +122,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     viewerScheme,
     viewerPortSuffix,
     extraAppHosts,
+    serverNamesPath: env.NGINX_SERVER_NAMES || '',
     cookieSecret: resolveCookieSecret(env, dataDir),
     adminPasswordHash: hashPassword(resolveAdminPassword(env, dataDir)),
     reservedSlugs: reserved,

@@ -6,6 +6,7 @@ import {
   buildCookie, clearCookie, parseCookies, SESSION_COOKIE, signSession, signViewerTicket, verifySession,
 } from './auth.js';
 import type { RelayContext } from './context.js';
+import { writeServerNames } from './nginx.js';
 
 const MAX_BODY = 64 * 1024;
 
@@ -131,6 +132,7 @@ export async function handleApi(ctx: RelayContext, req: IncomingMessage, res: Se
       viewerHost: viewerHost(ctx.config, device.slug),
       serverUrl: ctx.config.appOrigin,
     };
+    writeServerNames(ctx.config, ctx.store.devices());
     ctx.log.info(`新设备注册: ${device.name} (${device.slug}) from ${body.hostname ?? '?'}`);
     sendJson(res, 200, response);
     return true;
@@ -179,6 +181,7 @@ export async function handleApi(ctx: RelayContext, req: IncomingMessage, res: Se
       const tunnel = ctx.tunnels.get(device.id);
       if (tunnel) tunnel.terminate();
       ctx.store.deleteDevice(device.id);
+      writeServerNames(ctx.config, ctx.store.devices());
       sendJson(res, 204, null);
       return true;
     }

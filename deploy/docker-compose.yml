@@ -1,17 +1,12 @@
-# 部署到 /opt/devices/
-#   docker compose up -d --build
+# 部署在服务器 /opt/devices/
+# 镜像由 deploy.sh 在本地组装运行时目录后、在服务器上 docker build 得到（无需在构建期联网装依赖）。
 services:
   relay:
     image: gaubee-devices-relay:latest
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      args:
-        BASE_IMAGE: ${BASE_IMAGE:-node:22-alpine}
     container_name: devices-relay
     restart: unless-stopped
     ports:
-      # 只绑回环：TLS 与路由由宿主机 edge nginx 负责
+      # 只绑回环：TLS 与 Host 路由由宿主机 edge nginx 负责
       - "127.0.0.1:18080:18080"
     volumes:
       - ../data:/data
@@ -20,6 +15,8 @@ services:
       VIEWER_DOMAIN: ${VIEWER_DOMAIN:-gaubee.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?必须在 .env 里设置 ADMIN_PASSWORD}
       COOKIE_SECRET: ${COOKIE_SECRET:-}
+      # relay 把 viewer 的精确 server_name 写到这里，宿主机 devices-nginx-sync 服务同步给 nginx
+      NGINX_SERVER_NAMES: /data/nginx/server_names.conf
       PORT: "18080"
       DATA_DIR: /data
     logging:

@@ -31,6 +31,9 @@ jobs:
       - run: npm install -g npm@latest
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm test
+      # npm publish 不识别 workspace: 协议，先换成实际版本号
+      - run: node scripts/prepare-publish.mjs
       - name: Publish @gaubee/devices-shared
         run: npm publish packages/shared --access public --provenance
       - name: Publish @gaubee/devices

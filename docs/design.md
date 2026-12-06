@@ -88,26 +88,32 @@ POST   /api/devices/:id/open            -> {url}                    (需登录, 
 PublicDevice = { id, name, slug, platform, arch, hostname, online, lastSeenAt, createdAt, viewerHost }
 ```
 
-## 6. 设备端 CLI（冻结）
+## 6. 设备端 CLI（实现）
 
 ```
 devices enroll <serverUrl> --code <CODE> [--name NAME]
-devices up [-d|--detach] [--port 8080] [--install]   # 确保 engine + 连 relay，默认前台
+devices up [-d] [--port 8080]        # 确保 engine 并连接 relay（默认前台）
 devices down
 devices status [--json]
-devices lan [--port 8080] [--bind 0.0.0.0] [--restart] [--json]   # 局域网直连模式（Q1）
-devices doctor [--json]
+devices lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]
+devices doctor [--json] [--open]
 devices service install|uninstall|status
-devices logs
+devices logs [-n 50]
+devices version
 ```
 
-- 配置：`~/.config/gaubee-devices/config.json`（0600）：`{ serverUrl, deviceId, slug, token, viewerHost, name }`
-- 运行态：`~/.local/state/gaubee-devices/`（pid、日志）
-- engine 通过 `screen-relay` 依赖解析（`node_modules/screen-relay`）或 PATH；`up` 前
-  `screen-relay up -d --public https://<viewerHost> --port <port>`，token 从
-  `screen-relay status --json` 的 `tokenFile` 读取。
-- `lan` 不连 relay：`--bind 0.0.0.0`，打印 `http://<lan-ip>:<port>/#token=<token>` 与 mDNS 名。
-- 失败自愈：WS 断线指数退避（1s→30s）；engine 丢失则重拉。
+- 配置：`$XDG_CONFIG_HOME/gaubee-devices/config.json`（默认 `~/.config/...`，0600）：
+  `{ serverUrl, deviceId, slug, token, viewerHost, name }`。
+- 运行态：`$XDG_STATE_HOME/gaubee-devices/`（`agent.pid`、`agent.log`、`screen-relay/`）。
+- engine 由 `screen-relay` 启动且**只绑 127.0.0.1**（`screen-relay up -d --port <port>`）。
+  token 位于 `<state>/screen-relay/token`：`screen-relay status --json` 不返回 tokenFile，
+  需按它报告的日志目录推导。所有本地 / 隧道 / 局域网代理请求统一把 Host 改写成
+  `127.0.0.1:<port>`、删除 `Origin`/`Referer`、注入 `Authorization`（WS 用
+  `Sec-WebSocket-Protocol: nsl1, bearer.<token>`），因此不需要 `--public` 也不需要证书。
+- `lan` 不连 relay：engine 仍只绑回环，另起局域网代理（默认 `port+1`）用 `?key=` 换
+  `gd_lan` cookie，打印 `http://<lan-ip>:<proxyPort>/?key=<key>`；同网段浏览器直连，无需证书。
+- 失败自愈：WS 断线指数退避（1s→30s，401 直接终止）；engine 丢失或检测到非回环则重拉。
+
 
 ## 7. 数据持久化
 
@@ -119,12 +125,27 @@ devices logs
 ```
 在线状态只在内存。`cookieSecret` 首次启动生成并写入 `DATA_DIR/secret`。
 
-## 8. 部署
+## 8. 部署（实现）
 
-- Docker 镜像：`ghcr.io/gaubee/devices-relay:latest`（GitHub Actions 构建，linux/amd64），
-  服务器用 `ghcr.nju.edu.cn/gaubee/devices-relay:latest` 拉取（现有基础设施同源镜像）。
-- 服务器 `/opt/devices/{docker-compose.yml,data/}`，端口 `127.0.0.1:18080`。
-- edge nginx 新增 `/etc/edge/conf.d/devices.gaubee.com.conf`：
-  `devices.gaubee.com` + `~^(?<slug>[a-z0-9][a-z0-9-]*[a-z0-9])\.gaubee\.com$`，
-  `proxy_pass http://127.0.0.1:18080`，透传 Host / Upgrade。
+- 构建：`deploy/runtime.mjs` 在本地把 `packages/relay/dist`（含 `dist/web`）与两个生产依赖
+  （`ws`、`@gaubee/devices-shared`）组装成自包含运行时目录 `deploy/.runtime/app`；
+  镜像只做 COPY，构建期不联网装依赖，可在离线 / 国内服务器完成。
+- 镜像：`deploy/.runtime/Dockerfile`（`node:22-alpine`，`BASE_IMAGE` 可换成国内镜像源），
+  在服务器上 `docker build -t gaubee-devices-relay:latest`。
+- 服务器 `/opt/devices/{deploy/,data/}`；compose 只发布 `127.0.0.1:18080`，`data/` 归属 uid 1000。
+- edge nginx：`/etc/edge/conf.d/devices.gaubee.com.conf`，两个 server block：
+  - 控制面 `server_name devices.gaubee.com`；
+  - viewer `server_name` 由
+    `include /etc/nginx/conf.d/devices-viewers/server_names.conf` 引入**精确域名列表**。
+    必须用精确名：宿主机 `gaubee.conf` 的 `*.gaubee.com` 通配优先级高于正则，正则会被主站抢走。
+    两个 block 都透传 Host / Upgrade、关闭缓冲、长超时（视频流是长连接）。
+- 域名列表来源：relay 在启动 / 注册 / 删除设备时原子重写
+  `DATA_DIR/nginx/server_names.conf`（`NGINX_SERVER_NAMES`）；宿主机 systemd 服务
+  `devices-nginx-sync` 每 10s 比对文件、`nginx -t` 通过后 reload edge。
+- 一键部署：`./deploy/deploy.sh`（本地构建 → rsync → 服务器 docker build → compose up →
+  安装/重启同步服务 → reload nginx → 健康检查）。
+- 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://devices.gaubee.com
+  VIEWER_DOMAIN=gaubee.com ADMIN_PASSWORD=... COOKIE_SECRET=...
+  NGINX_SERVER_NAMES=/data/nginx/server_names.conf`
+
 - 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://devices.gaubee.com VIEWER_DOMAIN=gaubee.com ADMIN_PASSWORD=...`

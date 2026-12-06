@@ -2,6 +2,7 @@ import type { RelayConfig } from './config.js';
 import { LoginLimiter } from './auth.js';
 import { Store } from './store.js';
 import { TunnelManager } from './tunnel.js';
+import { writeServerNames } from './nginx.js';
 import type { Logger } from './log.js';
 
 export interface RelayContext {
@@ -13,5 +14,8 @@ export interface RelayContext {
 }
 
 export function createContext(config: RelayConfig, log: Logger): RelayContext {
-  return { config, store: new Store(config), tunnels: new TunnelManager(log), limiter: new LoginLimiter(), log };
+  const store = new Store(config);
+  const ctx: RelayContext = { config, store, tunnels: new TunnelManager(log), limiter: new LoginLimiter(), log };
+  writeServerNames(config, store.devices());
+  return ctx;
 }
