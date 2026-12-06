@@ -1,7 +1,7 @@
 {
   "name": "gaubee-devices",
   "private": true,
-  "packageManager": "pnpm@10.0.0",
+  "packageManager": "pnpm@12.6.0",
   "engines": { "node": ">=22" },
   "scripts": {
     "build": "pnpm -r --filter './packages/*' build",

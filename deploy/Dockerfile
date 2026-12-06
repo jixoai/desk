@@ -4,7 +4,9 @@ ARG BASE_IMAGE=node:22-alpine
 FROM ${BASE_IMAGE}
 
 WORKDIR /app
-RUN npm install -g pnpm@10.18.0 && npm cache clean --force
+# 关闭 pnpm 对 packageManager 字段的自我下载（镜像里已装好固定版本）
+ENV npm_config_manage_package_manager_versions=false
+RUN npm install -g pnpm@12.6.0 && npm cache clean --force
 
 # 先拷贝清单，命中依赖缓存层
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc tsconfig.base.json ./
