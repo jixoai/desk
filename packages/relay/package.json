@@ -2,6 +2,7 @@
   "name": "@gaubee/devices-relay",
   "version": "0.1.0",
   "description": "Self-hosted relay and control plane for Gaubee Devices: device registry, reverse tunnel and browser viewer proxy.",
+  "private": true,
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Gaubee/devices.git", "directory": "packages/relay" },
   "homepage": "https://github.com/Gaubee/devices#readme",

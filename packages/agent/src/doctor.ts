@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { BRAND } from '@gaubee/devices-shared';
 import { loadConfig } from './config.js';
 import { isMac } from './paths.js';
 import { packageVersion } from './version.js';
@@ -63,7 +64,7 @@ export async function runDoctor(options: { json: boolean; open: boolean; port: n
   } else {
     const line = (name: string, value: unknown) => console.log(`  ${name.padEnd(18)} ${String(value)}`);
     console.log('');
-    console.log('  Gaubee Devices doctor');
+    console.log(`  ${BRAND} doctor`);
     console.log('');
     line('version', report.version);
     line('screen-relay', report.screenRelayCli ?? '未找到');

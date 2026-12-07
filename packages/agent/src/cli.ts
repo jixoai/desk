@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { arch, hostname, platform, release } from 'node:os';
-import { pathToFileURL } from 'node:url';
-import type { AgentHello } from '@gaubee/devices-shared';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BRAND, PACKAGE_NAME, type AgentHello } from '@gaubee/devices-shared';
 import { loadConfig, requireConfig } from './config.js';
 import { daemonStatus, removePidFile, startDaemon, stopDaemon, writePidFile } from './daemon.js';
 import { runDoctor } from './doctor.js';
@@ -18,7 +18,7 @@ import { packageVersion } from './version.js';
 
 const log = createLogger('devices');
 
-const HELP = `${bold('Gaubee Devices')} — 注册设备并通过浏览器远程控制 (基于 screen-relay)
+const HELP = `${bold(BRAND)} — 注册设备并通过浏览器远程控制 (基于 screen-relay)
 
 ${bold('用法')}
   devices <命令> [参数]
@@ -35,7 +35,7 @@ ${bold('命令')}
   version                                          版本号
 
 ${bold('示例')}
-  npx @gaubee/devices enroll https://devices.gaubee.com --code ABCDE-FGHJK
+  npx ${PACKAGE_NAME} enroll https://devices.example.com --code ABCDE-FGHJK
   devices up -d
   devices lan
 
@@ -191,7 +191,7 @@ async function cmdStatus(flags: Parsed['flags']): Promise<number> {
     return 0;
   }
   console.log('');
-  console.log(`  ${bold('Gaubee Devices')} ${dim('v' + report.version)}`);
+  console.log(`  ${bold(BRAND)} ${dim('v' + report.version)}`);
   console.log('');
   if (config) {
     console.log(`  设备          ${config.name} (${config.slug})`);
@@ -253,8 +253,22 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 }
 
-const isEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]!).href;
-if (isEntry) {
+/**
+ * 判断当前模块是否被直接执行。
+ * npm 安装后的 bin 是指向 dist 的软链，argv[1] 与 import.meta.url 不同，
+ * 必须用 realpath 归一化后再比较，否则全局安装的 CLI 会静默不执行。
+ */
+function isMainEntry(): boolean {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  try {
+    return realpathSync(arg) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainEntry()) {
   main()
     .then((code) => process.exit(code))
     .catch((error: unknown) => {

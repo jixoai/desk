@@ -17,6 +17,8 @@ services:
       COOKIE_SECRET: ${COOKIE_SECRET:-}
       # relay 把 viewer 的精确 server_name 写到这里，宿主机 devices-nginx-sync 服务同步给 nginx
       NGINX_SERVER_NAMES: /data/nginx/server_names.conf
+      # 容器内 HEALTHCHECK 用 127.0.0.1 探活，需把它也视为控制面 Host
+      EXTRA_APP_HOSTS: ${EXTRA_APP_HOSTS:-127.0.0.1}
       PORT: "18080"
       DATA_DIR: /data
     logging:

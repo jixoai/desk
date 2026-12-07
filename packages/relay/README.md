@@ -1,3 +1,5 @@
+> 内部包（workspace）：**不单独发布到 npm**。对外只发布 `@jixo/devices`（见仓库根 README 的 `pnpm bundle`）。
+
 # @gaubee/devices-relay
 
 Gaubee Devices 的自托管服务端（bin：`devices-relay`）：设备注册表、反向 WSS 隧道、控制面 SPA 托管，以及按 `<slug>.<VIEWER_DOMAIN>` 分流并鉴权的 viewer 反代。

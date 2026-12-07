@@ -2,6 +2,7 @@
   "name": "@gaubee/devices-shared",
   "version": "0.1.0",
   "description": "Wire protocol, types and utilities shared by the Gaubee Devices agent and relay.",
+  "private": true,
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Gaubee/devices.git", "directory": "packages/shared" },
   "homepage": "https://github.com/Gaubee/devices#readme",

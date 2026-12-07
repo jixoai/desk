@@ -56,7 +56,7 @@ function macPlist(): string {
 function linuxUnit(): string {
   const envPath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
   return `[Unit]
-Description=Gaubee Devices agent
+Description=Devices agent (gaubee-devices)
 After=network-online.target
 
 [Service]

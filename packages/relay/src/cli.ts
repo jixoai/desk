@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
+import { existsSync, realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
 import { createContext } from './context.js';
 import { createRelay } from './server.js';
@@ -31,8 +32,18 @@ async function main(): Promise<void> {
   process.once('SIGTERM', shutdown);
 }
 
-const isEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]!).href;
-if (isEntry) {
+/** 同 agent：bin 是软链，必须 realpath 归一化后再判断是否直接执行。 */
+function isMainEntry(): boolean {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  try {
+    return realpathSync(arg) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainEntry()) {
   main().catch((error: unknown) => {
     console.error(`relay 启动失败: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

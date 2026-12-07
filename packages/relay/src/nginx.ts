@@ -15,7 +15,7 @@ export function writeServerNames(config: RelayConfig, devices: DeviceRecord[]): 
   if (!path) return;
   const names = devices.map((device) => `${device.slug}.${config.viewerDomain}`).join(' ');
   const content = [
-    '# 自动生成，请勿手改：Gaubee Devices 设备 viewer 的精确 server_name。',
+    '# 自动生成，请勿手改：设备 viewer 的精确 server_name。',
     '# 精确名优先于 *.gaubee.com 通配（容器内 relay 写入，宿主机脚本同步后 reload）。',
     `server_name ${names || `__no_devices__.${config.viewerDomain}`};`,
     '',

@@ -1,3 +1,5 @@
+> 内部包（workspace）：**不单独发布到 npm**。对外只发布 `@jixo/devices`（见仓库根 README 的 `pnpm bundle`）。
+
 # @gaubee/devices
 
 Gaubee Devices 的设备端 CLI（bin：`devices`）。负责三件事：用一次性注册码把本机注册到 relay、维持到 relay 的反向 WSS 隧道、把 screen-relay engine 以「带 token 的回环客户端」方式接上。

@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { BRAND } from '@gaubee/devices-shared';
 import type { Logger } from './log.js';
 import { rewriteRequestHead } from './rewrite.js';
 
@@ -39,7 +40,7 @@ function hasValidCookie(head: string, key: string): boolean {
 }
 
 function unauthorized(): Buffer {
-  const body = '<!doctype html><meta charset="utf-8"><title>Gaubee Devices</title>' +
+  const body = `<!doctype html><meta charset="utf-8"><title>${BRAND}</title>` +
     '<body style="font:14px/1.6 system-ui;padding:48px;max-width:520px;margin:auto">' +
     '<h1 style="font-size:18px">需要访问密钥</h1>' +
     '<p style="color:#555">请使用 <code>devices lan</code> 打印的完整链接（包含 <code>?key=</code>）。</p></body>';

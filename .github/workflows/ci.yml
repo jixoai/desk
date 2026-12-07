@@ -21,3 +21,6 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
+      - run: pnpm bundle
+      # 打包后隔离安装并运行两个 bin，防止「本地能跑、装成包失效」
+      - run: bash scripts/test-package.sh

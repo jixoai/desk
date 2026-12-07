@@ -1,6 +1,23 @@
-# Gaubee Devices
+# Devices
+
+自建设备远程控制：把 NAT 后的个人设备注册到你自己域名下的 relay，在浏览器里远程控制桌面（npm 包 `@jixo/devices`）。
 
 把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。串流由 [screen-relay](https://screen-relay.dev) 提供（H.264 over WebSocket，自带 viewer）；本仓库只负责设备注册、反向 WSS 隧道，以及把 engine 以「每设备独立 HTTPS 源站」的形式鉴权后暴露出来。
+
+## 自建（通用，不绑定任何域名）
+
+跑起来只需要三样东西：
+
+1. **域名 + 两条 DNS**：`devices.example.com`（控制面）与 `*.example.com`（每台设备一个 viewer 子域）。
+2. **单层通配证书**：覆盖 `*.example.com` 与 `example.com`。Let's Encrypt 可用 DNS-01 签发；Caddy / Traefik 可自动。
+3. **一个反向代理**：把这两个 Host 都转给 relay（relay 只监听 `127.0.0.1:18080`，TLS 由它终结）。
+
+然后设置 `APP_ORIGIN=https://devices.example.com` 与 `VIEWER_DOMAIN=example.com` 即可，代码里没有硬编码域名。
+
+> 本文用 `gaubee.com` 作示例。如果你的域名下**已经**有 `*.example.com` 通配站点：
+> nginx 的**通配 server_name 优先于正则**，viewer 子域只能用精确名匹配，
+> 才需要 `devices-nginx-sync`（relay 生成 server_name 列表、宿主机同步并 reload）。
+> 干净域名只要写一个通配 vhost，可以完全不用这个同步服务。
 
 ## 架构
 
@@ -52,12 +69,17 @@ SERVER=gaubee-cloud ./deploy/deploy.sh
 # engine：全局安装，或用 SCREEN_RELAY_BIN 指向已有可执行文件
 npm i -g screen-relay
 
-# 设备端 CLI（当前随仓库分发，未发布到公共 npm registry）
-pnpm install
-pnpm --filter @gaubee/devices build
-npm link ./packages/agent        # 之后可直接用 devices；也可 node packages/agent/dist/cli.js
+# 设备端 CLI（一个包，内含 devices 与 devices-relay 两个命令）
+npm i -g @jixo/devices
 
 devices enroll https://devices.gaubee.com --code ABCDE-FGHJK
+devices up -d
+```
+
+只有 `devices` 一个 npm 包：agent 与 relay 共用同一条隧道协议，必须版本一致，拆包会造成版本漂移；打包产物约 120 KB（依赖仅 `ws`）。服务端可以直接跑 `devices-relay`（环境变量同下），也可以用本仓库的 Docker 镜像。从源码构建：
+
+```bash
+pnpm install && pnpm build && pnpm bundle   # 产出 release/（可直接 npm publish 或 npm i -g ./release）
 ```
 
 ### 4. 常驻运行
@@ -175,13 +197,15 @@ engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未�
 
 ```
 devices/
-├── packages/
-│   ├── shared/   @gaubee/devices-shared   隧道帧协议、类型、工具
-│   ├── agent/    @gaubee/devices          设备端 CLI（bin: devices）
-│   ├── relay/    @gaubee/devices-relay    服务端（bin: devices-relay）
-│   └── web/      @gaubee/devices-web      控制面 React 前端（不单独发布）
-├── deploy/       Dockerfile、docker-compose.yml、nginx vhost、deploy.sh
-└── docs/         design.md（冻结契约）、deploy.md、troubleshooting.md
+├── packages/            以下四个是内部 workspace 包，都不单独发布
+│   ├── shared/          隧道帧协议、类型、品牌常量
+│   ├── agent/           设备端 CLI（bin: devices）
+│   ├── relay/           服务端（bin: devices-relay）
+│   └── web/             控制面 React 前端
+├── scripts/             bundle-release.mjs（合成单包）、test-package.sh（打包冒烟测试）
+├── deploy/              Dockerfile、docker-compose.yml、nginx vhost、deploy.sh
+├── release/             pnpm bundle 的产物：唯一发布物 @jixo/devices
+└── docs/                design.md（冻结契约）、deploy.md、troubleshooting.md
 ```
 
 ### 构建
@@ -192,6 +216,8 @@ pnpm --filter @gaubee/devices-shared build
 pnpm --filter @gaubee/devices-web build
 pnpm --filter @gaubee/devices-relay build     # tsc 后运行 sync-web，把 web 产物复制到 relay/dist/web
 pnpm --filter @gaubee/devices build           # 设备端 CLI
+pnpm bundle                                    # 合成发布包 release/（2 个 bin + web 控制台）
+pnpm test:package                              # 打 tarball、隔离安装、跑两个 bin
 ```
 
 relay 构建时若 `packages/web/dist` 不存在，`sync-web` 会跳过（relay 仍能启动，但控制台返回 503）。`deploy/deploy.sh` 会按上面顺序构建，随后运行 `deploy/runtime.mjs` 组装部署运行时。
