@@ -38,7 +38,8 @@ jobs:
       # 必须在发布前验证「装成包之后还能跑」
       - run: bash scripts/test-package.sh
       - name: Publish @fde2e/desk
-        run: npm publish release --access public --provenance
+        # 注意：必须写 ./release，否则 npm 会把 "release" 当成 registry 上的同名包
+        run: npm publish ./release --access public --provenance
 
   image:
     runs-on: ubuntu-latest
