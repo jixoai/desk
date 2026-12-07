@@ -9,10 +9,10 @@ export interface RelayConfig {
   port: number;
   host: string;
   dataDir: string;
-  /** 形如 https://devices.gaubee.com（无尾斜杠） */
+  /** 形如 https://desk.fde2e.com（无尾斜杠） */
   appOrigin: string;
   appHost: string;
-  /** 设备 viewer 的父域，如 gaubee.com -> <slug>.gaubee.com */
+  /** 设备 viewer 的父域，如 fde2e.com -> <slug>.fde2e.com */
   viewerDomain: string;
   viewerScheme: 'http' | 'https';
   /** 非 443 端口时形如 :8443，否则空串 */

@@ -21,7 +21,7 @@ npm i -g screen-relay            # engine；也可用 SCREEN_RELAY_BIN 指向已
 ## 最小示例
 
 ```bash
-desk enroll https://devices.gaubee.com --code ABCDE-FGHJK
+desk enroll https://desk.fde2e.com --code ABCDE-FGHJK
 desk up -d
 desk status
 

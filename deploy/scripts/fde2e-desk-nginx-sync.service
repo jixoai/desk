@@ -1,5 +1,5 @@
 [Unit]
-Description=Desk: sync viewer server_name to edge nginx
+Description=Desk: sync viewer server_name to 1Panel OpenResty
 After=docker.service network-online.target
 Wants=network-online.target
 

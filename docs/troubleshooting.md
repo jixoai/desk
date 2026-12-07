@@ -26,7 +26,7 @@ desk logs -n 100       # 后台 agent 日志（= ~/.local/state/fde2e-desk/agent
 
 症状：viewer 页面能打开但串流连不上；DevTools 显示 `cross-origin websocket rejected`。
 
-原因：WS 升级请求若带 `Origin`，必须等于该设备的 viewer origin（`https://<slug>.<VIEWER_DOMAIN>`）。用 `https://<slug>.gaubee.com` 以外的地址（例如改过 Host 的反代、内网 IP）访问就会失败。
+原因：WS 升级请求若带 `Origin`，必须等于该设备的 viewer origin（`https://<slug>.<VIEWER_DOMAIN>`）。用 `https://<slug>.fde2e.com` 以外的地址（例如改过 Host 的反代、内网 IP）访问就会失败。
 
 **C. 改状态请求 403**
 
@@ -83,8 +83,8 @@ viewer cookie 是 host-only 的（每个 `<slug>` 独立），所以点不同设
 
 按链路逐段确认：
 
-1. **nginx → relay**：`curl -i https://<slug>.gaubee.com/__auth`，期望 401（缺 cookie），不应是 502/504。502 表示 relay 没起，504 表示超时。
-2. **nginx 配置**：`Upgrade` / `Connection` 必须透传、`Host` 必须是原始 Host、`proxy_buffering off`、`proxy_read_timeout` 至少数百秒。用 `docker exec edge nginx -T | sed -n '/devices.gaubee.com/,/^}/p'` 看实际生效的配置。
+1. **nginx → relay**：`curl -i https://<slug>.fde2e.com/__auth`，期望 401（缺 cookie），不应是 502/504。502 表示 relay 没起，504 表示超时。
+2. **nginx 配置**：`Upgrade` / `Connection` 必须透传、`Host` 必须是原始 Host、`proxy_buffering off`、`proxy_read_timeout` 至少数百秒。用 `docker exec edge nginx -T | sed -n '/desk.fde2e.com/,/^}/p'` 看实际生效的配置。
 3. **relay 日志**：`agent socket error`、`缓冲超限，已关闭`、设备上线/离线。WS 单帧上限 64 MiB，单 stream 积压上限 16 MiB，超限会关闭该 stream。
 4. **设备端日志**：`与 relay 的连接断开 (1006)` 是网络抖动的正常表现，agent 会自动重连；期间该设备**所有** viewer 连接一起断（一条隧道多路复用）。
 5. 局域网高带宽场景可先降低分辨率/帧率试，确认是否为吞吐问题而不是配置问题。
@@ -107,8 +107,8 @@ ss -lntp | grep -E '8080|8081|18080'    # Linux
 症状：`desk status` 的 relay 一行显示「不可达」；`desk enroll` 报 `无法连接 relay (URL): ...`；`desk doctor` 的 `relay reachable` 为 false。
 
 ```bash
-curl -fsS https://devices.gaubee.com/api/health && echo
-dig +short devices.gaubee.com
+curl -fsS https://desk.fde2e.com/api/health && echo
+dig +short desk.fde2e.com
 ```
 
 - 本机网络/代理问题：用 `curl -v` 看 TLS 与 DNS。
@@ -138,16 +138,16 @@ dig +short devices.gaubee.com
 
 ## 10. viewer 地址打开的是主站 / 404
 
-症状：打开 `https://<slug>.gaubee.com` 看到主站页面或主站 404，而不是 jixoai viewer；但控制台里设备在线、点「控制」也生成了链接。
+症状：打开 `https://<slug>.fde2e.com` 看到主站页面或主站 404，而不是 jixoai viewer；但控制台里设备在线、点「控制」也生成了链接。
 
-原因：edge 的主站 vhost 有 `server_name gaubee.com *.gaubee.com;`，nginx 里**通配优先于正则**，所以 viewer 子域只能靠 relay 生成的**精确** `server_name` 列表命中；列表缺失时请求落到主站。
+原因：edge 的主站 vhost 有 `server_name fde2e.com *.fde2e.com;`，nginx 里**通配优先于正则**，所以 viewer 子域只能靠 relay 生成的**精确** `server_name` 列表命中；列表缺失时请求落到主站。
 
 排查：
 
 1. `docker exec desk-relay printenv NGINX_SERVER_NAMES`：应为 `/data/nginx/server_names.conf`（compose 已配置）。
-2. `cat /opt/fde2e-desk/data/nginx/server_names.conf`：应含 `server_name <slug>.gaubee.com ...;`；如果还是 `__no_devices__.gaubee.com`，说明 relay 没写（检查它是否拿到了 `NGINX_SERVER_NAMES`）。
+2. `cat /opt/fde2e-desk/data/nginx/server_names.conf`：应含 `server_name <slug>.fde2e.com ...;`；如果还是 `__no_devices__.fde2e.com`，说明 relay 没写（检查它是否拿到了 `NGINX_SERVER_NAMES`）。
 3. `systemctl status devices-nginx-sync.service`、`journalctl -u devices-nginx-sync -n 50 --no-pager`：服务未运行就 `systemctl restart devices-nginx-sync`；日志 `nginx -t 失败，保留旧配置` 说明生成内容让 nginx 语法不通过。
-4. `cat /etc/edge/conf.d/devices-viewers/server_names.conf`：宿主机副本（同步服务每 10 秒拉一次）。
-5. `docker exec edge nginx -T | sed -n '/devices-viewers/,+3p'`：确认生效的 include 与实际同步目录一致。
+4. `cat /opt/1panel/apps/openresty/openresty/conf/conf.d/desk-viewers/server_names.conf`：宿主机副本（同步服务每 10 秒拉一次）。
+5. `docker exec edge nginx -T | sed -n '/desk-viewers/,+3p'`：确认生效的 include 与实际同步目录一致。
 
 修复：新设备注册后最多等 10 秒；仍不生效则重启同步服务。不要把正则 `server_name` 加回 vhost——通配会先命中。

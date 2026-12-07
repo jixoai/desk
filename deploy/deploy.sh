@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
-# 一键部署：本地构建 → 组装运行时 → 同步 → 服务器上 docker build → 启动 → reload nginx
+# 一键部署到 fde2e-cloud（阿里云 ECS：1Panel OpenResty 边缘 + Docker）
 #
-#   ./deploy/deploy.sh              # 全量
+#   ./deploy/deploy.sh              # 全量：本地构建 → 同步 → 服务器构建镜像 → 启动 → 安装 vhost → reload → 健康检查
 #   ./deploy/deploy.sh --no-build   # 只同步文件/配置，不重建镜像
 #
-# 环境变量：SERVER(默认 gaubee-cloud) REMOTE_DIR(默认 /opt/fde2e-desk) BASE_IMAGE
+# 环境变量：
+#   SERVER(默认 fde2e-cloud)  REMOTE_DIR(默认 /opt/fde2e-desk)
+#   EDGE_CONTAINER(默认 1Panel-openresty-uerE)
+#   EDGE_CONF_DIR(默认 /opt/1panel/apps/openresty/openresty/conf/conf.d)
+#   APP_ORIGIN(默认 https://desk.fde2e.com)  VIEWER_DOMAIN(默认 fde2e.com)
+#   BASE_IMAGE(默认 node:22-alpine)
 set -euo pipefail
 
-SERVER="${SERVER:-gaubee-cloud}"
+SERVER="${SERVER:-fde2e-cloud}"
 REMOTE_DIR="${REMOTE_DIR:-/opt/fde2e-desk}"
+EDGE_CONTAINER="${EDGE_CONTAINER:-1Panel-openresty-uerE}"
+EDGE_CONF_DIR="${EDGE_CONF_DIR:-/opt/1panel/apps/openresty/openresty/conf/conf.d}"
+APP_HOST="${APP_HOST:-desk.fde2e.com}"
+VIEWER_DOMAIN="${VIEWER_DOMAIN:-fde2e.com}"
+BASE_IMAGE="${BASE_IMAGE:-node:22-alpine}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE_IMAGE="${BASE_IMAGE:-docker.m.daocloud.io/library/node:22-alpine}"
-COMPOSE="docker compose -f deploy/docker-compose.yml"
-VIEWER_DIR="/etc/edge/conf.d/devices-viewers"
+VIEWER_DIR="$EDGE_CONF_DIR/desk-viewers"
 BUILD=1
 [[ "${1:-}" == "--no-build" ]] && BUILD=0
 
@@ -27,46 +35,77 @@ if [[ $BUILD -eq 1 ]]; then
   node deploy/runtime.mjs
 fi
 
-echo "==> 同步到 $SERVER:$REMOTE_DIR"
+echo "==> 准备 $SERVER:$REMOTE_DIR"
+ssh "$SERVER" "set -e
+  sudo mkdir -p $REMOTE_DIR
+  sudo chown -R \$(id -u):\$(id -g) $REMOTE_DIR"
+
+echo "==> 同步代码"
 rsync -az --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r \
   --exclude node_modules --exclude dist --exclude .runtime --exclude .git --exclude .agents \
-  --exclude data --exclude '.env' --exclude 'tmp-*' \
+  --exclude data --exclude '.env' --exclude 'tmp-*' --exclude release \
   "$REPO_ROOT"/ "$SERVER:$REMOTE_DIR/"
+
 if [[ $BUILD -eq 1 ]]; then
   rsync -az --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r \
     "$REPO_ROOT/deploy/.runtime/" "$SERVER:$REMOTE_DIR/deploy/.runtime/"
   echo "==> 服务器上构建镜像（base: ${BASE_IMAGE}）"
-  ssh "$SERVER" "cd $REMOTE_DIR && docker build -t fde2e-desk-relay:latest --build-arg BASE_IMAGE=${BASE_IMAGE} deploy/.runtime"
+  ssh "$SERVER" "cd $REMOTE_DIR && sudo docker build -t fde2e-desk-relay:latest --build-arg BASE_IMAGE=${BASE_IMAGE} deploy/.runtime"
+fi
+
+echo "==> 引导 .env / 数据目录 / 同步服务"
+ADMIN_PASSWORD="$(ssh "$SERVER" "set -e
+  mkdir -p $REMOTE_DIR/data/nginx $REMOTE_DIR/scripts
+  chown -R 1000:1000 $REMOTE_DIR/data
+  if [ ! -f $REMOTE_DIR/.env ]; then
+    PW=\$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)
+    SECRET=\$(openssl rand -hex 32)
+    cat > $REMOTE_DIR/.env <<EOF
+APP_ORIGIN=https://$APP_HOST
+VIEWER_DOMAIN=$VIEWER_DOMAIN
+ADMIN_PASSWORD=\$PW
+COOKIE_SECRET=\$SECRET
+BASE_IMAGE=$BASE_IMAGE
+EXTRA_APP_HOSTS=127.0.0.1
+EOF
+    chmod 600 $REMOTE_DIR/.env
+    echo "\$PW"
+  fi")"
+if [[ -n "${ADMIN_PASSWORD:-}" ]]; then
+  echo "    >>> 首次部署，管理员密码: ${ADMIN_PASSWORD}"
+  echo "    （已写入 $REMOTE_DIR/.env）"
 fi
 
 echo "==> 安装 viewer 域名同步服务"
 ssh "$SERVER" "set -e
-  mkdir -p $REMOTE_DIR/data/nginx $REMOTE_DIR/scripts $VIEWER_DIR
-  chown -R 1000:1000 $REMOTE_DIR/data
-  install -m 755 $REMOTE_DIR/deploy/scripts/nginx-sync.sh $REMOTE_DIR/scripts/nginx-sync.sh
-  [ -f $VIEWER_DIR/server_names.conf ] || printf 'server_name __no_devices__.invalid;\n' > $VIEWER_DIR/server_names.conf
-  install -m 644 $REMOTE_DIR/deploy/scripts/fde2e-desk-nginx-sync.service /etc/systemd/system/fde2e-desk-nginx-sync.service
-  systemctl daemon-reload
-  systemctl enable fde2e-desk-nginx-sync.service >/dev/null 2>&1 || true
-  systemctl restart fde2e-desk-nginx-sync.service"
+  sudo mkdir -p $VIEWER_DIR
+  sudo install -m 755 $REMOTE_DIR/deploy/scripts/nginx-sync.sh $REMOTE_DIR/scripts/nginx-sync.sh
+  sudo install -m 644 $REMOTE_DIR/deploy/scripts/fde2e-desk-nginx-sync.service /etc/systemd/system/fde2e-desk-nginx-sync.service
+  if [ ! -f $VIEWER_DIR/server_names.conf ]; then
+    printf 'server_name __no_devices__.invalid;\n' | sudo tee $VIEWER_DIR/server_names.conf >/dev/null
+    sudo chmod 644 $VIEWER_DIR/server_names.conf
+  fi
+  sudo systemctl daemon-reload
+  sudo systemctl enable fde2e-desk-nginx-sync.service >/dev/null 2>&1 || true
+  sudo systemctl restart fde2e-desk-nginx-sync.service"
 
-echo "==> 安装 nginx vhost 并校验"
-scp -q "$REPO_ROOT/deploy/nginx/devices.gaubee.com.conf" "$SERVER:/etc/edge/conf.d/devices.gaubee.com.conf"
-ssh "$SERVER" "docker exec edge nginx -t"
+echo "==> 安装 OpenResty vhost"
+scp -q "$REPO_ROOT/deploy/nginx/desk.fde2e.com.conf" "$SERVER:/tmp/desk.fde2e.com.conf"
+ssh "$SERVER" "sudo install -m 644 /tmp/desk.fde2e.com.conf $EDGE_CONF_DIR/desk.fde2e.com.conf && rm -f /tmp/desk.fde2e.com.conf"
+ssh "$SERVER" "sudo docker exec $EDGE_CONTAINER /usr/local/openresty/bin/openresty -t"
 
-if [[ $BUILD -eq 1 ]]; then
-  echo "==> 启动容器"
-  ssh "$SERVER" "cd $REMOTE_DIR && $COMPOSE up -d"
-fi
+echo "==> 启动容器"
+# compose 默认在 compose 文件所在目录找 .env，必须显式指定
+ssh "$SERVER" "cd $REMOTE_DIR && sudo docker compose --env-file $REMOTE_DIR/.env -f deploy/docker-compose.yml up -d"
 
-echo "==> reload edge nginx"
-ssh "$SERVER" "docker exec edge nginx -s reload"
+echo "==> reload OpenResty"
+ssh "$SERVER" "sudo docker exec $EDGE_CONTAINER /usr/local/openresty/bin/openresty -s reload"
 
 echo "==> 等待 viewer 域名同步（最多 30s）"
-ssh "$SERVER" 'for i in $(seq 1 30); do grep -qv "__no_devices__" /etc/edge/conf.d/devices-viewers/server_names.conf && break; sleep 1; done'
+ssh "$SERVER" "for i in \$(seq 1 30); do sudo grep -qv '__no_devices__' $VIEWER_DIR/server_names.conf && break; sleep 1; done" || true
 
 echo "==> 健康检查"
 sleep 1
-curl -fsS -m 10 https://devices.gaubee.com/api/health && echo
-ssh "$SERVER" "systemctl is-active fde2e-desk-nginx-sync.service; cat $VIEWER_DIR/server_names.conf" || true
-echo "完成：https://devices.gaubee.com"
+curl -fsS -m 10 "https://$APP_HOST/api/health" && echo
+ssh "$SERVER" "systemctl is-active fde2e-desk-nginx-sync.service; sudo cat $VIEWER_DIR/server_names.conf" || true
+echo "完成：https://$APP_HOST"

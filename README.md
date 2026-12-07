@@ -1,6 +1,10 @@
 # Desk
 
-自建设备远程控制：把 NAT 后的个人设备注册到你自己域名下的 relay，在浏览器里远程控制桌面（npm 包 `@fde2e/desk`）。
+自建设备远程控制：把 NAT 后的个人设备注册到你自己域名下的 relay，在浏览器里远程控制桌面。
+
+[![npm](https://img.shields.io/npm/v/@fde2e/desk)](https://www.npmjs.com/package/@fde2e/desk) · [github.com/jixoai/desk](https://github.com/jixoai/desk)
+
+`npm i -g @fde2e/desk` → 得到 `desk`（设备端）与 `desk-relay`（服务端）两个命令。
 
 把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。串流由 [screen-relay](https://screen-relay.dev) 提供（H.264 over WebSocket，自带 viewer）；本仓库只负责设备注册、反向 WSS 隧道，以及把 engine 以「每设备独立 HTTPS 源站」的形式鉴权后暴露出来。
 
@@ -14,7 +18,7 @@
 
 然后设置 `APP_ORIGIN=https://devices.example.com` 与 `VIEWER_DOMAIN=example.com` 即可，代码里没有硬编码域名。
 
-> 本文用 `gaubee.com` 作示例。如果你的域名下**已经**有 `*.example.com` 通配站点：
+> 本文用 `fde2e.com` 作示例。如果你的域名下**已经**有 `*.example.com` 通配站点：
 > nginx 的**通配 server_name 优先于正则**，viewer 子域只能用精确名匹配，
 > 才需要 `devices-nginx-sync`（relay 生成 server_name 列表、宿主机同步并 reload）。
 > 干净域名只要写一个通配 vhost，可以完全不用这个同步服务。
@@ -22,9 +26,9 @@
 ## 架构
 
 ```
-browser ── https ──► edge nginx（TLS：*.gaubee.com）
-                     │  devices.gaubee.com   -> 控制面（SPA + /api/*）
-                     │  <slug>.gaubee.com    -> viewer（Host 原样透传）
+browser ── https ──► edge nginx（TLS：*.fde2e.com）
+                     │  desk.fde2e.com   -> 控制面（SPA + /api/*）
+                     │  <slug>.fde2e.com    -> viewer（Host 原样透传）
                      ▼
                    relay（Node，Docker，127.0.0.1:18080）
                      │  按 Host 分流；viewer cookie 鉴权；把浏览器 TCP 字节流转成 tunnel stream
@@ -40,7 +44,7 @@ browser ── https ──► edge nginx（TLS：*.gaubee.com）
 
 ## 为什么这样设计
 
-1. **每设备独立 origin**。screen-relay engine 校验 `Host` / `Origin`，且 viewer 页面禁止 iframe。给每个设备一个 `<slug>.gaubee.com` 后，Host 与 Origin 天然匹配、浏览器同源，engine 自带的 `/stream`、`/capabilities`、`/clipboard`、`/viewer.js` 全部原样工作，不需要自研视频前端。
+1. **每设备独立 origin**。screen-relay engine 校验 `Host` / `Origin`，且 viewer 页面禁止 iframe。给每个设备一个 `<slug>.fde2e.com` 后，Host 与 Origin 天然匹配、浏览器同源，engine 自带的 `/stream`、`/capabilities`、`/clipboard`、`/viewer.js` 全部原样工作，不需要自研视频前端。
 2. **鉴权集中在 relay，凭据分级**。管理员只有一个密码（scrypt 比对 + HMAC 签名 cookie）；设备用一次性注册码换长期 token（relay 只存 sha256，token 不离开设备）；浏览器用 60 秒一次性 ticket 换 12 小时 viewer cookie。engine 不暴露公网，relay 是唯一校验点。
 3. **agent 把 engine 当「回环可信客户端」**。engine 永远只绑 `127.0.0.1`（不传 `--public` / `--bind`）；agent 和局域网代理负责把请求 Host 改写成 `127.0.0.1:<port>`、删除 Origin、注入 engine token。同一份 engine 配置既能服务公网 relay，也能服务同网段直连。
 
@@ -48,18 +52,18 @@ browser ── https ──► edge nginx（TLS：*.gaubee.com）
 
 ### 1. 服务端
 
-前置：本机 Node.js ≥ 22 + pnpm（构建与组装在本地完成）；服务器 Linux + Docker（compose）、edge nginx、`devices.gaubee.com` 与 `*.gaubee.com` 的 DNS、覆盖 `*.gaubee.com` 的证书。服务器上需先有 `/opt/fde2e-desk/.env`：compose 强制要求 `ADMIN_PASSWORD`，缺失会直接报错。
+前置：本机 Node.js ≥ 22 + pnpm（构建与组装在本地完成）；服务器 Linux + Docker（compose）、edge nginx、`desk.fde2e.com` 与 `*.fde2e.com` 的 DNS、覆盖 `*.fde2e.com` 的证书。服务器上需先有 `/opt/fde2e-desk/.env`：compose 强制要求 `ADMIN_PASSWORD`，缺失会直接报错。
 
 ```bash
 # 本地仓库根：本地构建 -> 组装运行时 -> 同步 -> 服务器构建镜像 -> 启动 -> reload nginx -> 健康检查
-SERVER=gaubee-cloud ./deploy/deploy.sh
+SERVER=fde2e-cloud ./deploy/deploy.sh
 ```
 
-镜像由服务器 `docker build` 完成，构建期不联网装依赖（`deploy/runtime.mjs` 在本地把 dist 与生产依赖组装成 `deploy/.runtime/`）。`deploy.sh` 还会安装 `devices-nginx-sync` 服务：relay 生成每台设备的精确 `server_name` 列表，宿主机每 10 秒同步给 edge nginx——edge 上若有 `*.gaubee.com` 通配主站，通配优先于正则，viewer 子域只能用精确名匹配。`.env` 准备、手动等价步骤与排障见 [docs/deploy.md](docs/deploy.md)。relay 在宿主机只暴露 `127.0.0.1:18080`，TLS 与路由由 edge nginx 负责。
+镜像由服务器 `docker build` 完成，构建期不联网装依赖（`deploy/runtime.mjs` 在本地把 dist 与生产依赖组装成 `deploy/.runtime/`）。`deploy.sh` 还会安装 `devices-nginx-sync` 服务：relay 生成每台设备的精确 `server_name` 列表，宿主机每 10 秒同步给 edge nginx——edge 上若有 `*.fde2e.com` 通配主站，通配优先于正则，viewer 子域只能用精确名匹配。`.env` 准备、手动等价步骤与排障见 [docs/deploy.md](docs/deploy.md)。relay 在宿主机只暴露 `127.0.0.1:18080`，TLS 与路由由 edge nginx 负责。
 
 ### 2. 生成注册码
 
-打开 `https://devices.gaubee.com`，用 `ADMIN_PASSWORD` 登录（未设置该变量时，首次启动会生成密码到 `DATA_DIR/initial-password.txt` 并打印到容器日志），点「添加设备」生成形如 `ABCDE-FGHJK` 的注册码（对话框同时给出可直接复制的 enroll 命令）：10 位 Crockford Base32，10 分钟内一次性有效。
+打开 `https://desk.fde2e.com`，用 `ADMIN_PASSWORD` 登录（未设置该变量时，首次启动会生成密码到 `DATA_DIR/initial-password.txt` 并打印到容器日志），点「添加设备」生成形如 `ABCDE-FGHJK` 的注册码（对话框同时给出可直接复制的 enroll 命令）：10 位 Crockford Base32，10 分钟内一次性有效。
 
 ### 3. 注册设备
 
@@ -69,10 +73,10 @@ SERVER=gaubee-cloud ./deploy/deploy.sh
 # engine：全局安装，或用 SCREEN_RELAY_BIN 指向已有可执行文件
 npm i -g screen-relay
 
-# 设备端 CLI（一个包，内含 devices 与 desk-relay 两个命令）
+# 设备端 CLI（一个包 @fde2e/desk，内含 desk 与 desk-relay 两个命令）
 npm i -g @fde2e/desk
 
-desk enroll https://devices.gaubee.com --code ABCDE-FGHJK
+desk enroll https://desk.fde2e.com --code ABCDE-FGHJK
 desk up -d
 ```
 
@@ -92,7 +96,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 
 ### 5. 控制
 
-控制台里设备在线时点「控制」，会新开 `https://<slug>.gaubee.com` 的 viewer 标签页；之后的访问由该 origin 下的 12 小时 cookie 维持。
+控制台里设备在线时点「控制」，会新开 `https://<slug>.fde2e.com` 的 viewer 标签页；之后的访问由该 origin 下的 12 小时 cookie 维持。
 
 ## CLI
 
@@ -127,8 +131,8 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 | `PORT` | `18080` | 监听端口 |
 | `HOST` | `0.0.0.0` | 监听地址；生产用 compose 只映射到 `127.0.0.1` |
 | `DATA_DIR` | `./data` | `state.json`、`cookie-secret`、`initial-password.txt` 所在目录 |
-| `APP_ORIGIN` | `http://localhost:<PORT>` | 控制面 origin，如 `https://devices.gaubee.com`；**生产必须显式设置** |
-| `VIEWER_DOMAIN` | 从 `APP_ORIGIN` 去掉第一段标签 | viewer 父域，如 `gaubee.com` → `<slug>.gaubee.com`；`localhost` 场景推导为 `localhost` |
+| `APP_ORIGIN` | `http://localhost:<PORT>` | 控制面 origin，如 `https://desk.fde2e.com`；**生产必须显式设置** |
+| `VIEWER_DOMAIN` | 从 `APP_ORIGIN` 去掉第一段标签 | viewer 父域，如 `fde2e.com` → `<slug>.fde2e.com`；`localhost` 场景推导为 `localhost` |
 | `NGINX_SERVER_NAMES` | 空 | 设置后 relay 把 viewer 的精确 `server_name` 列表写到该路径（compose 固定为 `/data/nginx/server_names.conf`）；不设置则宿主机 nginx 无法匹配 viewer 子域 |
 | `ADMIN_PASSWORD` | 空 | 未设置则首次启动生成随机初始密码到 `DATA_DIR/initial-password.txt` 并打印到 stderr |
 | `COOKIE_SECRET` | 空 | cookie/ticket 的 HMAC 密钥；未设置（或不足 16 字符）时改用 `DATA_DIR/cookie-secret`，不存在则生成 |
@@ -182,8 +186,8 @@ engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未�
 ## 已知限制
 
 - 单管理员：没有多用户、角色或审计；日志只到进程 stdout（容器按 json-file 轮转）。
-- viewer 域名受证书约束：单层通配 `*.gaubee.com` 只能承载 `<slug>.gaubee.com`；换层级需要自备覆盖该层级的证书并设置 `VIEWER_DOMAIN`。
-- viewer 子域依赖 relay 生成的精确 `server_name` 列表与宿主机同步服务；edge 上存在通配 `*.gaubee.com` 主站时通配优先于正则，列表未同步前 viewer 地址会落到主站。
+- viewer 域名受证书约束：单层通配 `*.fde2e.com` 只能承载 `<slug>.fde2e.com`；换层级需要自备覆盖该层级的证书并设置 `VIEWER_DOMAIN`。
+- viewer 子域依赖 relay 生成的精确 `server_name` 列表与宿主机同步服务；edge 上存在通配 `*.fde2e.com` 主站时通配优先于正则，列表未同步前 viewer 地址会落到主站。
 - Clipboard API 需要安全上下文：`https://<slug>...` 可用；`http://<lan-ip>` 下不可用（`localhost` 例外）。
 - 在线状态只在内存：relay 重启后要等 agent 重连（退避上限 30 秒）才恢复在线显示。
 - 单 relay 实例：`state.json` 是本地文件，没有多实例共享。

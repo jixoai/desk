@@ -11,8 +11,8 @@ services:
     volumes:
       - ../data:/data
     environment:
-      APP_ORIGIN: ${APP_ORIGIN:-https://devices.gaubee.com}
-      VIEWER_DOMAIN: ${VIEWER_DOMAIN:-gaubee.com}
+      APP_ORIGIN: ${APP_ORIGIN:-https://desk.fde2e.com}
+      VIEWER_DOMAIN: ${VIEWER_DOMAIN:-fde2e.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?必须在 .env 里设置 ADMIN_PASSWORD}
       COOKIE_SECRET: ${COOKIE_SECRET:-}
       # relay 把 viewer 的精确 server_name 写到这里，宿主机 devices-nginx-sync 服务同步给 nginx

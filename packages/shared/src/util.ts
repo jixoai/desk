@@ -110,6 +110,7 @@ export const DEFAULT_RESERVED_SLUGS: readonly string[] = [
   'files', 'download', 'upload', 'dev', 'staging', 'test', 'beta', 'status', 'health', 'monitor',
   'grafana', 'prometheus', 'git', 'gitlab', 'github', 'registry', 'docker', 'auth', 'login', 'sso',
   'account', 'user', 'support', 'help', 'docs', 'blog', 'news', 'about', 'contact', 'devices',
-  'device', 'relay', 'agent', 'screen', 'screen-relay', 'x', 'xmt', 'gaubeeos', 'gaubee', 'iweb',
+  'device', 'desk', 'relay', 'agent', 'screen', 'screen-relay', 'x', 'xmt', 'iweb',
+  'hive', 'omni', 'console', 'echo', 'livekit', 'frps', 'fde2e',
   'ml', 'ai', 'llm', 'chat', 'r', 'r2', 's', 's3', 'c', 't', 'm', 'w', 'e',
 ];

@@ -11,7 +11,7 @@
 - screen-relay engine 绑 127.0.0.1，所有数据端点要 `Authorization: Bearer <token>`；
   viewer 页面 `X-Frame-Options: DENY` / `frame-ancestors 'none'`，不能被 iframe 嵌入。
 - engine 校验 `Host` 必须等于 `--public` 的 authority，并校验 `Origin`；因此每个设备给一个
-  **独立 HTTPS origin**（`<slug>.gaubee.com`）最省事：Host/Origin 天然匹配，浏览器同源，
+  **独立 HTTPS origin**（`<slug>.fde2e.com`）最省事：Host/Origin 天然匹配，浏览器同源，
   viewer 的 `/stream`、`/capabilities`、`/clipboard`、`/viewer.js` 全部原样工作，无需自研视频前端。
 - 设备在 NAT 后：设备端 agent 主动连出 WSS 到 relay，relay 把浏览器 TCP 字节流复用进这条隧道。
   agent 本地把自己伪装成「带 token 的客户端」——token 永远不离开设备。
@@ -19,9 +19,9 @@
 ## 2. 拓扑
 
 ```
-浏览器 ──https──> edge nginx (118.26.39.57:443, 通配证书 *.gaubee.com)
-                    │  devices.gaubee.com            -> relay:18080（控制面 SPA + API）
-                    │  <slug>.gaubee.com             -> relay:18080（viewer 代理，Host 透传）
+浏览器 ──https──> edge nginx (118.26.39.57:443, 通配证书 *.fde2e.com)
+                    │  desk.fde2e.com            -> relay:18080（控制面 SPA + API）
+                    │  <slug>.fde2e.com             -> relay:18080（viewer 代理，Host 透传）
                     ▼
                   relay (Node, Docker)  ──wss /agent──>  agent (设备端, Node CLI)
                     │                                      │ 读取本地 engine token
@@ -30,9 +30,9 @@
                     └── 每条浏览器连接 = 一个 tunnel stream（原始 TCP 字节管道）
 ```
 
-- 域名：`APP_ORIGIN=https://devices.gaubee.com`，`VIEWER_DOMAIN=gaubee.com`（可配置；
-  若将来签发 `*.devices.gaubee.com` 通配证书，改成 `devices.gaubee.com` 即可，无需改代码）。
-- 为什么 viewer 不放在 `<slug>.devices.gaubee.com`：现有证书是 `*.gaubee.com`（单层通配），
+- 域名：`APP_ORIGIN=https://desk.fde2e.com`，`VIEWER_DOMAIN=fde2e.com`（可配置；
+  若将来签发 `*.desk.fde2e.com` 通配证书，改成 `desk.fde2e.com` 即可，无需改代码）。
+- 为什么 viewer 不放在 `<slug>.desk.fde2e.com`：现有证书是 `*.fde2e.com`（单层通配），
   TLS 不覆盖多一层；DNS 通配是覆盖的。单层 slug 立即可用，零证书维护。
 
 ## 3. 隧道协议（relay <-> agent）
@@ -133,19 +133,19 @@ desk version
 - 镜像：`deploy/.runtime/Dockerfile`（`node:22-alpine`，`BASE_IMAGE` 可换成国内镜像源），
   在服务器上 `docker build -t fde2e-desk-relay:latest`。
 - 服务器 `/opt/fde2e-desk/{deploy/,data/}`；compose 只发布 `127.0.0.1:18080`，`data/` 归属 uid 1000。
-- edge nginx：`/etc/edge/conf.d/devices.gaubee.com.conf`，两个 server block：
-  - 控制面 `server_name devices.gaubee.com`；
+- edge nginx：`/opt/1panel/apps/openresty/openresty/conf/conf.d/desk.fde2e.com.conf`，两个 server block：
+  - 控制面 `server_name desk.fde2e.com`；
   - viewer `server_name` 由
-    `include /etc/nginx/conf.d/devices-viewers/server_names.conf` 引入**精确域名列表**。
-    必须用精确名：宿主机 `gaubee.conf` 的 `*.gaubee.com` 通配优先级高于正则，正则会被主站抢走。
+    `include /etc/nginx/conf.d/desk-viewers/server_names.conf` 引入**精确域名列表**。
+    必须用精确名：宿主机 `alpha-wildcard.conf` 的 `*.fde2e.com` 通配优先级高于正则，正则会被主站抢走。
     两个 block 都透传 Host / Upgrade、关闭缓冲、长超时（视频流是长连接）。
 - 域名列表来源：relay 在启动 / 注册 / 删除设备时原子重写
   `DATA_DIR/nginx/server_names.conf`（`NGINX_SERVER_NAMES`）；宿主机 systemd 服务
   `devices-nginx-sync` 每 10s 比对文件、`nginx -t` 通过后 reload edge。
 - 一键部署：`./deploy/deploy.sh`（本地构建 → rsync → 服务器 docker build → compose up →
   安装/重启同步服务 → reload nginx → 健康检查）。
-- 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://devices.gaubee.com
-  VIEWER_DOMAIN=gaubee.com ADMIN_PASSWORD=... COOKIE_SECRET=...
+- 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://desk.fde2e.com
+  VIEWER_DOMAIN=fde2e.com ADMIN_PASSWORD=... COOKIE_SECRET=...
   NGINX_SERVER_NAMES=/data/nginx/server_names.conf`
 
-- 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://devices.gaubee.com VIEWER_DOMAIN=gaubee.com ADMIN_PASSWORD=...`
+- 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://desk.fde2e.com VIEWER_DOMAIN=fde2e.com ADMIN_PASSWORD=...`

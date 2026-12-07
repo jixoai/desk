@@ -14,7 +14,7 @@ export interface PublicDevice {
   online: boolean;
   lastSeenAt: number | null;
   createdAt: number;
-  /** viewer 的完整 origin，如 https://mac-mini-7k2q.gaubee.com */
+  /** viewer 的完整 origin，如 https://mac-mini-7k2q.fde2e.com */
   viewerHost: string;
 }
 

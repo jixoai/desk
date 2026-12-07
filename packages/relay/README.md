@@ -12,7 +12,7 @@ Desk 的自托管服务端（bin：`desk-relay`）：设备注册表、反向 WS
 
 ```bash
 # 仓库根
-SERVER=gaubee-cloud ./deploy/deploy.sh
+SERVER=fde2e-cloud ./deploy/deploy.sh
 ```
 
 只想在本机起镜像时，先攒运行时再构建（`deploy/runtime.mjs` 需要先有 `packages/relay/dist`）：
@@ -27,7 +27,7 @@ docker build -t fde2e-desk-relay:latest deploy/.runtime
 mkdir -p data          # 容器以 uid 1000（node）运行，Linux 上必要时: sudo chown -R 1000:1000 data
 docker run -d --name desk-relay --restart unless-stopped \
   -p 127.0.0.1:18080:18080 -v "$PWD/data:/data" \
-  -e APP_ORIGIN=https://devices.gaubee.com -e VIEWER_DOMAIN=gaubee.com \
+  -e APP_ORIGIN=https://desk.fde2e.com -e VIEWER_DOMAIN=fde2e.com \
   -e ADMIN_PASSWORD='change-me' fde2e-desk-relay
 ```
 

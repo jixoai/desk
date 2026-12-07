@@ -82,7 +82,7 @@ test('非法摘要格式直接拒绝', () => {
 
 test('Host 头解析：小写化并去端口', () => {
   assert.equal(hostnameFromHostHeader('Example.COM:8080'), 'example.com');
-  assert.equal(hostnameFromHostHeader('devices.gaubee.com'), 'devices.gaubee.com');
+  assert.equal(hostnameFromHostHeader('desk.fde2e.com'), 'desk.fde2e.com');
   assert.equal(hostnameFromHostHeader('  MAC.local:18080 '), 'mac.local');
   assert.equal(hostnameFromHostHeader('[::1]:80'), '[::1]');
   assert.equal(hostnameFromHostHeader(undefined), '');
@@ -90,7 +90,7 @@ test('Host 头解析：小写化并去端口', () => {
 });
 
 test('Origin 解析出 host', () => {
-  assert.equal(hostFromOrigin('https://devices.gaubee.com'), 'devices.gaubee.com');
+  assert.equal(hostFromOrigin('https://desk.fde2e.com'), 'desk.fde2e.com');
   assert.equal(hostFromOrigin('http://127.0.0.1:18080'), '127.0.0.1:18080');
   assert.equal(hostFromOrigin('not a url'), '');
 });
