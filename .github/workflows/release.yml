@@ -57,5 +57,5 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: |
-            ghcr.io/gaubee/desk-relay:latest
-            ghcr.io/gaubee/desk-relay:${{ github.ref_name }}
+            ghcr.io/jixoai/desk-relay:latest
+            ghcr.io/jixoai/desk-relay:${{ github.ref_name }}
