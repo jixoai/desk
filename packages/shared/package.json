@@ -1,22 +1,44 @@
 {
   "name": "@fde2e/desk-shared",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Wire protocol, types and utilities shared by the Desk agent and relay.",
   "private": true,
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/jixoai/desk.git", "directory": "packages/shared" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jixoai/desk.git",
+    "directory": "packages/shared"
+  },
   "homepage": "https://github.com/jixoai/desk#readme",
-  "bugs": { "url": "https://github.com/jixoai/desk/issues" },
-  "publishConfig": { "access": "public" },
-  "keywords": ["remote-desktop", "screen-relay", "webrtc", "tunnel", "self-hosted"],
+  "bugs": {
+    "url": "https://github.com/jixoai/desk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "remote-desktop",
+    "screen-relay",
+    "webrtc",
+    "tunnel",
+    "self-hosted"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   },
-  "files": ["dist", "README.md"],
-  "engines": { "node": ">=22" },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

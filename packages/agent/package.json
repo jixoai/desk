@@ -1,21 +1,47 @@
 {
   "name": "@fde2e/desk-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Register a device with your Desk relay and control it from the browser. Also exposes screen-relay on the LAN.",
   "private": true,
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/jixoai/desk.git", "directory": "packages/agent" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jixoai/desk.git",
+    "directory": "packages/agent"
+  },
   "homepage": "https://github.com/jixoai/desk#readme",
-  "bugs": { "url": "https://github.com/jixoai/desk/issues" },
-  "publishConfig": { "access": "public" },
-  "keywords": ["remote-desktop", "screen-relay", "webrtc", "tunnel", "self-hosted"],
+  "bugs": {
+    "url": "https://github.com/jixoai/desk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "remote-desktop",
+    "screen-relay",
+    "webrtc",
+    "tunnel",
+    "self-hosted"
+  ],
   "type": "module",
-  "bin": { "devices": "./dist/cli.js" },
+  "bin": {
+    "devices": "./dist/cli.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist", "README.md"],
-  "engines": { "node": ">=22" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"

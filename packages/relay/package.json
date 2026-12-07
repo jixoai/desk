@@ -1,21 +1,47 @@
 {
   "name": "@fde2e/desk-relay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Self-hosted relay and control plane for Desk: device registry, reverse tunnel and browser viewer proxy.",
   "private": true,
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/jixoai/desk.git", "directory": "packages/relay" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jixoai/desk.git",
+    "directory": "packages/relay"
+  },
   "homepage": "https://github.com/jixoai/desk#readme",
-  "bugs": { "url": "https://github.com/jixoai/desk/issues" },
-  "publishConfig": { "access": "public" },
-  "keywords": ["remote-desktop", "screen-relay", "webrtc", "tunnel", "self-hosted"],
+  "bugs": {
+    "url": "https://github.com/jixoai/desk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "remote-desktop",
+    "screen-relay",
+    "webrtc",
+    "tunnel",
+    "self-hosted"
+  ],
   "type": "module",
-  "bin": { "desk-relay": "./dist/cli.js" },
+  "bin": {
+    "desk-relay": "./dist/cli.js"
+  },
   "main": "./dist/server.js",
   "types": "./dist/server.d.ts",
-  "exports": { ".": { "types": "./dist/server.d.ts", "import": "./dist/server.js" } },
-  "files": ["dist", "README.md"],
-  "engines": { "node": ">=22" },
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/sync-web.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
