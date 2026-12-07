@@ -76,6 +76,24 @@
 | agent ↔ engine | 上游 NSL1（WS） | 上游文档化，pin 版本 |
 | agent ↔ relay | 现有隧道二进制帧（`[1B type][4B streamId][4B len]`） | 我们，两端同时升级 |
 
+### ADR-7 编解码：全链路只有 H.264，没有可切换的默认
+
+- **引擎侧**（核对 screen-relay 0.1.2 产物与 0.2.0 源码）：编码器候选表只有
+  `h264_videotoolbox` / `h264_nvenc` / `h264_qsv` / `h264_amf` / `h264_vaapi` 与软编 `x264`；
+  `relay-engine --encoder auto|x264|NAME` 是内部偏好，`auto` 默认就走硬件 H.264。
+  上游 CLI（`screen-relay up`）不透传该参数，也不存在 codec 选项。
+- **协议与 viewer 同样锁死 H.264**：NSL1 type 1 的语义就是 H.264 Annex-B access unit，
+  viewer 用 `h264Codec()` 解 SPS 拼出 `avc1.PPCCLL` 再交给 `VideoDecoder`。
+- **我们的 RTC 桥只重打包**：`RegisterCodec(MimeTypeH264)` + `codecs.H264Payloader`，不转码。
+- **因此「把默认编解码改成 H.256」不成立**：标准里只有 H.264 / H.265(HEVC) / H.266(VVC) / AV1，
+  没有 H.256；当前也没有任何一处可以「只是改默认值」。
+- **真要更省带宽**，两条路各有代价：
+  1. 透传编码器偏好（工作量小）：给 `desk up` 加 `--encoder`，绕过 screen-relay 直接拉引擎；
+     只影响软/硬编选择与码率策略，仍是 H.264，viewer 无需改。
+  2. 换 HEVC（工作量大）：需 fork 引擎补 `hevc_videotoolbox` 候选、给 NSL1 增加 codec 标识、
+     viewer 按 codec 分支生成 `hvc1.*` 配置，并保留 H.264 回落——macOS 上 Safari/Chrome 可硬解 HEVC，
+     Linux/Windows 浏览器支持参差，跨平台不能一刀切。
+
 ## 3. RTC 桥（核心组件）
 
 **数据面**：engine `/stream` WS → 解析 NSL1 type 1（H.264 Annex-B access unit）→ 手动 RTP 打包
