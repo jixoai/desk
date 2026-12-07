@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 产出「单个可发布包」release/：两个 bin（devices / desk-relay），无运行时依赖。
+// 产出「单个可发布包」release/：两个 bin（desk / desk-relay），运行时依赖仅 ws。
 // 同一份产物既用于 npm 发布，也用于 Docker 镜像（见 deploy/runtime.mjs 的替代）。
 import { build } from 'esbuild';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
