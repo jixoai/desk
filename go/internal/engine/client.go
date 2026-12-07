@@ -1,0 +1,134 @@
+// Package engine is a client for the screen-relay engine's NSL1 WebSocket.
+//
+// The bridge connects to the engine exactly like the bundled browser viewer:
+// it opens /stream?take=1, receives video/cursor/clipboard messages, and sends
+// ACKs plus input records back. It deliberately uses no engine RTC support;
+// WebRTC is terminated in Go by the bridge.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/jixoai/desk/go/internal/nsli"
+)
+
+// ReadLimit is the largest message the engine may send (8 MiB access unit plus
+// the 20-byte header).
+const ReadLimit = 8 << 20
+
+// Options configures one engine stream connection.
+type Options struct {
+	// Port is the engine's loopback HTTP port.
+	Port int
+	// Token is the session token; empty for loopback sessions without one.
+	Token string
+	// TakeInput claims input ownership from any current owner.
+	TakeInput bool
+	// Clipboard asks for clipboard notices.
+	Clipboard bool
+}
+
+// Client is one open engine /stream connection.
+type Client struct {
+	conn *websocket.Conn
+
+	writeMu    sync.Mutex
+	generation uint32
+	hasGen     bool
+}
+
+// Dial opens the engine stream.
+func Dial(ctx context.Context, opts Options) (*Client, error) {
+	query := url.Values{}
+	if opts.TakeInput {
+		query.Set("take", "1")
+	}
+	if opts.Clipboard {
+		query.Set("clipboard", "1")
+	}
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/stream?%s", opts.Port, query.Encode())
+
+	subprotocols := []string{"nsl1"}
+	if opts.Token != "" {
+		subprotocols = append(subprotocols, "bearer."+opts.Token)
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, resp, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{
+		Subprotocols: subprotocols,
+	})
+	if err != nil {
+		if resp != nil {
+			return nil, fmt.Errorf("engine dial: %w (HTTP %s)", err, resp.Status)
+		}
+		return nil, fmt.Errorf("engine dial: %w", err)
+	}
+	conn.SetReadLimit(ReadLimit)
+	return &Client{conn: conn}, nil
+}
+
+// Read returns the next engine message. The payload aliases an internal buffer
+// owned by the caller until the next Read.
+func (c *Client) Read(ctx context.Context) (nsli.Message, error) {
+	kind, data, err := c.conn.Read(ctx)
+	if err != nil {
+		return nsli.Message{}, err
+	}
+	if kind != websocket.MessageBinary {
+		return nsli.Message{}, errors.New("engine: unexpected text message")
+	}
+	msg, err := nsli.Parse(data)
+	if err != nil {
+		return nsli.Message{}, err
+	}
+	if msg.Generation != 0 && !c.hasGen {
+		c.generation = msg.Generation
+		c.hasGen = true
+	}
+	return msg, nil
+}
+
+// Generation returns the connection generation learned from engine messages.
+func (c *Client) Generation() (uint32, bool) {
+	return c.generation, c.hasGen
+}
+
+// Ack credits one video frame so the engine keeps sending.
+func (c *Client) Ack(ctx context.Context, generation, sequence uint32) error {
+	return c.write(ctx, nsli.Ack(generation, sequence, 0))
+}
+
+// SendInput forwards one 16-byte input record to the engine.
+func (c *Client) SendInput(ctx context.Context, record []byte) error {
+	if len(record) != nsli.InputRecordSize {
+		return fmt.Errorf("engine: input record must be %d bytes, got %d", nsli.InputRecordSize, len(record))
+	}
+	generation, ok := c.Generation()
+	if !ok {
+		return errors.New("engine: stream generation not known yet")
+	}
+	return c.write(ctx, nsli.Input(generation, record))
+}
+
+func (c *Client) write(ctx context.Context, message []byte) error {
+	// Writes come from the frame pump (ACKs) and the input path concurrently.
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return c.conn.Write(writeCtx, websocket.MessageBinary, message)
+}
+
+// Close closes the stream. It is safe to call more than once.
+func (c *Client) Close() {
+	_ = c.conn.Close(websocket.StatusNormalClosure, "bridge closing")
+}

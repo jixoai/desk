@@ -1,0 +1,75 @@
+# WebRTC 桥（desk-rtc）契约
+
+> 状态：已实现并在本机端到端验证（Chrome 解码 1280×720、输入记录到达引擎）。
+> 关联：[architecture-v2.md](./architecture-v2.md) 的 ADR-1/ADR-2。
+
+## 为什么需要它
+
+引擎只提供 NSL1 over WebSocket（一条 H.264 帧流 + 输入/光标/剪贴板消息）。
+浏览器端 WebRTC 能带来更低的缓冲与更好的拥塞表现，因此由 Go 进程 desk-rtc
+把 NSL1 转成标准 WebRTC：信令、RTP、DataChannel 都在我们手里，引擎保持原样。
+
+## 拓扑
+
+```
+浏览器 ── 同源 HTTPS ──> relay ──隧道──> agent ─┬─ /        ──> engine (NSL1/WS)
+                                              └─ /__rtc/* ──> desk-rtc (WebRTC)
+                                                                  └─ NSL1/WS ──> engine
+```
+
+- 不新增端口、不新增域名：复用引擎现有 origin、cookie 与鉴权。
+- agent 按路径前缀分流，/__rtc/* 之外的请求行为完全不变。
+- 桥只监听回环，由 agent 在引擎就绪后拉起、随 agent 退出回收。
+
+## 桥的 HTTP 契约
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| GET /__rtc/viewer | 内置 viewer 页面（video + 输入映射） |
+| GET /__rtc/ice | {"iceServers":[...]}，与桥的 --ice-server 一致 |
+| POST /__rtc/offer | body 为 SDP offer，返回 201 + SDP answer |
+| GET /__rtc/healthz | {"ok":true}，供 agent 判定就绪 |
+
+页面里的相对路径（offer、ice）在 /__rtc/ 前缀下自然解析；桥内部统一剥离前缀，
+所以直接访问回环地址也走同一张路由表。
+
+## 媒体
+
+- 单路 H.264，方向 sendonly（浏览器 recvonly）。
+- **RTP payload type 必须从协商后的 answer SDP 解析**，不能硬编码：
+  Chrome 常把注册的 PT 换成别的动态值（实测注册 102、协商为 108）。
+- 单个 RTP 包负载预算 1200 字节；一帧 = 一个完整 access unit。
+- RTP 时间戳取 NSL1 的采集时间（µs → 90 kHz）：ts = captureUs * 9 / 100，保证重连后仍单调。
+- 浏览器发 PLI 时，桥重开引擎 /stream 来取关键帧（引擎每连接首帧必为关键帧），
+  并按 ≥500 ms 限流；RTP 序列号不重置，接收端靠 IDR 自愈。
+- 每帧写完 RTP 后回 ACK（type 2，等待 0），否则引擎 3 秒判定卡死并断流。
+
+## 数据通道
+
+浏览器在 offer 里创建两个通道，桥按 label 接管：
+
+| label | 方向 | 内容 |
+| --- | --- | --- |
+| input | 浏览器 → 桥 | 16 字节输入记录，原样转成 NSL1 type 3 |
+| events | 桥 → 浏览器 | NSL1 原始消息（type 6 光标图、type 7 剪贴板通知） |
+
+输入记录格式沿用引擎协议（大端）：
+
+```
+0 type(1) 1 reserved(1) 2 code(2) 4 value(int32) 8 x(2) 10 y(2) 12 buttons(2) 14 mods(2)
+```
+
+坐标 0..65535 按「可见画面」归一化（viewer 会扣掉 letterbox 区域）；
+具体事件语义见 screen-relay 的 PROTOCOL.md。
+
+## 回退
+
+桥未启动、协商失败或 8 秒内没有解出首帧时，viewer 显示「改用标准串流画面」，
+链接到 /（引擎自带 WebSocket viewer）。**WebRTC 是增强，不是依赖。**
+
+## 现状与下一步
+
+- 已实现：媒体、PLI 关键帧、输入、光标/剪贴板转发、ICE 配置透传、回退。
+- 已知待补：音频（NSL1 type 8–11）、多显示器切换、fps 统计
+  （当前读 inbound-rtp.framePerSecond，空闲时会显示 0）。
+- 测试夹具：go run ./cmd/fake-engine --file sample.h264 回放 NSL1，无需屏幕录制权限。

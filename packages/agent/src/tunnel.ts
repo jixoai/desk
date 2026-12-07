@@ -13,6 +13,8 @@ export interface TunnelOptions {
   serverUrl: string;
   deviceToken: string;
   enginePort: number;
+  /** desk-rtc 监听的端口；/__rtc/* 请求转发到这里，其它请求仍走 engine。 */
+  rtcPort?: number;
   getEngineToken: () => string | null;
   hello: AgentHello;
   log: Logger;
@@ -151,14 +153,18 @@ export class TunnelClient {
   private openStream(streamId: number, rawHead: Buffer): void {
     const state: StreamState = { socket: null, pending: [], closed: false, pumpPaused: false };
     this.streams.set(streamId, state);
+    const [requestLine = ''] = rawHead.toString('latin1').split('\r\n', 1);
+    const targetPath = (requestLine.split(' ')[1] ?? '/').split('?')[0] ?? '/';
+    const useRtc = this.options.rtcPort !== undefined && targetPath.startsWith('/__rtc/');
+    const upstreamPort = useRtc ? this.options.rtcPort! : this.options.enginePort;
     const head = rewriteRequestHead(rawHead, {
-      token: this.options.getEngineToken(),
-      hostOverride: `127.0.0.1:${this.options.enginePort}`,
+      token: useRtc ? null : this.options.getEngineToken(),
+      hostOverride: `127.0.0.1:${upstreamPort}`,
       stripOrigin: true,
     });
-    const socket = net.connect({ host: '127.0.0.1', port: this.options.enginePort });
+    const socket = net.connect({ host: '127.0.0.1', port: upstreamPort });
     state.socket = socket;
-    this.options.log.debug(`open stream #${streamId} -> engine`);
+    this.options.log.debug(`open stream #${streamId} -> ${useRtc ? 'rtc bridge' : 'engine'}`);
     socket.on('connect', () => {
       this.options.log.debug(`stream #${streamId} engine connected`);
       socket.write(head);

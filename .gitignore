@@ -6,4 +6,5 @@ release/
 data/
 .env
 tmp-*
+go/bin/
 .agents/deploy/.runtime/

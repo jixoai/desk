@@ -7,6 +7,8 @@ export interface LocalProxyOptions {
   listenHost: string;
   listenPort: number;
   enginePort: number;
+  /** desk-rtc 监听端口；/__rtc/* 转发到这里。 */
+  rtcPort?: number;
   getEngineToken: () => string | null;
   /** 局域网访问密钥：通过 ?key= 换取 cookie。 */
   key: string;
@@ -70,7 +72,9 @@ export function startLocalProxy(options: LocalProxyOptions): net.Server {
       }
       client.off('data', onData);
       const headText = head.subarray(0, end).toString('latin1');
-      const rest = head.subarray(end);
+      // `end` points at the CRLFCRLF terminator; skip it so the request body is
+      // not prefixed with a second empty line pair.
+      const rest = head.subarray(end + 4);
       const [requestLine = ''] = headText.split('\r\n');
       const [method = 'GET', target = '/'] = requestLine.split(' ');
 
@@ -87,12 +91,15 @@ export function startLocalProxy(options: LocalProxyOptions): net.Server {
 
       if (!hasValidCookie(headText, options.key)) { client.end(unauthorized()); return; }
 
+      const targetPath = (target.split('?')[0] ?? '/');
+      const useRtc = options.rtcPort !== undefined && targetPath.startsWith('/__rtc/');
+      const upstreamPort = useRtc ? options.rtcPort! : options.enginePort;
       const rewritten = rewriteRequestHead(Buffer.from(headText + '\r\n\r\n', 'latin1'), {
-        token: options.getEngineToken(),
-        hostOverride: `127.0.0.1:${options.enginePort}`,
+        token: useRtc ? null : options.getEngineToken(),
+        hostOverride: `127.0.0.1:${upstreamPort}`,
         stripOrigin: true,
       });
-      const upstream = net.connect({ host: '127.0.0.1', port: options.enginePort }, () => {
+      const upstream = net.connect({ host: '127.0.0.1', port: upstreamPort }, () => {
         upstream.write(rewritten);
         if (rest.length) upstream.write(rest);
         client.pipe(upstream).pipe(client);

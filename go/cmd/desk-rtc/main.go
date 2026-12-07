@@ -1,0 +1,91 @@
+// Command desk-rtc bridges a screen-relay engine to browsers over WebRTC.
+//
+// It listens on loopback only; the desk agent proxies /__rtc/* from the relay
+// tunnel to this port, so the viewer keeps the engine's origin, cookies and
+// authentication and no new port is exposed.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"github.com/jixoai/desk/go/internal/bridge"
+)
+
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(value string) error {
+	*s = append(*s, value)
+	return nil
+}
+
+func main() {
+	var (
+		enginePort = flag.Int("engine-port", 0, "loopback port of the screen-relay engine")
+		token      = flag.String("token", "", "engine session token (optional for loopback sessions)")
+		listen     = flag.String("listen", "127.0.0.1:18082", "signaling listen address")
+		debug      = flag.Bool("debug", false, "enable debug logging")
+	)
+	var iceServers stringList
+	flag.Var(&iceServers, "ice-server", "ICE server URL such as stun:stun.l.google.com:19302 (repeatable)")
+	flag.Parse()
+
+	if *enginePort <= 0 {
+		fmt.Fprintln(os.Stderr, "desk-rtc: --engine-port is required")
+		os.Exit(2)
+	}
+
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	servers := make([]webrtc.ICEServer, 0, len(iceServers))
+	for _, raw := range iceServers {
+		if raw == "" {
+			continue
+		}
+		servers = append(servers, webrtc.ICEServer{URLs: []string{raw}})
+	}
+
+	server := bridge.New(bridge.Options{
+		EnginePort: *enginePort,
+		Token:      *token,
+		ICEServers: servers,
+		Log:        logger,
+	})
+	httpServer := &http.Server{
+		Addr:              *listen,
+		Handler:           server.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
+
+	logger.Info("desk-rtc listening", "addr", *listen, "engine_port", *enginePort, "ice_servers", len(servers))
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Error("desk-rtc listen failed", "err", err)
+		os.Exit(1)
+	}
+}

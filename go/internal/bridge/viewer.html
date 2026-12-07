@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>fde2e desk — 实时画面</title>
+<style>
+  :root { color-scheme: dark; --ink: #e8eaed; --muted: #9aa0a6; --accent: #6ee7ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0c0e; color: var(--ink);
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; cursor: none; }
+  video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #cursor { position: fixed; left: 0; top: 0; pointer-events: none; display: none; z-index: 5;
+    image-rendering: auto; }
+  #hud { position: fixed; left: 14px; top: 12px; display: flex; gap: 8px; align-items: center;
+    padding: 6px 10px; border-radius: 999px; background: rgba(16,18,21,.72);
+    backdrop-filter: blur(8px) saturate(1.2); border: 1px solid rgba(255,255,255,.09);
+    font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .25s; z-index: 10; }
+  body.show-ui #hud { opacity: 1; }
+  #hud b { color: var(--accent); font-weight: 600; }
+  #hud .sep { width: 1px; height: 12px; background: rgba(255,255,255,.16); }
+  #hint { position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%);
+    padding: 7px 14px; border-radius: 999px; background: rgba(16,18,21,.8);
+    border: 1px solid rgba(255,255,255,.1); color: var(--muted); opacity: 0;
+    transition: opacity .3s; pointer-events: none; z-index: 10; white-space: nowrap; }
+  body.show-ui #hint { opacity: 1; }
+  #toast { position: fixed; right: 16px; bottom: 16px; padding: 9px 14px; border-radius: 10px;
+    background: rgba(24,27,31,.92); border: 1px solid rgba(255,255,255,.1);
+    transform: translateY(8px); opacity: 0; transition: all .22s; z-index: 20; }
+  #toast.on { transform: none; opacity: 1; }
+  #fallback { position: fixed; inset: 0; display: none; place-items: center; text-align: center;
+    background: #0b0c0e; z-index: 30; padding: 24px; }
+  #fallback.on { display: grid; }
+  #fallback a { color: var(--accent); }
+  #connect { position: fixed; inset: 0; display: grid; place-items: center; z-index: 25; background: #0b0c0e; }
+  #connect .box { text-align: center; color: var(--muted); }
+  #connect .spin { width: 26px; height: 26px; margin: 0 auto 14px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.14); border-top-color: var(--accent);
+    animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+<div id="stage"><video id="v" autoplay playsinline muted></video></div>
+<img id="cursor" alt="">
+<div id="hud">
+  <b id="st-loss">直连</b><span class="sep"></span><span id="st-res">—</span>
+  <span class="sep"></span><span id="st-fps">—</span><span class="sep"></span><span id="st-mbps">—</span>
+</div>
+<div id="hint">点击画面开始操控 · ⌘/Ctrl + Shift + F 全屏</div>
+<div id="toast"></div>
+<div id="connect"><div class="box"><div class="spin"></div><div>正在建立点对点连接…</div></div></div>
+<div id="fallback">
+  <div>点对点连接未建立。<br><br><a id="vs" href="/">改用标准串流画面</a></div>
+</div>
+<script type="module">
+const video = document.getElementById('v');
+const cursorEl = document.getElementById('cursor');
+const hud = {
+  loss: document.getElementById('st-loss'),
+  res: document.getElementById('st-res'),
+  fps: document.getElementById('st-fps'),
+  mbps: document.getElementById('st-mbps'),
+};
+const connect = document.getElementById('connect');
+const fallback = document.getElementById('fallback');
+
+let pc = null, input = null, events = null, connectedAt = 0, framesDecoded = 0, decoder = null;
+
+const HID = (() => {
+  const map = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46,
+    BracketLeft: 47, BracketRight: 48, Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53,
+    Comma: 54, Period: 55, Slash: 56, CapsLock: 57, PrintScreen: 70, ScrollLock: 71, Pause: 72,
+    Insert: 73, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78,
+    ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82,
+    ShiftLeft: 225, ShiftRight: 229, ControlLeft: 224, ControlRight: 228,
+    AltLeft: 226, AltRight: 230, MetaLeft: 227, MetaRight: 231 };
+  for (let i = 0; i < 26; i++) map['Key' + String.fromCharCode(65 + i)] = 4 + i;
+  for (let d = 1; d <= 9; d++) map['Digit' + d] = 29 + d;
+  map.Digit0 = 39;
+  for (let f = 1; f <= 12; f++) map['F' + f] = 57 + f;
+  return map;
+})();
+
+function record(type, code = 0, value = 0, x = 0, y = 0, buttons = 0, mods = 0) {
+  const buf = new ArrayBuffer(16);
+  const view = new DataView(buf);
+  view.setUint8(0, type);
+  view.setUint16(2, code);
+  view.setInt32(4, value);
+  view.setUint16(8, x);
+  view.setUint16(10, y);
+  view.setUint16(12, buttons);
+  view.setUint16(14, mods);
+  return buf;
+}
+
+function send(recordBuf) {
+  if (input && input.readyState === 'open') input.send(recordBuf);
+}
+
+// Video is letterboxed: map pointer coordinates onto the visible picture only.
+function contentRect() {
+  const rect = video.getBoundingClientRect();
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+  const scale = Math.min(rect.width / vw, rect.height / vh);
+  const width = vw * scale, height = vh * scale;
+  return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, width, height };
+}
+
+let pointer = { x: 0, y: 0, inside: false, buttons: 0 };
+
+function positionOf(event) {
+  const rect = contentRect();
+  const clamp = (value) => Math.max(0, Math.min(1, value));
+  return [
+    Math.round(clamp((event.clientX - rect.left) / rect.width) * 65535),
+    Math.round(clamp((event.clientY - rect.top) / rect.height) * 65535),
+  ];
+}
+
+function showCursor() {
+  cursorEl.style.display = pointer.inside ? 'block' : 'none';
+  if (!pointer.inside) return;
+  const rect = contentRect();
+  cursorEl.style.transform = 'translate(' + (rect.left + (pointer.x / 65535) * rect.width) + 'px,' +
+    (rect.top + (pointer.y / 65535) * rect.height) + 'px)';
+}
+
+const stage = document.getElementById('stage');
+stage.addEventListener('pointermove', (event) => {
+  const [x, y] = positionOf(event);
+  pointer.x = x; pointer.y = y; pointer.inside = true;
+  showCursor();
+  send(record(3, 0, 0, x, y, pointer.buttons, 0));
+});
+stage.addEventListener('pointerleave', () => { pointer.inside = false; showCursor(); });
+stage.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  const [x, y] = positionOf(event);
+  const code = event.button === 0 ? 1 : event.button === 1 ? 2 : 3;
+  pointer.buttons |= 1 << event.button;
+  send(record(4, code, 0, x, y, pointer.buttons, 0));
+  video.focus();
+});
+window.addEventListener('pointerup', (event) => {
+  const [x, y] = positionOf(event);
+  const code = event.button === 0 ? 1 : event.button === 1 ? 2 : 3;
+  pointer.buttons &= ~(1 << event.button);
+  send(record(5, code, 0, x, y, pointer.buttons, 0));
+});
+stage.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  const [x, y] = positionOf(event);
+  const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+  const delta = horizontal ? event.deltaX : event.deltaY;
+  const steps = Math.max(-10, Math.min(10, Math.round(-delta / 80)));
+  if (steps !== 0) send(record(6, horizontal ? 1 : 0, steps * 120, x, y, 0, 0));
+}, { passive: false });
+
+// Text/IME input types characters directly; keep it simple and safe.
+stage.addEventListener('keydown', (event) => {
+  if (event.metaKey && event.shiftKey && event.code === 'KeyF') {
+    toggleFullscreen(); event.preventDefault(); return;
+  }
+  const code = HID[event.code];
+  if (code) {
+    send(record(event.repeat ? 1 : 1, code, 0, pointer.x, pointer.y, 0, 0));
+    event.preventDefault();
+  } else if (event.key && event.key.length === 1) {
+    send(record(8, 0, event.key.codePointAt(0), 0, 0, 0, 0));
+    event.preventDefault();
+  }
+});
+stage.addEventListener('keyup', (event) => {
+  const code = HID[event.code];
+  if (code) { send(record(2, code)); event.preventDefault(); }
+});
+window.addEventListener('blur', () => send(record(7)));
+
+// Touch: drag moves the pointer, tap clicks, two-finger scrolls.
+let touch = null;
+stage.addEventListener('touchstart', (event) => {
+  if (event.touches.length !== 1) return;
+  const t = event.touches[0];
+  const [x, y] = positionOf({ clientX: t.clientX, clientY: t.clientY });
+  touch = { x, y, startX: x, startY: y, moved: false, at: performance.now() };
+  pointer.x = x; pointer.y = y; pointer.inside = true; showCursor();
+  send(record(3, 0, 0, x, y, 0, 0));
+  event.preventDefault();
+}, { passive: false });
+stage.addEventListener('touchmove', (event) => {
+  if (!touch || event.touches.length !== 1) return;
+  const t = event.touches[0];
+  const [x, y] = positionOf({ clientX: t.clientX, clientY: t.clientY });
+  if (Math.abs(x - touch.startX) + Math.abs(y - touch.startY) > 300) touch.moved = true;
+  pointer.x = x; pointer.y = y;
+  showCursor();
+  send(record(3, 0, 0, x, y, 0, 0));
+  event.preventDefault();
+}, { passive: false });
+stage.addEventListener('touchend', (event) => {
+  if (!touch) return;
+  if (!touch.moved && performance.now() - touch.at < 400) {
+    send(record(4, 1, 0, touch.x, touch.y, 1, 0));
+    setTimeout(() => send(record(5, 1, 0, touch.x, touch.y, 0, 0)), 60);
+  }
+  touch = null;
+  event.preventDefault();
+}, { passive: false });
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+function toast(text) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.classList.add('on');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove('on'), 2200);
+}
+
+function wireEvents() {
+  events.onmessage = (message) => {
+    const data = message.data;
+    if (typeof data === 'string') return;
+    const buf = data instanceof ArrayBuffer ? data : null;
+    if (!buf || buf.byteLength < 20) return;
+    const view = new DataView(buf);
+    const type = view.getUint8(5);
+    if (type === 6) drawRemoteCursor(view);
+    else if (type === 7) toast('远程剪贴板已更新');
+  };
+}
+
+function drawRemoteCursor(view) {
+  const w = view.getUint16(20), h = view.getUint16(22);
+  const hotspotX = view.getUint16(24), hotspotY = view.getUint16(26);
+  if (!w || !h) return;
+  const pixels = new Uint8ClampedArray(buf_payload(view));
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  canvas.getContext('2d').putImageData(new ImageData(pixels, w, h), 0, 0);
+  cursorEl.src = canvas.toDataURL();
+  cursorEl.style.marginLeft = (-hotspotX) + 'px';
+  cursorEl.style.marginTop = (-hotspotY) + 'px';
+}
+
+function buf_payload(view) {
+  const start = 28;
+  const out = new Uint8ClampedArray(view.buffer, view.byteOffset + start, view.byteLength - start);
+  return out;
+}
+
+async function stats() {
+  if (!pc) return;
+  const report = await pc.getStats();
+  let inbound = null, pair = null;
+  report.forEach((entry) => {
+    if (entry.type === 'inbound-rtp' && entry.kind === 'video') inbound = entry;
+    if (entry.type === 'candidate-pair' && entry.state === 'succeeded') pair = entry;
+  });
+  if (inbound) {
+    framesDecoded = inbound.framesDecoded || 0;
+    hud.res.textContent = (inbound.frameWidth || 0) + '×' + (inbound.frameHeight || 0);
+    hud.fps.textContent = Math.round(inbound.framesPerSecond || 0) + ' fps';
+    hud.mbps.textContent = (((inbound.bytesReceived || 0) * 8) / 1e6 / Math.max(1, (performance.now() - connectedAt) / 1000)).toFixed(1) + ' Mbps';
+  }
+  if (pair) {
+    const local = report.get(pair.localCandidateId), remote = report.get(pair.remoteCandidateId);
+    const relayed = [local, remote].some((c) => c && /relay/i.test(c.candidateType || ''));
+    hud.loss.textContent = relayed ? '中继' : '直连';
+  }
+  if (framesDecoded > 0) connect.style.display = 'none';
+}
+
+async function boot() {
+  const config = await fetch('ice', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({ iceServers: [] }));
+  pc = new RTCPeerConnection(config);
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  input = pc.createDataChannel('input', { ordered: true });
+  events = pc.createDataChannel('events', { ordered: true });
+  wireEvents();
+
+  pc.ontrack = (event) => {
+    video.srcObject = event.streams[0] || new MediaStream([event.track]);
+    video.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') {
+      connectedAt = performance.now();
+      connect.style.display = 'none';
+    }
+    if (pc.connectionState === 'failed') fail();
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  const response = await fetch('offer', { method: 'POST', body: pc.localDescription.sdp });
+  const answerSdp = await response.text();
+  if (!response.ok) throw new Error('offer failed: ' + response.status + ' ' + answerSdp.slice(0, 400));
+  await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+
+  window.__desk = {
+    get pc() { return pc; },
+    get frames() { return framesDecoded; },
+    get state() { return pc && pc.connectionState; },
+  };
+  setInterval(stats, 1000);
+  setInterval(() => document.body.classList.toggle('show-ui', false), 3000);
+  setTimeout(() => { if (!framesDecoded) fail(); }, 8000);
+  document.body.classList.add('show-ui');
+}
+
+function fail() {
+  connect.style.display = 'none';
+  fallback.classList.add('on');
+}
+
+boot().catch((error) => {
+  console.error(error);
+  fail();
+});
+</script>
+</html>

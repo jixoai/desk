@@ -1,0 +1,103 @@
+import { spawn } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
+import net from 'node:net';
+import { delimiter, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Logger } from './log.js';
+
+/** desk-rtc 是 Go 写的 WebRTC 桥；它只监听回环，由隧道把 /__rtc/* 转发进来。 */
+export interface RtcBridge {
+  port: number;
+  stop: () => void;
+}
+
+const HEALTH_TIMEOUT_MS = 6000;
+
+/** 依次尝试：DESK_RTC_BIN -> 仓库 go/bin -> PATH。 */
+function resolveBridgeBinary(): string | null {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const candidates: string[] = [];
+  if (process.env.DESK_RTC_BIN) candidates.push(process.env.DESK_RTC_BIN);
+  candidates.push(resolve(here, '../../../go/bin/desk-rtc'));
+  for (const dir of (process.env.PATH || '').split(delimiter)) {
+    if (dir) candidates.push(join(dir, 'desk-rtc'));
+  }
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch { /* keep looking */ }
+  }
+  return null;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+async function waitHealthy(port: number): Promise<boolean> {
+  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(800) });
+      if (response.ok) return true;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
+}
+
+/**
+ * 启动 WebRTC 桥。失败时返回 null，viewer 自动回退到 WebSocket 串流。
+ * 桥依赖 engine 的端口与 token，所以必须在 engine 就绪后调用。
+ */
+export async function startRtcBridge(options: {
+  enginePort: number;
+  token: string | null;
+  log: Logger;
+}): Promise<RtcBridge | null> {
+  const binary = resolveBridgeBinary();
+  if (!binary) {
+    options.log.warn('未找到 desk-rtc，实时画面将使用 WebSocket 模式');
+    return null;
+  }
+
+  const port = await freePort();
+  const args = ['--engine-port', String(options.enginePort), '--listen', `127.0.0.1:${port}`];
+  if (options.token) args.push('--token', options.token);
+  for (const server of (process.env.DESK_STUN_SERVERS || '').split(',')) {
+    if (server.trim()) args.push('--ice-server', server.trim());
+  }
+
+  const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stderr?.on('data', (chunk: Buffer) => options.log.debug(`desk-rtc: ${chunk.toString().trim()}`));
+  child.stdout?.on('data', (chunk: Buffer) => options.log.debug(`desk-rtc: ${chunk.toString().trim()}`));
+
+  if (!(await waitHealthy(port))) {
+    child.kill('SIGTERM');
+    options.log.warn('desk-rtc 启动失败，回退 WebSocket 模式');
+    return null;
+  }
+
+  let stopped = false;
+  child.once('exit', (code) => {
+    if (!stopped) options.log.warn(`desk-rtc 已退出 (code ${code})`);
+  });
+
+  return {
+    port,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      child.kill('SIGTERM');
+    },
+  };
+}

@@ -6,6 +6,7 @@ import { randomToken } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { ensureEngine } from './engine.js';
 import { startLocalProxy } from './local-proxy.js';
+import { startRtcBridge } from './rtc.js';
 import { isMac, stateDir } from './paths.js';
 
 export interface LanOptions {
@@ -52,6 +53,7 @@ function localHostName(): string | null {
 
 export async function runLan(options: LanOptions, log: Logger): Promise<void> {
   const engine = await ensureEngine({ port: options.port }, log);
+  const rtc = await startRtcBridge({ enginePort: engine.port, token: engine.token, log });
   if (options.proxyPort === options.port) throw new Error('--proxy-port 不能与 --port 相同');
   const key = lanKey();
   const ips = ipv4Addresses();
@@ -64,6 +66,7 @@ export async function runLan(options: LanOptions, log: Logger): Promise<void> {
     listenHost: options.bind,
     listenPort: options.proxyPort,
     enginePort: engine.port,
+    rtcPort: rtc?.port,
     getEngineToken: () => engine.token,
     key,
     log,
@@ -83,7 +86,7 @@ export async function runLan(options: LanOptions, log: Logger): Promise<void> {
   }
 
   await new Promise<void>((resolve) => {
-    const shutdown = () => { proxy.close(); resolve(); };
+    const shutdown = () => { proxy.close(); rtc?.stop(); resolve(); };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
   });
