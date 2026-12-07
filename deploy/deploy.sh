@@ -44,7 +44,7 @@ ssh "$SERVER" "set -e
   mkdir -p $REMOTE_DIR/data/nginx $REMOTE_DIR/scripts $VIEWER_DIR
   chown -R 1000:1000 $REMOTE_DIR/data
   install -m 755 $REMOTE_DIR/deploy/scripts/nginx-sync.sh $REMOTE_DIR/scripts/nginx-sync.sh
-  [ -f $VIEWER_DIR/server_names.conf ] || printf 'server_name __no_devices__.gaubee.com;\n' > $VIEWER_DIR/server_names.conf
+  [ -f $VIEWER_DIR/server_names.conf ] || printf 'server_name __no_devices__.invalid;\n' > $VIEWER_DIR/server_names.conf
   install -m 644 $REMOTE_DIR/deploy/scripts/fde2e-desk-nginx-sync.service /etc/systemd/system/fde2e-desk-nginx-sync.service
   systemctl daemon-reload
   systemctl enable fde2e-desk-nginx-sync.service >/dev/null 2>&1 || true
