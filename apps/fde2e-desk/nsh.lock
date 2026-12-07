@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "fde2e-desk-native",
+      "version": "0.1.0",
+      "path": "ext/fde2e-desk-native",
+      "module": "fde2e-desk-native"
+    }
+  ]
+}

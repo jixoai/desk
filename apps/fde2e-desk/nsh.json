@@ -1,0 +1,41 @@
+{
+  "name": "fde2e desk",
+  "id": "dev.fde2e.desk",
+  "version": "0.2.0",
+  "build": 1,
+  "capabilities": {
+    "process": {
+      "execute": [
+        "/usr/bin/open",
+        "desk"
+      ],
+      "env": [
+        "HOME",
+        "PATH",
+        "USER"
+      ],
+      "exit": true
+    },
+    "fs": {
+      "read": [
+        "${homeDir}/.config/fde2e-desk"
+      ],
+      "write": [
+        "${dataDir}"
+      ]
+    },
+    "openUrl": {
+      "schemes": [
+        "https"
+      ]
+    },
+    "homeDir": true,
+    "application": true
+  },
+  "dependencies": {
+    "fde2e-desk-native": {
+      "path": "ext/fde2e-desk-native"
+    }
+  },
+  "icon": "assets/icon.png"
+}
