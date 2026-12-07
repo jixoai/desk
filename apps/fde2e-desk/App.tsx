@@ -1,6 +1,6 @@
 import { mount, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Button, Progress } from "nsh/base";
+import { Button } from "nsh/base";
 import {
   MAIN_STEPS,
   STEP_META,
@@ -9,19 +9,22 @@ import {
   inputMonitoringGranted,
   needsRestart,
   nextStepId,
-  progressPercent,
   stepState,
 } from "./src/model";
 import type { PermissionId, StepState } from "./src/model";
+import { closeCoachWindow, openCoachWindow } from "./src/coach-window";
 import {
   bootstrap,
   device,
-  markSubmitted,
   openPane,
   probe,
-  quitApp,
+  recheckAfterRestart,
   refreshProbe,
+  requestPermission,
+  resetPermissions,
+  restartApp,
   restoring,
+  revealApp,
   serviceLines,
   serviceRunning,
   startService,
@@ -29,10 +32,12 @@ import {
   submitted,
 } from "./src/shell";
 
-const CHIP_LABEL: Record<StepState, string> = {
-  granted: "已授权",
-  submitted: "待重启生效",
-  pending: "待授权",
+// 状态要有颜色语义：一眼能分辨"已生效 / 等重启 / 还没做"。
+// 全灰的芯片等于没有信息。
+const CHIP: Record<StepState, { label: string; box: string; text: string; dot: string }> = {
+  granted: { label: "已授权", box: "bg-emerald-950", text: "text-emerald-300", dot: "bg-emerald-400" },
+  submitted: { label: "待重启生效", box: "bg-amber-950", text: "text-amber-300", dot: "bg-amber-400" },
+  pending: { label: "待授权", box: "bg-muted", text: "text-muted-foreground", dot: "bg-muted-foreground" },
 };
 
 function openUrl(url: string): void {
@@ -63,8 +68,8 @@ function SecondaryButton(props: { label: string; onPress: () => void }) {
 
 function StatusChip(props: { state: StepState }) {
   return (
-    <View class="px-2.5 py-1 rounded-md bg-muted">
-      <Text class="text-xs text-muted-foreground">{CHIP_LABEL[props.state]}</Text>
+    <View class={"px-2.5 py-1 rounded-md " + CHIP[props.state].box}>
+      <Text class={"text-xs " + CHIP[props.state].text}>{CHIP[props.state].label}</Text>
     </View>
   );
 }
@@ -75,13 +80,13 @@ function StepRow(props: { id: PermissionId; onPress: () => void }) {
   return (
     <Button onPress={props.onPress}>
       <View class="flex flex-row items-center gap-4 p-4 rounded-xl border border-border bg-card">
-        <View class={"w-2.5 h-2.5 rounded-full " + (state() === "granted" ? "bg-primary" : "bg-muted-foreground")} />
+        <View class={"w-2.5 h-2.5 rounded-full " + CHIP[state()].dot} />
         <View class="flex flex-col flex-1 gap-1">
           <Text class="text-sm font-medium text-foreground">{meta.title}</Text>
           <Text class="text-xs text-muted-foreground">{meta.what}</Text>
         </View>
         <StatusChip state={state()} />
-        <Text class="text-xs text-muted-foreground">{state() === "pending" ? "去设置" : "查看"}</Text>
+        <Text class="text-xs text-muted-foreground">{state() === "granted" ? "查看 ›" : "去设置 ›"}</Text>
       </View>
     </Button>
   );
@@ -110,11 +115,22 @@ function Wizard() {
   const current = (): PermissionId | null => nextStepId(probe(), submitted());
   const resolved = (): boolean => allResolved(probe(), submitted());
   const restart = (): boolean => needsRestart(probe(), submitted());
-  const percent = (): number => progressPercent(probe(), submitted());
+  // 待生效（已提交但探针还没看见）的那几项，用名字说清，别讲"新授权"这种含糊话
+  const pendingTitles = (): string =>
+    MAIN_STEPS.filter((id) => stepState(probe(), submitted(), id) === "submitted")
+      .map((id) => STEP_META[id].title)
+      .join("、");
 
   const grant = (id: PermissionId): void => {
-    markSubmitted(id);
-    openPane(id);
+    requestPermission(id);
+    openCoachWindow();
+  };
+
+  // "重启后再检测"不能只是重读探针：重启后仍未生效时，要把该项退回待授权，
+  // 否则流程卡死在"还差重启一次"，引导也不会再出现。
+  const recheck = async (): Promise<void> => {
+    await recheckAfterRestart();
+    if (nextStepId(probe(), submitted()) !== null) openCoachWindow();
   };
 
   return (
@@ -125,16 +141,12 @@ function Wizard() {
         </Text>
         <Text class="text-sm text-muted-foreground">
           {resolved()
-            ? "新授权已就位。macOS 在应用重启前看不到它，所以需要重启一次。"
-            : "屏幕画面与远程操作分别需要一项系统权限。全部勾完后重启一次即可。"}
+            ? pendingTitles() + " 的授权已提交，但 macOS 要在应用重启后才生效。"
+            : "屏幕画面与远程操作分别需要一项系统权限。勾完后重启一次即可。"}
         </Text>
       </View>
 
-      <Progress
-        value={percent()}
-        trackClass="h-1.5 rounded-full bg-muted overflow-hidden"
-        indicatorClass="h-1.5 rounded-full bg-primary"
-      />
+      {/* 不放进度条：0% 时它只是一条横线，会被当成分割线；进度由每行的状态芯片表达。 */}
 
       <View class="flex flex-col gap-3">
         {MAIN_STEPS.map((id) => (
@@ -148,12 +160,26 @@ function Wizard() {
             <Text class="text-sm font-medium text-foreground">为什么需要{STEP_META[current() as PermissionId].title}</Text>
             <Text class="text-sm text-muted-foreground">{STEP_META[current() as PermissionId].why}</Text>
           </View>
+          {/* 实机结论：主动请求过的应用不一定出现在列表里，用户会找不到可勾的开关。
+              所以必须把"列表里有 / 没有"两条路径都写清楚，不能假设它已自动出现。 */}
+          <View class="flex flex-col gap-2 p-3 rounded-lg bg-muted">
+            <Text class="text-xs font-medium text-foreground">列表里已经有 fde2e desk：打开它右边的开关。</Text>
+            <View class="h-px bg-border" />
+            <Text class="text-xs font-medium text-foreground">列表里没有它（最常见）：</Text>
+            <Text class="text-xs text-muted-foreground">
+              · 点列表下方的「＋」，选择「应用程序」里的 fde2e desk；
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              · 或者点「在访达中显示」，把访达里的 fde2e desk 直接拖进列表。
+            </Text>
+          </View>
           <Text class="text-xs text-muted-foreground">
-            在系统设置里勾选「fde2e desk」后回到这里——状态会在窗口重新获得焦点时自动刷新。
+            点「打开系统设置」后会浮出一张引导卡，停在系统设置上方、不抢焦点；勾上后它会自己变绿。
           </Text>
           <View class="flex flex-row gap-2">
             <PrimaryButton label="打开系统设置" onPress={() => { grant(current() as PermissionId); }} />
-            <SecondaryButton label="已勾选，重新检测" onPress={() => { refreshProbe(); }} />
+            <SecondaryButton label="在访达中显示" onPress={() => { void revealApp(); }} />
+            <SecondaryButton label="重新检测" onPress={() => { refreshProbe(); }} />
           </View>
         </View>
       ) : null}
@@ -163,12 +189,17 @@ function Wizard() {
           <View class="flex flex-col gap-2">
             <Text class="text-sm font-medium text-foreground">重启 fde2e desk 生效</Text>
             <Text class="text-sm text-muted-foreground">
-              已提交的授权在重启前探针看不见，这里不会假装已授权。重启后会自动复检；若仍未生效会再次提示。
+              已提交的授权在重启前探针看不见，所以这里不会假装已授权。重启后会自动复检。
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              若重启后仍未生效，多半是系统里那条记录绑的还是旧版本应用的签名：开关看着是开的，
+              探针却读不到。点下面的「重置授权记录」清掉它，再重新勾一次即可。
             </Text>
           </View>
           <View class="flex flex-row gap-2">
-            <PrimaryButton label="退出并重新打开" onPress={() => { quitApp(); }} />
-            <SecondaryButton label="我已重启，重新检测" onPress={() => { refreshProbe(); }} />
+            <PrimaryButton label="退出并重新打开" onPress={() => { void restartApp(); }} />
+            <SecondaryButton label="重启后再检测" onPress={() => { void recheck(); }} />
+            <SecondaryButton label="重置授权记录" onPress={() => { void resetPermissions(); }} />
           </View>
         </View>
       ) : null}
@@ -176,7 +207,12 @@ function Wizard() {
       <View class="flex flex-row items-center gap-3 p-4 rounded-xl border border-border">
         <View class={"w-2.5 h-2.5 rounded-full " + (inputMonitoringGranted(probe()) ? "bg-primary" : "bg-muted-foreground")} />
         <View class="flex flex-col flex-1 gap-1">
-          <Text class="text-sm text-foreground">输入监控（可选）</Text>
+          <View class="flex flex-row items-center gap-2">
+            <Text class="text-sm text-muted-foreground">输入监控</Text>
+            <View class="px-1.5 py-0.5 rounded bg-muted">
+              <Text class="text-xs text-muted-foreground">可选</Text>
+            </View>
+          </View>
           <Text class="text-xs text-muted-foreground">
             {inputMonitoringGranted(probe()) ? "已随面板授权，快捷键捕获可用。" : "未开启不影响远程操作，只是本机快捷键捕获不可用。"}
           </Text>
@@ -248,8 +284,8 @@ function Ready() {
 function App() {
   const ready = (): boolean => allGranted(probe());
   return (
-    <View class="flex-1 bg-background items-center justify-center p-10">
-      <View class="flex flex-col gap-8 w-full" style={{ maxWidth: 720 }}>
+    <View class="flex-1 bg-background items-center justify-center p-8">
+      <View class="flex flex-col gap-6 w-full" style={{ maxWidth: 720 }}>
         <Header />
         {restoring() ? (
           <Text class="text-sm text-muted-foreground">正在检查系统权限…</Text>
@@ -263,7 +299,10 @@ function App() {
   );
 }
 
-bootstrap();
+void bootstrap().then(() => {
+  if (nextStepId(probe(), submitted()) !== null) openCoachWindow();
+});
+
 mount(() => (
   <Window
     id="main"

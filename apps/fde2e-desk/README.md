@@ -52,15 +52,82 @@ node test/model.test.mjs  # 状态机断言
 scripts/install-app.sh  # 打包 → 安装到 /Applications
 ```
 
-安装脚本会 `nsh package --target macos`（ad-hoc 签名，无需 notarize），
+安装脚本用 `nsh package --target macos --sign <Developer ID>` 打包（本机默认身份
+`Developer ID Application: kai liao (5ZB5F9Q2M9)`，可用 `NSH_SIGN_IDENTITY` 覆盖），
 再替换 `/Applications/fde2e desk.app` 并注册到 LaunchServices。
 
-## 当前状态（2026-12-08 03:00）
+**关于 notarize**：本机自用可以不做；但实测未公证的 Developer ID 应用在 macOS 26 上
+TCC 行为更不可控（详见 `docs/macos-tcc-diagnosis.md`），对外分发前应补
+`notarytool submit` + `stapler staple`。
 
-- **已打包安装并跑通**：`/Applications/fde2e desk.app`（`dev.fde2e.desk`，ad-hoc 签名，含图标）。
-- 增量重打包约 2 秒（runner 已缓存）；首次构建 host 运行时约 20 分钟。
-- 真机自检（应用日志）：三个 TCC 探针返回真实值、设备配置读取成功、状态机正确判定到向导页。
-- 窗口经 CoreGraphics 枚举确认在屏：860×732、layer=0、owner `fde2e desk`。
+## 签名必须是稳定身份（关键，别踩回去）
+
+TCC 认应用看的是 **designated requirement（DR）**，不是「有没有签名」：
+
+| 签名方式 | DR 的内容 | 重打包后授权 |
+| --- | --- | --- |
+| ad-hoc | `cdhash`（内容变则变） | **失效，必须重新授权** |
+| Developer ID | `identifier + certificate leaf[subject.OU]` | **保留，只需授权一次** |
+
+ad-hoc 的表现很像 bug：用户授权、点重启，回来探针还是 false——因为系统里勾的是"旧那一个"应用。
+所以**权限相关的功能必须用稳定证书签名**。
+
+自检（DR 里出现 `cdhash` 就是错）：
+
+```bash
+codesign -d -r- "/Applications/fde2e desk.app" 2>&1 | tail -1
+```
+
+没有可用证书时才退回 ad-hoc：`NSH_SIGN_IDENTITY=adhoc scripts/install-app.sh`，
+此时必须向用户说明「每次更新都要重新授权」。
+
+## 引导浮窗（coach）
+
+点击「去授权」会在**屏幕右侧**浮出一张引导卡（cu-v0 口径）：
+
+- `Window.open` 命令式创建，`kind: "panel"` + `level: "floating"`，浮在系统设置之上；
+- `focusable/activate/closeOnBlur` 全 false + `pointerEvents: "box-none"`：**不抢焦点**，
+  用户可以在系统设置里直接点开关，卡片本身只有按钮接管点击；
+- 位置由 `displays()` 的 `visibleBounds` 算出（贴右、不写死分辨率）；
+- 卡片自己轮询探针，勾上的那一刻自动变绿。
+
+两个踩过的坑，改动时注意：
+
+1. **`sizeToContent: "height"` 会让应用启动即崩溃**：
+   AppKit 在 `-[NSWindow _setFrameCommon:] ` 抛 ObjC 异常 → SIGABRT
+   （`Surface::apply_batch` 里改 frame 时触发）。透明无边框面板用**固定高度 + 透明留白**。
+2. **窗口高度要按最高的那种卡片给**（未授权那版更高），否则底部文案被裁掉。
+
+## 授权流程的三个实机结论（2026-12-08 05:25）
+
+这三条都是真机走查出来的，改 UI 时不要退回旧假设：
+
+1. **主动请求过的应用也不一定出现在隐私列表里。**
+   `CGRequestScreenCaptureAccess()` 实测返回 `Unknown` 且 `DB Action: None`
+   ——既不弹窗也不把应用加进列表。所以引导文案必须同时给"列表里有 → 打开开关"
+   和"列表里没有 → 点 ＋ 或从访达拖入"两条路径，不能假设它已自动出现。
+
+2. **旧签名记录会让授权"看着勾了、实际没生效"。**
+   换签名身份后，系统里那条记录仍占着应用名，但代码要求匹配不上新二进制，
+   探针会一直 false。为此提供**一键「重置授权记录」**（`tccutil reset` 三项服务
+   + 清空本地 submitted），重置后重新授权即可。
+
+3. **私有面板深链要先用新式。**
+   `com.apple.preference.security?Privacy_*` 在 macOS 26 会落到「隐私与安全性」根页；
+   改用 `com.apple.settings.PrivacySecurity.extension?Privacy_*` 才能直接命中面板
+   （已实测命中辅助功能/屏幕录制），旧式保留为兜底。
+
+完整证据链见 [docs/macos-tcc-diagnosis.md](docs/macos-tcc-diagnosis.md)。
+
+## 当前状态（2026-12-08 05:25）
+
+- **已打包安装并跑通**：`/Applications/fde2e desk.app`（`dev.fde2e.desk`，Developer ID 签名，含图标）。
+- 增量重打包 2–4 秒；Rust 模块变更后需重编 host 运行时（实测约 5 分钟）。
+- 真机自检：三个 TCC 探针返回真实值、设备配置读取成功、状态机正确判定到向导页。
+- 窗口经 CoreGraphics 枚举确认在屏：主窗 860×732（layer 0）、浮窗 460×480（layer 3 floating）。
+- 界面已按截图走查修正：状态芯片语义色、去掉误导性进度条、浮窗贴右不遮挡、按钮主次归位。
+- **已实测通过**：一键重置授权记录（tccutil 三连 + submitted 清空 + 界面回退待授权）、
+  新式深链直接命中辅助功能面板、主窗口与浮窗都渲染出双路径引导卡。
 
 ### 必须保留的能力声明
 
@@ -70,5 +137,5 @@ scripts/install-app.sh  # 打包 → 安装到 /Applications
 ## 已知边界
 
 - 本机服务（`desk up`）作为应用的子进程运行，应用退出即停止；常驻/开机自启在后续版本提供。
-- ad-hoc 签名下 TCC 按 `cdhash` 归属，**每次重新打包都要重新授权**；正式分发需要开发者证书。
+- 已改用 Developer ID 签名，授权跨重打包保留；若退回 ad-hoc 则每次重打包都要重新授权（见上文）。
 - 需要设备已注册（`~/.config/fde2e-desk/config.json`）才能在就绪页看到控制地址。

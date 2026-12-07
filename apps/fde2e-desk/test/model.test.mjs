@@ -9,6 +9,7 @@ import {
   needsRestart,
   nextStepId,
   progressPercent,
+  prunedSubmitted,
   stepState,
 } from "../src/model.ts";
 
@@ -69,6 +70,19 @@ test("输入监控缺失绝不阻断主流程", () => {
   assert.equal(allResolved(p, []), false);
   assert.equal(inputMonitoringGranted(p), false);
   assert.equal(inputMonitoringGranted(probe(false, false, 0)), true);
+});
+
+test("重启后复查：仍未生效的项要退回待授权，否则流程卡死", () => {
+  const p = probe(true, false);
+  const submittedIds = ["accessibility", "screen_recording"];
+  // 辅助功能已生效、屏幕录制没生效（例如系统里勾的是旧版本应用）
+  assert.deepEqual(prunedSubmitted(p, submittedIds), ["accessibility"]);
+  // 摘掉后，流程必须重新指向那一项，引导卡片才有机会再出现
+  assert.equal(nextStepId(p, prunedSubmitted(p, submittedIds)), "screen_recording");
+  // 两项都仍在时 nextStepId 是 null（这正是"卡死"的形态）
+  assert.equal(nextStepId(p, submittedIds), null);
+  // 已生效的项不会被误删
+  assert.deepEqual(prunedSubmitted(probe(true, true), submittedIds), submittedIds);
 });
 
 console.log(cases.join("\n"));

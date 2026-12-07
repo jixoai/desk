@@ -46,6 +46,18 @@ export function stepState(probe: Probe, submitted: readonly string[], id: Permis
 }
 
 /** 当前该做的主步骤；已提交的先跳过，让流程继续往前走。 */
+/**
+ * 复查时的修剪：只留下探针已确认的项。
+ *
+ * 为什么需要：`submitted` 是乐观状态且会落盘。如果某项"提交了却始终没生效"
+ * （典型原因：系统里勾的是旧版本应用），而它还留在 `submitted` 里，
+ * `nextStepId` 就会恒为 null —— 引导卡片再也不会出现，用户被卡死在"还差重启一次"。
+ * 重启后的复查必须把它摘掉，流程才会退回"待授权"。
+ */
+export function prunedSubmitted(probe: Probe, submitted: readonly string[]): string[] {
+  return submitted.filter((id) => grantedOf(probe, id as PermissionId));
+}
+
 export function nextStepId(probe: Probe, submitted: readonly string[]): PermissionId | null {
   for (const id of MAIN_STEPS) {
     if (stepState(probe, submitted, id) === "pending") return id;

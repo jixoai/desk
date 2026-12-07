@@ -4,7 +4,9 @@
   "version": "0.2.0",
   "build": 1,
   "capabilities": {
-    "windows": true,
+    "windows": {
+      "overlay": true
+    },
     "application": true,
     "process": {
       "execute": [
@@ -20,7 +22,8 @@
     },
     "fs": {
       "read": [
-        "${homeDir}/.config/fde2e-desk"
+        "${homeDir}/.config/fde2e-desk",
+        "${dataDir}"
       ],
       "write": [
         "${dataDir}"
