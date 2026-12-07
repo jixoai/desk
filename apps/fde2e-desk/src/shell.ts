@@ -194,6 +194,28 @@ function startProbePolling(): void {
 
 let service: { kill: () => void } | null = null;
 
+/**
+ * 为什么绕一层 /bin/sh：GUI 应用拉起的子进程继承的是 launchd 的 PATH
+ * （只有 /usr/bin:/bin:/usr/sbin:/sbin），而 nsh 的 spawn 不能覆盖子进程环境。
+ * 后果有两层：装在家目录的 desk 不在 PATH 上；即使找到 desk，它作为 npm 脚本
+ * 用的是 `#!/usr/bin/env node`，也会因为 PATH 里没有 node 而启动失败。
+ * 所以先用 sh 把常见安装位补进 PATH，再 exec——这样 node 和 desk 都能解析，
+ * 而 /bin/sh 是绝对路径，正好符合 nsh 「精确名或绝对路径」的授权约束。
+ */
+const START_SCRIPT = [
+  'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
+  "export PATH",
+  "if ! command -v desk >/dev/null 2>&1; then",
+  '  echo "找不到 desk 命令：请先在终端安装命令行（npm i -g @fde2e/desk）"',
+  "  exit 127",
+  "fi",
+  "exec desk up",
+].join("\n");
+
+function spawnDeskUp(): ReturnType<typeof process.spawn> {
+  return process.spawn("/bin/sh", ["-c", START_SCRIPT], { lines: true, stdin: "null" });
+}
+
 export function startService(): void {
   if (service !== null) return;
   serviceLines.set([]);
@@ -202,7 +224,7 @@ export function startService(): void {
     serviceLines.set(serviceLines().slice(-60).concat([line]));
   };
   try {
-    const child = process.spawn("desk", ["up"], { lines: true, stdin: "null" });
+    const child = spawnDeskUp();
     service = { kill: () => child.kill() };
     child.on("stdout", push);
     child.on("stderr", push);
@@ -216,6 +238,7 @@ export function startService(): void {
     service = null;
     serviceRunning.set(false);
     push("启动失败：" + String(error));
+    push("终端里安装命令行后重试：npm i -g @fde2e/desk");
   }
 }
 
