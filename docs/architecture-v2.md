@@ -78,10 +78,22 @@
 
 ### ADR-7 编解码：全链路只有 H.264，没有可切换的默认
 
-- **引擎侧**（核对 screen-relay 0.1.2 产物与 0.2.0 源码）：编码器候选表只有
+- **引擎侧**（核对 0.1.2 产物与 0.2.0 源码）：编码器候选表只有
   `h264_videotoolbox` / `h264_nvenc` / `h264_qsv` / `h264_amf` / `h264_vaapi` 与软编 `x264`；
-  `relay-engine --encoder auto|x264|NAME` 是内部偏好，`auto` 默认就走硬件 H.264。
+  `relay-engine --encoder auto|x264|NAME` 是内部偏好，`auto` 先试硬件、失败才回落 x264。
   上游 CLI（`screen-relay up`）不透传该参数，也不存在 codec 选项。
+- **版本决定有没有硬件路径（已踩过）**：0.1.2 的 Makefile 压根没有 `vt_encoder.mm`，
+  装出来的引擎只有 x264——`engine.log` 里是 `x264 [info]: profile Constrained Baseline`，
+  4K60 全靠 CPU 软编（用户直接感到风扇/掉帧）。0.2.0 起 `ENCODER_PLATFORM_SRCS` 才把
+  macOS 原生 VideoToolbox 编进去（零拷贝 CVPixelBuffer）。升级并重启后实测日志：
+  `encoder: videotoolbox (native input, inflight=3)`，viewer 仍正常出画面。
+  **所以「编解码默认」这条线上唯一有意义的修正是版本下限，不是换 codec。**
+- **但 4K60 硬编撑不住（实测）**：0.2.0 先选 VideoToolbox，随后 watchdog 报
+  `encode time exceeded the frame budget on 30 of the last 30 frames; switching to x264`，
+  永久回落软编——本机 3840×2160 下 VT 单帧超过 16.6ms 预算。把帧率降到 **30fps**
+  （`SCREEN_RELAY_FPS=30`）后同一条路径稳定：不回落、`encoder: videotoolbox`、
+  引擎 CPU 约 7%（软编 60fps 时约 30~40%）。**45fps 仍超预算（26/30 帧）**。
+  取舍点就在这里：要硬编就必须 ≤30fps，60fps 只能软编；换 codec 名解决不了。
 - **协议与 viewer 同样锁死 H.264**：NSL1 type 1 的语义就是 H.264 Annex-B access unit，
   viewer 用 `h264Codec()` 解 SPS 拼出 `avc1.PPCCLL` 再交给 `VideoDecoder`。
 - **我们的 RTC 桥只重打包**：`RegisterCodec(MimeTypeH264)` + `codecs.H264Payloader`，不转码。

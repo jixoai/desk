@@ -151,3 +151,38 @@ dig +short desk.fde2e.com
 5. `docker exec edge nginx -T | sed -n '/desk-viewers/,+3p'`：确认生效的 include 与实际同步目录一致。
 
 修复：新设备注册后最多等 10 秒；仍不生效则重启同步服务。不要把正则 `server_name` 加回 vhost——通配会先命中。
+## 11. 画面卡顿 / relay-engine CPU 居高不下（软编回落）
+
+症状：4K 屏下画面发顿、风扇响，`ps` 看到 `relay-engine` 长时间占用大几十个百分点 CPU。
+
+原因有两层，先看日志分辨：
+
+```bash
+grep -E 'encoder:|x264 \[info\]|exceeded the frame budget' \
+  ~/.local/state/screen-relay/default/engine.log | tail -5
+```
+
+**A. 只有 `x264 [info]: profile Constrained Baseline…`，没有 videotoolbox 行**
+
+→ screen-relay **0.2.0 之前**的 macOS 引擎没编进 `vt_encoder.mm`，编码器候选里只有软编
+`x264`，`--encoder auto` 也只能落到软编。修复：
+
+```bash
+npm i -g screen-relay@latest            # >= 0.2.0 才有 VideoToolbox
+screen-relay install --backend macos    # 从源码编译引擎，约 1~2 分钟
+desk down && desk up -d                 # 或在应用里「停止服务」再「启动本机服务」
+```
+
+**B. 先出现 `encoder: videotoolbox`，随后 `encode time exceeded the frame budget …
+switching to x264`**
+
+→ 硬编路径存在，但当前「分辨率 × 帧率」超预算（4K 下单帧 >16.6ms），watchdog 永久回落软编。
+本机 3840×2160 实测：60fps、45fps 都不达标，**30fps 稳定**（引擎 CPU 约 7%，软编 60fps 约 30~40%）。
+没有中间档：要硬编就降到 30fps，要 60fps 就接受软编。
+
+```bash
+SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
+```
+
+注意：desk 用哪个 node 启动，就要把 screen-relay 装进那个 node 的全局目录。
+本机 launcher 钉的是 `~/.vite-plus/js_runtime/node/26.13.1`，所以要用它的 npm 安装。
