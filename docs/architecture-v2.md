@@ -124,9 +124,32 @@ packages/npm/        薄壳（node 下载器）
 
 | 风险 | 对策 |
 | --- | --- |
-| pion H.264 与浏览器互通细节 | 已用 headless Chrome 做端到端验证（进行中）；以引擎真实输出回归 |
+| ~~pion H.264 与浏览器互通细节~~ | **已验证通过**，见第 8 节 |
 | 引擎作为子进程时的 TCC 归因 | P1 用真实 app 实测；不行则让 engine 直接作主可执行文件 |
 | x264 GPL（x264 是 GPL-2.0） | 引擎独立文件分发、随附源码链接；Go 二进制不 embed 引擎 |
 | macOS 升级后 TCC 重新授权 | 稳定 launcher 设计；P1 实测升级路径 |
 | 国内下载 GitHub | fde2e.com 镜像 + sha256 + 多源回退 |
 | 上游 NSL1 变更 | pin 引擎版本；解析层集中在 `internal/nsli`，升级时只改一处 |
+
+## 8. 已验证事实（2026-12-07 实测）
+
+### 8.1 macOS app 权限链路（原型：`/Applications/fde2e desk.app`）
+
+| 假设 | 实测结果 |
+| --- | --- |
+| 本地生成的 app 不需要公证 | ✅ 无 `com.apple.quarantine`，只有正常的 `com.apple.provenance` |
+| CLI 能直接写入 `/Applications` | ✅ admin 用户免 sudo |
+| ad-hoc 签名足以运行 | ✅ `codesign --verify --strict` 通过 |
+| 权限归因到 app 而非终端 | ✅ `tccd` 日志：`AUTHREQ_SUBJECT: subject=dev.fde2e.desk`，`binary_path=/Applications/fde2e desk.app/Contents/MacOS/desk-engine` |
+| 升级后授权是否保留 | ⚠️ ad-hoc 的 Designated Requirement 是 `cdhash`，**换二进制即失效**；需用「稳定 launcher + 版本化引擎」实测 |
+
+### 8.2 pion/webrtc H.264 → 浏览器（headless Chrome，回环）
+
+实测：`framesDecoded=260`、`framesReceived=261`、`presented≈27–29 fps`、`1280×720`、`packetsLost=0`。
+
+四条必须遵守的实现约束（均已踩坑验证）：
+
+1. **PT 必须取自协商结果**，不能硬编码。我们注册 PT=102，但 Chrome 的 offer/answer 落在 **108**；沿用 102 会导致 Chrome 收包但报 `No decodable frame ... requesting keyframe`。
+2. **RTP 载荷预算取 1200**。用 1500 会让 pion 写路径返回 `io.ErrShortBuffer`。
+3. **一个 access unit 必须等于一整帧**。x264 的 `sliced-threads` 会把一帧切成多个 slice NAL，按 NAL 切帧只会得到残帧（表现为只解关键帧、P 帧永不完整）。生产侧天然满足：**NSL1 type 1 的一条消息就是一整帧**，桥无需自行判定帧边界。
+4. **PLI 必须能换到关键帧**。Chrome 收不到关键帧会持续发 PLI 并停止解码。原型验证了「回到 SPS/PPS/IDR 起点」有效；生产对应「重开 `/stream`」（协议保证首帧为关键帧），限频 ≥500ms。PLI 从发送侧 `RTPSender.ReadRTCP()` 读取。
