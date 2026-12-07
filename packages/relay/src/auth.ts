@@ -1,4 +1,4 @@
-import { hmacSign, hmacVerify, nowMs, sha256hex, randomToken } from '@gaubee/devices-shared';
+import { hmacSign, hmacVerify, nowMs, sha256hex, randomToken } from '@fde2e/desk-shared';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const TICKET_TTL_MS = 60 * 1000;

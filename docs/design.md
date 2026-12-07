@@ -1,4 +1,4 @@
-# Gaubee Devices — 设计说明（冻结契约 v1）
+# Desk — 设计说明（冻结契约 v1）
 
 > 目标：把局域网/公网中的个人设备注册到一个控制面，在浏览器中远程接管桌面。
 > 底层串流与输入由 [screen-relay](https://screen-relay.dev) 提供；本项目负责设备注册、反向隧道、
@@ -91,20 +91,20 @@ PublicDevice = { id, name, slug, platform, arch, hostname, online, lastSeenAt, c
 ## 6. 设备端 CLI（实现）
 
 ```
-devices enroll <serverUrl> --code <CODE> [--name NAME]
-devices up [-d] [--port 8080]        # 确保 engine 并连接 relay（默认前台）
-devices down
-devices status [--json]
-devices lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]
-devices doctor [--json] [--open]
-devices service install|uninstall|status
-devices logs [-n 50]
-devices version
+desk enroll <serverUrl> --code <CODE> [--name NAME]
+desk up [-d] [--port 8080]        # 确保 engine 并连接 relay（默认前台）
+desk down
+desk status [--json]
+desk lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]
+desk doctor [--json] [--open]
+desk service install|uninstall|status
+desk logs [-n 50]
+desk version
 ```
 
-- 配置：`$XDG_CONFIG_HOME/gaubee-devices/config.json`（默认 `~/.config/...`，0600）：
+- 配置：`$XDG_CONFIG_HOME/fde2e-desk/config.json`（默认 `~/.config/...`，0600）：
   `{ serverUrl, deviceId, slug, token, viewerHost, name }`。
-- 运行态：`$XDG_STATE_HOME/gaubee-devices/`（`agent.pid`、`agent.log`、`screen-relay/`）。
+- 运行态：`$XDG_STATE_HOME/fde2e-desk/`（`agent.pid`、`agent.log`、`screen-relay/`）。
 - engine 由 `screen-relay` 启动且**只绑 127.0.0.1**（`screen-relay up -d --port <port>`）。
   token 位于 `<state>/screen-relay/token`：`screen-relay status --json` 不返回 tokenFile，
   需按它报告的日志目录推导。所有本地 / 隧道 / 局域网代理请求统一把 Host 改写成
@@ -128,11 +128,11 @@ devices version
 ## 8. 部署（实现）
 
 - 构建：`deploy/runtime.mjs` 在本地把 `packages/relay/dist`（含 `dist/web`）与两个生产依赖
-  （`ws`、`@gaubee/devices-shared`）组装成自包含运行时目录 `deploy/.runtime/app`；
+  （`ws`、`@fde2e/desk-shared`）组装成自包含运行时目录 `deploy/.runtime/app`；
   镜像只做 COPY，构建期不联网装依赖，可在离线 / 国内服务器完成。
 - 镜像：`deploy/.runtime/Dockerfile`（`node:22-alpine`，`BASE_IMAGE` 可换成国内镜像源），
-  在服务器上 `docker build -t gaubee-devices-relay:latest`。
-- 服务器 `/opt/devices/{deploy/,data/}`；compose 只发布 `127.0.0.1:18080`，`data/` 归属 uid 1000。
+  在服务器上 `docker build -t fde2e-desk-relay:latest`。
+- 服务器 `/opt/fde2e-desk/{deploy/,data/}`；compose 只发布 `127.0.0.1:18080`，`data/` 归属 uid 1000。
 - edge nginx：`/etc/edge/conf.d/devices.gaubee.com.conf`，两个 server block：
   - 控制面 `server_name devices.gaubee.com`；
   - viewer `server_name` 由

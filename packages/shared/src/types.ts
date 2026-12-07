@@ -74,7 +74,7 @@ export interface AgentHello {
   agentVersion?: string;
 }
 
-/** ~/.config/gaubee-devices/config.json */
+/** ~/.config/fde2e-desk/config.json */
 export interface AgentConfigFile {
   serverUrl: string;
   deviceId: string;

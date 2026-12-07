@@ -1,9 +1,9 @@
-# 部署在服务器 /opt/devices/
+# 部署在服务器 /opt/fde2e-desk/
 # 镜像由 deploy.sh 在本地组装运行时目录后、在服务器上 docker build 得到（无需在构建期联网装依赖）。
 services:
   relay:
-    image: gaubee-devices-relay:latest
-    container_name: devices-relay
+    image: fde2e-desk-relay:latest
+    container_name: desk-relay
     restart: unless-stopped
     ports:
       # 只绑回环：TLS 与 Host 路由由宿主机 edge nginx 负责

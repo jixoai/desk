@@ -172,7 +172,7 @@ importers:
 
   packages/agent:
     dependencies:
-      '@gaubee/devices-shared':
+      '@fde2e/desk-shared':
         specifier: workspace:*
         version: link:../shared
       ws:
@@ -191,7 +191,7 @@ importers:
 
   packages/relay:
     dependencies:
-      '@gaubee/devices-shared':
+      '@fde2e/desk-shared':
         specifier: workspace:*
         version: link:../shared
       ws:

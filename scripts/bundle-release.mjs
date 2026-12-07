@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 产出「单个可发布包」release/：两个 bin（devices / devices-relay），无运行时依赖。
+// 产出「单个可发布包」release/：两个 bin（devices / desk-relay），无运行时依赖。
 // 同一份产物既用于 npm 发布，也用于 Docker 镜像（见 deploy/runtime.mjs 的替代）。
 import { build } from 'esbuild';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
@@ -28,8 +28,8 @@ const shared = {
   logLevel: 'warning',
 };
 
-await build({ ...shared, entryPoints: [join(root, 'packages/agent/src/cli.ts')], outfile: join(dist, 'devices.js') });
-await build({ ...shared, entryPoints: [join(root, 'packages/relay/src/cli.ts')], outfile: join(dist, 'devices-relay.js') });
+await build({ ...shared, entryPoints: [join(root, 'packages/agent/src/cli.ts')], outfile: join(dist, 'desk.js') });
+await build({ ...shared, entryPoints: [join(root, 'packages/relay/src/cli.ts')], outfile: join(dist, 'desk-relay.js') });
 
 const webDist = join(root, 'packages/web/dist');
 if (existsSync(join(webDist, 'index.html'))) {
@@ -39,17 +39,17 @@ if (existsSync(join(webDist, 'index.html'))) {
 }
 
 const pkg = {
-  name: '@jixo/devices',
+  name: '@fde2e/desk',
   version,
   description: 'Register NATed devices with your own relay and control them from a browser (screen-relay based).',
   license: 'MIT',
-  author: 'Gaubee',
-  repository: { type: 'git', url: 'git+https://github.com/Gaubee/devices.git' },
-  homepage: 'https://github.com/Gaubee/devices#readme',
-  bugs: { url: 'https://github.com/Gaubee/devices/issues' },
+  author: 'jixoai',
+  repository: { type: 'git', url: 'git+https://github.com/jixoai/desk.git' },
+  homepage: 'https://github.com/jixoai/desk#readme',
+  bugs: { url: 'https://github.com/jixoai/desk/issues' },
   type: 'module',
   engines: { node: '>=22' },
-  bin: { devices: './dist/devices.js', 'devices-relay': './dist/devices-relay.js' },
+  bin: { desk: './dist/desk.js', 'desk-relay': './dist/desk-relay.js' },
   files: ['dist', 'README.md', 'LICENSE'],
   dependencies: { ws: '^8.18.3' },
   keywords: ['remote-desktop', 'screen-relay', 'self-hosted', 'reverse-tunnel', 'webrtc', 'remote-control', 'cli'],
@@ -61,6 +61,6 @@ for (const file of ['README.md', 'LICENSE']) {
   const from = join(root, file);
   if (existsSync(from)) cpSync(from, join(out, file));
 }
-for (const file of ['devices.js', 'devices-relay.js']) chmodSync(join(dist, file), 0o755);
+for (const file of ['desk.js', 'desk-relay.js']) chmodSync(join(dist, file), 0o755);
 
-console.log(`release/ 已生成：@jixo/devices@${version}（2 个 bin，依赖仅 ws）`);
+console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 bin，依赖仅 ws）`);

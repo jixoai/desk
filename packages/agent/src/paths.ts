@@ -7,7 +7,7 @@ export const isLinux = platform() === 'linux';
 function xdgDir(kind: 'config' | 'state'): string {
   const fromEnv = process.env[kind === 'config' ? 'XDG_CONFIG_HOME' : 'XDG_STATE_HOME'];
   const fallback = kind === 'config' ? join(homedir(), '.config') : join(homedir(), '.local', 'state');
-  return join(fromEnv || fallback, 'gaubee-devices');
+  return join(fromEnv || fallback, 'fde2e-desk');
 }
 
 export const configDir = (): string => xdgDir('config');

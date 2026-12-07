@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { arch, hostname, platform, release } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BRAND, PACKAGE_NAME, type AgentHello } from '@gaubee/devices-shared';
+import { BRAND, PACKAGE_NAME, type AgentHello } from '@fde2e/desk-shared';
 import { loadConfig, requireConfig } from './config.js';
 import { daemonStatus, removePidFile, startDaemon, stopDaemon, writePidFile } from './daemon.js';
 import { runDoctor } from './doctor.js';
@@ -16,12 +16,12 @@ import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { TunnelClient } from './tunnel.js';
 import { packageVersion } from './version.js';
 
-const log = createLogger('devices');
+const log = createLogger('desk');
 
 const HELP = `${bold(BRAND)} — 注册设备并通过浏览器远程控制 (基于 screen-relay)
 
 ${bold('用法')}
-  devices <命令> [参数]
+  desk <命令> [参数]
 
 ${bold('命令')}
   enroll <serverUrl> --code <CODE> [--name 名称]   把本机注册到 relay
@@ -36,10 +36,10 @@ ${bold('命令')}
 
 ${bold('示例')}
   npx ${PACKAGE_NAME} enroll https://devices.example.com --code ABCDE-FGHJK
-  devices up -d
-  devices lan
+  desk up -d
+  desk lan
 
-${dim('macOS 首次使用需授予「屏幕与系统音频录制」和「辅助功能」权限（devices doctor --open）。')}`;
+${dim('macOS 首次使用需授予「屏幕与系统音频录制」和「辅助功能」权限（desk doctor --open）。')}`;
 
 interface Parsed {
   command: string | undefined;
@@ -95,7 +95,7 @@ function tailLines(path: string, count: number): string[] {
 }
 
 async function cmdEnroll(serverUrl: string | undefined, flags: Parsed['flags']): Promise<number> {
-  if (!serverUrl) throw new Error('用法: devices enroll <serverUrl> --code <CODE> [--name 名称]');
+  if (!serverUrl) throw new Error('用法: desk enroll <serverUrl> --code <CODE> [--name 名称]');
   if (typeof flags.code !== 'string') throw new Error('缺少 --code <CODE>（在控制台「添加设备」里生成）');
   const name = typeof flags.name === 'string' ? flags.name : undefined;
   const data = await enrollDevice({ serverUrl, code: flags.code, name }, log);
@@ -104,9 +104,9 @@ async function cmdEnroll(serverUrl: string | undefined, flags: Parsed['flags']):
   log.info(`控制地址: ${data.viewerHost}`);
   console.log('');
   console.log('  下一步：');
-  console.log(`    ${bold('devices up -d')}            后台运行并连接 relay`);
-  console.log(`    ${bold('devices service install')}   开机自启（推荐）`);
-  console.log(`    ${bold('devices lan')}               局域网直连模式`);
+  console.log(`    ${bold('desk up -d')}            后台运行并连接 relay`);
+  console.log(`    ${bold('desk service install')}   开机自启（推荐）`);
+  console.log(`    ${bold('desk lan')}               局域网直连模式`);
   console.log('');
   return 0;
 }
@@ -116,7 +116,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   if (detach) {
     const status = startDaemon(log);
     log.info(`已在后台启动 (pid ${status.pid})`);
-    log.info(`查看日志: devices logs`);
+    log.info(`查看日志: desk logs`);
     return 0;
   }
   const config = requireConfig();
@@ -161,7 +161,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   log.info(`设备: ${bold(config.name)} (${config.slug})`);
   log.info(`控制入口: ${config.viewerHost}`);
   if (process.env.DEVICES_DAEMON !== '1') {
-    log.info(dim('前台运行中，Ctrl-C 退出；后台常驻用 devices up -d'));
+    log.info(dim('前台运行中，Ctrl-C 退出；后台常驻用 desk up -d'));
   }
   await new Promise<void>(() => { /* 常驻 */ });
   return 0;
@@ -198,7 +198,7 @@ async function cmdStatus(flags: Parsed['flags']): Promise<number> {
     console.log(`  控制地址      ${config.viewerHost}`);
     console.log(`  relay         ${config.serverUrl} ${relayOk === null ? '' : relayOk ? green('可达') : red('不可达')}`);
   } else {
-    console.log(`  设备          ${yellow('未注册 — devices enroll <serverUrl> --code <CODE>')}`);
+    console.log(`  设备          ${yellow('未注册 — desk enroll <serverUrl> --code <CODE>')}`);
   }
   console.log(`  后台 agent    ${daemon.running ? green(`运行中 (pid ${daemon.pid})`) : dim('未运行')}`);
   console.log(`  screen-relay  ${session ? `${session.state} :${session.port ?? '?'}` : dim('未启动')}`);
@@ -226,7 +226,7 @@ function cmdService(action: string | undefined): number {
   if (action === 'install') { serviceInstall(log); return 0; }
   if (action === 'uninstall') { serviceUninstall(log); return 0; }
   if (action === 'status') { console.log(serviceStatus()); return 0; }
-  throw new Error('用法: devices service install|uninstall|status');
+  throw new Error('用法: desk service install|uninstall|status');
 }
 
 async function cmdDoctor(flags: Parsed['flags']): Promise<number> {

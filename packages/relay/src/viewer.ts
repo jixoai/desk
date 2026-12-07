@@ -78,7 +78,7 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
 
   const tunnel = ctx.tunnels.get(device.id);
   if (!tunnel || !tunnel.alive) {
-    sendPage(res, htmlPage(503, '设备离线', `${device.name} 当前不在线。请在设备上运行 devices up 或 devices service install。`, { href: ctx.config.appOrigin, label: '打开控制台' }));
+    sendPage(res, htmlPage(503, '设备离线', `${device.name} 当前不在线。请在设备上运行 desk up 或 desk service install。`, { href: ctx.config.appOrigin, label: '打开控制台' }));
     return;
   }
 

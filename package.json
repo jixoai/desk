@@ -1,19 +1,19 @@
 {
-  "name": "gaubee-devices",
+  "name": "fde2e-desk",
   "private": true,
   "packageManager": "pnpm@12.6.0",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "pnpm --filter @gaubee/devices-shared build && pnpm --filter @gaubee/devices-web build && pnpm --filter @gaubee/devices build && pnpm --filter @gaubee/devices-relay build",
-    "typecheck": "pnpm --filter @gaubee/devices-shared build && pnpm -r typecheck",
+    "build": "pnpm --filter @fde2e/desk-shared build && pnpm --filter @fde2e/desk-web build && pnpm --filter @fde2e/desk-agent build && pnpm --filter @fde2e/desk-relay build",
+    "typecheck": "pnpm --filter @fde2e/desk-shared build && pnpm -r typecheck",
     "test": "pnpm -r --if-present test",
     "bundle": "node scripts/bundle-release.mjs",
     "test:package": "bash scripts/test-package.sh",
-    "dev:web": "pnpm --filter @gaubee/devices-web dev",
-    "relay": "pnpm --filter @gaubee/devices-relay start",
-    "agent": "pnpm --filter @gaubee/devices exec tsx src/cli.ts"
+    "dev:web": "pnpm --filter @fde2e/desk-web dev",
+    "relay": "pnpm --filter @fde2e/desk-relay start",
+    "agent": "pnpm --filter @fde2e/desk-agent exec tsx src/cli.ts"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

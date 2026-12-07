@@ -3,14 +3,14 @@
 # 由 systemd 服务 devices-nginx-sync.service 常驻运行。
 set -uo pipefail
 
-SRC="${SRC:-/opt/devices/data/nginx/server_names.conf}"
+SRC="${SRC:-/opt/fde2e-desk/data/nginx/server_names.conf}"
 DST_DIR="${DST_DIR:-/etc/edge/conf.d/devices-viewers}"
 DST="$DST_DIR/server_names.conf"
 EDGE_CONTAINER="${EDGE_CONTAINER:-edge}"
 
 mkdir -p "$DST_DIR"
 if [[ ! -f "$DST" ]]; then
-  printf 'server_name __no_devices__.gaubee.com;\n' > "$DST"
+  printf 'server_name __no_devices__.invalid;\n' > "$DST"
   chmod 644 "$DST"
 fi
 

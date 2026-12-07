@@ -40,7 +40,7 @@ function notFound(res: ServerResponse): void {
 export function serveWeb(config: RelayConfig, pathname: string, res: ServerResponse): boolean {
   if (!existsSync(join(config.webDir, 'index.html'))) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('Web UI 未构建。先运行 pnpm --filter @gaubee/devices-web build');
+    res.end('Web UI 未构建。先运行 pnpm --filter @fde2e/desk-web build');
     return true;
   }
   const decoded = decodeURIComponent(pathname);

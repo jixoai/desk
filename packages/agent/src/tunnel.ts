@@ -1,6 +1,6 @@
 import net from 'node:net';
 import WebSocket from 'ws';
-import { FrameDecoder, FrameType, encodeFrame, type AgentHello, type TunnelFrame } from '@gaubee/devices-shared';
+import { FrameDecoder, FrameType, encodeFrame, type AgentHello, type TunnelFrame } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { rewriteRequestHead } from './rewrite.js';
 
@@ -62,7 +62,7 @@ export class TunnelClient {
     const { log } = this.options;
     const url = `${this.options.serverUrl.replace(/^http/, 'ws')}/agent`;
     const ws = new WebSocket(url, {
-      headers: { authorization: `Bearer ${this.options.deviceToken}`, 'user-agent': `gaubee-devices/${process.platform}` },
+      headers: { authorization: `Bearer ${this.options.deviceToken}`, 'user-agent': `fde2e-desk/${process.platform}` },
       handshakeTimeout: 20_000,
     });
     this.ws = ws;

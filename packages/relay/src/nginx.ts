@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { RelayConfig } from './config.js';
-import type { DeviceRecord } from '@gaubee/devices-shared';
+import type { DeviceRecord } from '@fde2e/desk-shared';
 
 /**
  * 生成 viewer 域的精确 server_name 片段。
@@ -17,7 +17,7 @@ export function writeServerNames(config: RelayConfig, devices: DeviceRecord[]): 
   const content = [
     '# 自动生成，请勿手改：设备 viewer 的精确 server_name。',
     '# 精确名优先于 *.gaubee.com 通配（容器内 relay 写入，宿主机脚本同步后 reload）。',
-    `server_name ${names || `__no_devices__.${config.viewerDomain}`};`,
+    `server_name ${names || '__no_devices__.invalid'};`,
     '',
   ].join('\n');
   mkdirSync(dirname(path), { recursive: true });

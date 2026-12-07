@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { BRAND } from '@gaubee/devices-shared';
+import { BRAND } from '@fde2e/desk-shared';
 import { loadConfig } from './config.js';
 import { isMac } from './paths.js';
 import { packageVersion } from './version.js';
@@ -85,10 +85,10 @@ export async function runDoctor(options: { json: boolean; open: boolean; port: n
         console.log('      · 屏幕与系统音频录制');
         console.log('      · 辅助功能');
         console.log('    勾选「启动本命令的终端 App」（Terminal / iTerm / DeepSeek Harness 等），');
-        console.log('    然后完全退出并重新打开该 App，再运行 devices up / devices lan。');
+        console.log('    然后完全退出并重新打开该 App，再运行 desk up / desk lan。');
         if (isMac) console.log('    （加 --open 可直接打开对应设置面板）');
       }
-      if (!config) console.log('    先注册设备: devices enroll <serverUrl> --code <CODE>');
+      if (!config) console.log('    先注册设备: desk enroll <serverUrl> --code <CODE>');
       console.log('');
     }
     if (config) {

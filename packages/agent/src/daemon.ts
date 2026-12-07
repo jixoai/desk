@@ -38,10 +38,10 @@ export function removePidFile(): void {
   try { rmSync(pidPath(), { force: true }); } catch { /* ignore */ }
 }
 
-/** 以 detached 子进程方式启动 `devices up --foreground`。 */
+/** 以 detached 子进程方式启动 `desk up --foreground`。 */
 export function startDaemon(log: Logger): DaemonStatus {
   const existing = daemonStatus();
-  if (existing.running) throw new Error(`已在后台运行 (pid ${existing.pid})。先运行 devices down。`);
+  if (existing.running) throw new Error(`已在后台运行 (pid ${existing.pid})。先运行 desk down。`);
   mkdirSync(stateDir(), { recursive: true });
   const out = openSync(logPath(), 'a');
   try {

@@ -8,7 +8,7 @@ const source = join(here, '..', '..', 'web', 'dist');
 const target = join(here, '..', 'dist', 'web');
 
 if (!existsSync(join(source, 'index.html'))) {
-  console.warn('[sync-web] 未找到 packages/web/dist，跳过（先运行 pnpm --filter @gaubee/devices-web build）');
+  console.warn('[sync-web] 未找到 packages/web/dist，跳过（先运行 pnpm --filter @fde2e/desk-web build）');
   process.exit(0);
 }
 rmSync(target, { recursive: true, force: true });

@@ -6,4 +6,4 @@ release/
 data/
 .env
 tmp-*
-.agents/
+.agents/deploy/.runtime/

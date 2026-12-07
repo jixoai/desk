@@ -75,7 +75,7 @@ export function AddDeviceDialog({ onClose }: AddDeviceDialogProps) {
   const formattedCode = info ? formatEnrollCode(info.code) : '';
   const origin = window.location.origin;
   // 复制值时保持单行命令；展示时把 --code <code> 作为不可拆分片段，避免把注册码截断。
-  const command = info ? `npx @gaubee/devices enroll ${origin} --code ${formattedCode}` : '';
+  const command = info ? `npx @fde2e/desk enroll ${origin} --code ${formattedCode}` : '';
   const remainingMs = info ? info.expiresAt - now : 0;
   const expired = info !== null && remainingMs <= 0;
 
@@ -165,7 +165,7 @@ export function AddDeviceDialog({ onClose }: AddDeviceDialogProps) {
               </div>
               <pre className="whitespace-pre-wrap break-words px-3 py-3 font-mono text-[12.5px] leading-6 text-fg">
                 <code>
-                  {`npx @gaubee/devices enroll ${origin} `}
+                  {`npx @fde2e/desk enroll ${origin} `}
                   <span className="whitespace-nowrap">{`--code ${formattedCode}`}</span>
                 </code>
               </pre>

@@ -1,8 +1,8 @@
-> 内部包（workspace）：**不单独发布到 npm**。对外只发布 `@jixo/devices`（见仓库根 README 的 `pnpm bundle`）。
+> 内部包（workspace）：**不单独发布到 npm**。对外只发布 `@fde2e/desk`（见仓库根 README 的 `pnpm bundle`）。
 
-# @gaubee/devices-relay
+# @fde2e/desk-relay
 
-Gaubee Devices 的自托管服务端（bin：`devices-relay`）：设备注册表、反向 WSS 隧道、控制面 SPA 托管，以及按 `<slug>.<VIEWER_DOMAIN>` 分流并鉴权的 viewer 反代。
+Desk 的自托管服务端（bin：`desk-relay`）：设备注册表、反向 WSS 隧道、控制面 SPA 托管，以及按 `<slug>.<VIEWER_DOMAIN>` 分流并鉴权的 viewer 反代。
 
 > 当前随仓库分发，未发布到公共 npm registry。完整产品说明见[仓库根 README](../../README.md)。
 
@@ -18,20 +18,20 @@ SERVER=gaubee-cloud ./deploy/deploy.sh
 只想在本机起镜像时，先攒运行时再构建（`deploy/runtime.mjs` 需要先有 `packages/relay/dist`）：
 
 ```bash
-pnpm --filter @gaubee/devices-shared build
-pnpm --filter @gaubee/devices-web build
-pnpm --filter @gaubee/devices-relay build
+pnpm --filter @fde2e/desk-shared build
+pnpm --filter @fde2e/desk-web build
+pnpm --filter @fde2e/desk-relay build
 node deploy/runtime.mjs
 
-docker build -t gaubee-devices-relay:latest deploy/.runtime
+docker build -t fde2e-desk-relay:latest deploy/.runtime
 mkdir -p data          # 容器以 uid 1000（node）运行，Linux 上必要时: sudo chown -R 1000:1000 data
-docker run -d --name devices-relay --restart unless-stopped \
+docker run -d --name desk-relay --restart unless-stopped \
   -p 127.0.0.1:18080:18080 -v "$PWD/data:/data" \
   -e APP_ORIGIN=https://devices.gaubee.com -e VIEWER_DOMAIN=gaubee.com \
-  -e ADMIN_PASSWORD='change-me' gaubee-devices-relay
+  -e ADMIN_PASSWORD='change-me' fde2e-desk-relay
 ```
 
-`deploy/Dockerfile` 是备用的单阶段构建路径（构建期 `pnpm install`，需要联网）：`docker build -f deploy/Dockerfile -t gaubee-devices-relay .`
+`deploy/Dockerfile` 是备用的单阶段构建路径（构建期 `pnpm install`，需要联网）：`docker build -f deploy/Dockerfile -t fde2e-desk-relay .`
 
 镜像内以非 root 的 `node` 用户运行、`DATA_DIR=/data`，并带 `/api/health` 健康检查。生产部署、compose、备份与升级见 [docs/deploy.md](../../docs/deploy.md)。
 
@@ -41,9 +41,9 @@ docker run -d --name devices-relay --restart unless-stopped \
 
 ```bash
 pnpm install
-pnpm --filter @gaubee/devices-shared build
-pnpm --filter @gaubee/devices-web build
-pnpm --filter @gaubee/devices-relay build     # tsc 后把 web 产物复制到 relay/dist/web
+pnpm --filter @fde2e/desk-shared build
+pnpm --filter @fde2e/desk-web build
+pnpm --filter @fde2e/desk-relay build     # tsc 后把 web 产物复制到 relay/dist/web
 
 APP_ORIGIN=http://localhost:18080 VIEWER_DOMAIN=localhost ADMIN_PASSWORD=dev \
   node packages/relay/dist/cli.js

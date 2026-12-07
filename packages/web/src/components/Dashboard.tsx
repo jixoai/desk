@@ -206,7 +206,7 @@ export function Dashboard({ onLogout }: DashboardProps) {
           <div className="flex min-w-0 items-center gap-2.5">
             <Logo size={24} />
             <span className="truncate text-[13.5px] font-semibold tracking-tight text-fg">
-              Gaubee Devices
+              Desk
             </span>
             <span className="hidden rounded border border-border px-1.5 py-0.5 text-[10.5px] font-medium uppercase tracking-[0.08em] text-fg-subtle sm:inline">
               控制台

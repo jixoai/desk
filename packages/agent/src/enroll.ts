@@ -1,5 +1,5 @@
 import { hostname, platform, arch } from 'node:os';
-import { normalizeCode, type EnrollResponse } from '@gaubee/devices-shared';
+import { normalizeCode, type EnrollResponse } from '@fde2e/desk-shared';
 import { normalizeServerUrl, saveConfig } from './config.js';
 import { packageVersion } from './version.js';
 import type { Logger } from './log.js';

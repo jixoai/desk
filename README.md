@@ -1,6 +1,6 @@
-# Devices
+# Desk
 
-自建设备远程控制：把 NAT 后的个人设备注册到你自己域名下的 relay，在浏览器里远程控制桌面（npm 包 `@jixo/devices`）。
+自建设备远程控制：把 NAT 后的个人设备注册到你自己域名下的 relay，在浏览器里远程控制桌面（npm 包 `@fde2e/desk`）。
 
 把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。串流由 [screen-relay](https://screen-relay.dev) 提供（H.264 over WebSocket，自带 viewer）；本仓库只负责设备注册、反向 WSS 隧道，以及把 engine 以「每设备独立 HTTPS 源站」的形式鉴权后暴露出来。
 
@@ -48,7 +48,7 @@ browser ── https ──► edge nginx（TLS：*.gaubee.com）
 
 ### 1. 服务端
 
-前置：本机 Node.js ≥ 22 + pnpm（构建与组装在本地完成）；服务器 Linux + Docker（compose）、edge nginx、`devices.gaubee.com` 与 `*.gaubee.com` 的 DNS、覆盖 `*.gaubee.com` 的证书。服务器上需先有 `/opt/devices/.env`：compose 强制要求 `ADMIN_PASSWORD`，缺失会直接报错。
+前置：本机 Node.js ≥ 22 + pnpm（构建与组装在本地完成）；服务器 Linux + Docker（compose）、edge nginx、`devices.gaubee.com` 与 `*.gaubee.com` 的 DNS、覆盖 `*.gaubee.com` 的证书。服务器上需先有 `/opt/fde2e-desk/.env`：compose 强制要求 `ADMIN_PASSWORD`，缺失会直接报错。
 
 ```bash
 # 本地仓库根：本地构建 -> 组装运行时 -> 同步 -> 服务器构建镜像 -> 启动 -> reload nginx -> 健康检查
@@ -69,14 +69,14 @@ SERVER=gaubee-cloud ./deploy/deploy.sh
 # engine：全局安装，或用 SCREEN_RELAY_BIN 指向已有可执行文件
 npm i -g screen-relay
 
-# 设备端 CLI（一个包，内含 devices 与 devices-relay 两个命令）
-npm i -g @jixo/devices
+# 设备端 CLI（一个包，内含 devices 与 desk-relay 两个命令）
+npm i -g @fde2e/desk
 
-devices enroll https://devices.gaubee.com --code ABCDE-FGHJK
-devices up -d
+desk enroll https://devices.gaubee.com --code ABCDE-FGHJK
+desk up -d
 ```
 
-只有 `devices` 一个 npm 包：agent 与 relay 共用同一条隧道协议，必须版本一致，拆包会造成版本漂移；打包产物约 120 KB（依赖仅 `ws`）。服务端可以直接跑 `devices-relay`（环境变量同下），也可以用本仓库的 Docker 镜像。从源码构建：
+只有 `desk` 一个 npm 包：agent 与 relay 共用同一条隧道协议，必须版本一致，拆包会造成版本漂移；打包产物约 120 KB（依赖仅 `ws`）。服务端可以直接跑 `desk-relay`（环境变量同下），也可以用本仓库的 Docker 镜像。从源码构建：
 
 ```bash
 pnpm install && pnpm build && pnpm bundle   # 产出 release/（可直接 npm publish 或 npm i -g ./release）
@@ -85,9 +85,9 @@ pnpm install && pnpm build && pnpm bundle   # 产出 release/（可直接 npm pu
 ### 4. 常驻运行
 
 ```bash
-devices up -d              # 后台运行（pid/日志在 ~/.local/state/gaubee-devices/）
-devices service install    # 开机自启（macOS LaunchAgent / Linux systemd user unit，推荐）
-devices status             # 注册信息、后台进程、engine 会话、relay 可达性
+desk up -d              # 后台运行（pid/日志在 ~/.local/state/fde2e-desk/）
+desk service install    # 开机自启（macOS LaunchAgent / Linux systemd user unit，推荐）
+desk status             # 注册信息、后台进程、engine 会话、relay 可达性
 ```
 
 ### 5. 控制
@@ -98,15 +98,15 @@ devices status             # 注册信息、后台进程、engine 会话、relay
 
 | 命令 | 说明 |
 | --- | --- |
-| `devices enroll <serverUrl> --code <CODE> [--name NAME]` | 用一次性注册码注册本机，写入 `~/.config/gaubee-devices/config.json`（0600） |
-| `devices up [-d] [--port 8080]` | 确保 engine 在回环就绪并连接 relay；默认前台，`-d` 后台 |
-| `devices down` | 停止后台 agent 与 screen-relay 会话 |
-| `devices status [--json]` | 查看注册 / 在线 / engine 会话 / relay 可达性 |
-| `devices lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]` | 局域网直连：engine 仍只绑回环，另起局域网代理 |
-| `devices doctor [--json] [--open]` | 自检依赖、macOS 权限、engine 会话、relay 连通性 |
-| `devices service install`、`uninstall`、`status` | 开机自启 / 卸载 / 查看状态 |
-| `devices logs [-n 80]` | 查看后台日志尾部（默认 80 行） |
-| `devices version` | 版本号 |
+| `desk enroll <serverUrl> --code <CODE> [--name NAME]` | 用一次性注册码注册本机，写入 `~/.config/fde2e-desk/config.json`（0600） |
+| `desk up [-d] [--port 8080]` | 确保 engine 在回环就绪并连接 relay；默认前台，`-d` 后台 |
+| `desk down` | 停止后台 agent 与 screen-relay 会话 |
+| `desk status [--json]` | 查看注册 / 在线 / engine 会话 / relay 可达性 |
+| `desk lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]` | 局域网直连：engine 仍只绑回环，另起局域网代理 |
+| `desk doctor [--json] [--open]` | 自检依赖、macOS 权限、engine 会话、relay 连通性 |
+| `desk service install`、`uninstall`、`status` | 开机自启 / 卸载 / 查看状态 |
+| `desk logs [-n 80]` | 查看后台日志尾部（默认 80 行） |
+| `desk version` | 版本号 |
 
 `--foreground` 是 daemon / service 内部使用的参数，不作为用户接口。
 
@@ -118,7 +118,7 @@ devices status             # 注册信息、后台进程、engine 会话、relay
 | `DEVICES_DEBUG` | 空 | 设为任意值时输出 debug 日志 |
 | `XDG_CONFIG_HOME` / `XDG_STATE_HOME` | `~/.config` / `~/.local/state` | 配置与运行态目录 |
 
-文件位置：配置 `~/.config/gaubee-devices/config.json`（0600）；pid、日志、`lan.key` 在 `~/.local/state/gaubee-devices/`。
+文件位置：配置 `~/.config/fde2e-desk/config.json`（0600）；pid、日志、`lan.key` 在 `~/.local/state/fde2e-desk/`。
 
 ## relay 环境变量
 
@@ -138,30 +138,30 @@ devices status             # 注册信息、后台进程、engine 会话、relay
 
 ## 局域网直连与 SSH 隧道
 
-engine 只认回环 Host，所以「`--bind 0.0.0.0` 直接给别的机器访问」会 403；而 engine 的 `--public` 只接受 https origin，http 直连同样过不了校验。`devices lan` 的做法是：engine 继续只绑回环，另起一个局域网代理（默认 `--port + 1`），用 `?key=` 换 cookie 后改写 Host、删除 Origin 并注入 token。
+engine 只认回环 Host，所以「`--bind 0.0.0.0` 直接给别的机器访问」会 403；而 engine 的 `--public` 只接受 https origin，http 直连同样过不了校验。`desk lan` 的做法是：engine 继续只绑回环，另起一个局域网代理（默认 `--port + 1`），用 `?key=` 换 cookie 后改写 Host、删除 Origin 并注入 token。
 
 ```bash
-devices lan                                  # engine :8080（仅回环），代理 :8081，监听 0.0.0.0
-devices lan --port 8080 --proxy-port 8081 --bind 0.0.0.0
-devices lan --json                           # 输出 urls / key / engine token，勿外传
+desk lan                                  # engine :8080（仅回环），代理 :8081，监听 0.0.0.0
+desk lan --port 8080 --proxy-port 8081 --bind 0.0.0.0
+desk lan --json                           # 输出 urls / key / engine token，勿外传
 ```
 
 访问 `http://192.168.1.23:8081/?key=<key>`（首次带 key，换取 24 小时 `gd_lan` cookie），或 `http://<hostname>.local:8081/?key=<key>`。key 保存在 state 目录 `lan.key`（0600）。
 
 | 方案 | 前提 | 访问方式 | 鉴权 | 说明 |
 | --- | --- | --- | --- | --- |
-| `devices lan` | 同网段、代理端口可达 | `http://<lan-ip>:8081/?key=...` | 24 小时 cookie | 明文 HTTP，无需证书；只应在可信网段使用 |
+| `desk lan` | 同网段、代理端口可达 | `http://<lan-ip>:8081/?key=...` | 24 小时 cookie | 明文 HTTP，无需证书；只应在可信网段使用 |
 | SSH 隧道 | 能 SSH 到设备 | `ssh -N -L 8080:127.0.0.1:8080 user@host`，浏览器开 `http://127.0.0.1:8080` | engine 自身 token（`screen-relay status --json` 的 `tokenFile`） | 不额外起进程，但需自行携带 token；适合临时调试 |
 
 ## macOS 权限
 
-engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未授权时 engine 报 `Screen capture permission is missing`，表现为 `devices up` 起不来或 viewer 黑屏。
+engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未授权时 engine 报 `Screen capture permission is missing`，表现为 `desk up` 起不来或 viewer 黑屏。
 
 1. 打开「系统设置 > 隐私与安全性」，给**启动 devices 的那个 App**（Terminal / iTerm / DeepSeek Harness 等）勾选：屏幕与系统音频录制、辅助功能。
-2. 完全退出并重新打开该 App（只关窗口不生效），再运行 `devices up` / `devices lan`。
-3. `devices doctor` 会执行 `screen-relay doctor` 并给出结论；`devices doctor --open` 直接打开对应设置面板。
+2. 完全退出并重新打开该 App（只关窗口不生效），再运行 `desk up` / `desk lan`。
+3. `desk doctor` 会执行 `screen-relay doctor` 并给出结论；`desk doctor --open` 直接打开对应设置面板。
 
-`devices service install` 由 launchd 启动、不经终端：先在前台跑一次 `devices up` 触发授权，再回到上述面板确认条目已勾选。
+`desk service install` 由 launchd 启动、不经终端：先在前台跑一次 `desk up` 触发授权，再回到上述面板确认条目已勾选。
 
 ## 安全模型
 
@@ -199,12 +199,12 @@ engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未�
 devices/
 ├── packages/            以下四个是内部 workspace 包，都不单独发布
 │   ├── shared/          隧道帧协议、类型、品牌常量
-│   ├── agent/           设备端 CLI（bin: devices）
-│   ├── relay/           服务端（bin: devices-relay）
+│   ├── agent/           设备端 CLI（bin: desk）
+│   ├── relay/           服务端（bin: desk-relay）
 │   └── web/             控制面 React 前端
 ├── scripts/             bundle-release.mjs（合成单包）、test-package.sh（打包冒烟测试）
 ├── deploy/              Dockerfile、docker-compose.yml、nginx vhost、deploy.sh
-├── release/             pnpm bundle 的产物：唯一发布物 @jixo/devices
+├── release/             pnpm bundle 的产物：唯一发布物 @fde2e/desk
 └── docs/                design.md（冻结契约）、deploy.md、troubleshooting.md
 ```
 
@@ -212,10 +212,10 @@ devices/
 
 ```bash
 pnpm install
-pnpm --filter @gaubee/devices-shared build
-pnpm --filter @gaubee/devices-web build
-pnpm --filter @gaubee/devices-relay build     # tsc 后运行 sync-web，把 web 产物复制到 relay/dist/web
-pnpm --filter @gaubee/devices build           # 设备端 CLI
+pnpm --filter @fde2e/desk-shared build
+pnpm --filter @fde2e/desk-web build
+pnpm --filter @fde2e/desk-relay build     # tsc 后运行 sync-web，把 web 产物复制到 relay/dist/web
+pnpm --filter @fde2e/desk-agent build           # 设备端 CLI
 pnpm bundle                                    # 合成发布包 release/（2 个 bin + web 控制台）
 pnpm test:package                              # 打 tarball、隔离安装、跑两个 bin
 ```

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   makeSlug, nowMs, randomCode, sha256hex, type DeviceRecord, type EnrollCodeRecord, type PersistedState,
-} from '@gaubee/devices-shared';
+} from '@fde2e/desk-shared';
 import type { RelayConfig } from './config.js';
 
 const CODE_TTL_MS = 10 * 60 * 1000;

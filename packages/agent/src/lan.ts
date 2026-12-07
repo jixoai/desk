@@ -2,7 +2,7 @@ import { networkInterfaces, hostname } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomToken } from '@gaubee/devices-shared';
+import { randomToken } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { ensureEngine } from './engine.js';
 import { startLocalProxy } from './local-proxy.js';

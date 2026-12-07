@@ -1,8 +1,9 @@
 name: Release
 
 # npm Trusted Publishing（无需 NPM_TOKEN）：
-#   1. 在 npmjs.com 建好 @jixo/devices 的 Trusted Publisher：
-#      Publisher = GitHub Actions / Organization = Gaubee / Repository = devices / Workflow = release.yml
+#   1. 在 npmjs.com 建好 @fde2e/desk 的 Trusted Publisher：
+#      Publisher = GitHub Actions / Organization = jixoai / Repository = desk / Workflow = release.yml
+#      Environment = npm-publish（必须与下面 job 的 environment 一致，否则 OIDC 声明对不上）
 #   2. 打 tag 触发：git tag v0.1.0 && git push origin v0.1.0
 on:
   push:
@@ -17,6 +18,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    environment: npm-publish
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -35,7 +37,7 @@ jobs:
       - run: pnpm bundle
       # 必须在发布前验证「装成包之后还能跑」
       - run: bash scripts/test-package.sh
-      - name: Publish @jixo/devices
+      - name: Publish @fde2e/desk
         run: npm publish release --access public --provenance
 
   image:
@@ -55,5 +57,5 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: |
-            ghcr.io/gaubee/devices-relay:latest
-            ghcr.io/gaubee/devices-relay:${{ github.ref_name }}
+            ghcr.io/gaubee/desk-relay:latest
+            ghcr.io/gaubee/desk-relay:${{ github.ref_name }}

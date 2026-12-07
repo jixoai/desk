@@ -1,16 +1,16 @@
 # 排障手册
 
-按症状查。除特别说明，命令都在**设备端**执行；relay 侧命令在服务器的 `/opt/devices` 执行。
+按症状查。除特别说明，命令都在**设备端**执行；relay 侧命令在服务器的 `/opt/fde2e-desk` 执行。
 
 ## 0. 先跑这三条
 
 ```bash
-devices doctor            # 依赖 / macOS 权限 / engine 会话 / relay 连通性；有问题返回退出码 1
-devices status            # 注册信息、后台 agent、engine 会话、relay 是否可达
-devices logs -n 100       # 后台 agent 日志（= ~/.local/state/gaubee-devices/agent.log）
+desk doctor            # 依赖 / macOS 权限 / engine 会话 / relay 连通性；有问题返回退出码 1
+desk status            # 注册信息、后台 agent、engine 会话、relay 是否可达
+desk logs -n 100       # 后台 agent 日志（= ~/.local/state/fde2e-desk/agent.log）
 ```
 
-`devices doctor --json` 会输出 `screenRelayDoctor`、`session`、`enrolled`、`relayReachable` 等字段，贴 issue 时用它。relay 侧对应的是 `docker logs --tail 200 devices-relay`；viewer 域名相关问题另看 `systemctl status devices-nginx-sync.service`。
+`desk doctor --json` 会输出 `screenRelayDoctor`、`session`、`enrolled`、`relayReachable` 等字段，贴 issue 时用它。relay 侧对应的是 `docker logs --tail 200 desk-relay`；viewer 域名相关问题另看 `systemctl status devices-nginx-sync.service`。
 
 ## 1. 403 Forbidden
 
@@ -18,9 +18,9 @@ devices logs -n 100       # 后台 agent 日志（= ~/.local/state/gaubee-device
 
 症状：浏览器打开 `http://<设备IP>:8080` 或 `http://127.0.0.1:8080`（非本机）得到 403；或把 engine `--bind 0.0.0.0` 后别的机器访问 403。
 
-原因：engine 只接受回环 Host。`devices up` / `devices lan` 启动 engine 时都不传 `--public`、`--bind`，由 agent / 本地代理把请求改写成「带 token 的回环客户端」。engine 的 `--public` 又只接受 https origin，所以用 http 直连同样过不了校验。
+原因：engine 只接受回环 Host。`desk up` / `desk lan` 启动 engine 时都不传 `--public`、`--bind`，由 agent / 本地代理把请求改写成「带 token 的回环客户端」。engine 的 `--public` 又只接受 https origin，所以用 http 直连同样过不了校验。
 
-处理：不要直连 engine。局域网访问用 `devices lan`，远程调试用 SSH 隧道（见根 README「局域网直连与 SSH 隧道」）。
+处理：不要直连 engine。局域网访问用 `desk lan`，远程调试用 SSH 隧道（见根 README「局域网直连与 SSH 隧道」）。
 
 **B. viewer 的 WebSocket 403**
 
@@ -38,16 +38,16 @@ devices logs -n 100       # 后台 agent 日志（= ~/.local/state/gaubee-device
 
 ## 2. macOS：屏幕录制权限缺失
 
-症状：`devices up` 报 `screen-relay up 失败` 或 `screen-relay 未能就绪`；engine 日志含 `Screen capture permission is missing`；viewer 黑屏。
+症状：`desk up` 报 `screen-relay up 失败` 或 `screen-relay 未能就绪`；engine 日志含 `Screen capture permission is missing`；viewer 黑屏。
 
-诊断：`devices doctor` 会执行 `screen-relay doctor`，并按 `permissions: fail` / `permission is missing` 判定失败。
+诊断：`desk doctor` 会执行 `screen-relay doctor`，并按 `permissions: fail` / `permission is missing` 判定失败。
 
 处理：
 
 1. 「系统设置 > 隐私与安全性 > 屏幕与系统音频录制」和「辅助功能」中，勾选**启动 devices 的 App**（Terminal / iTerm / DeepSeek Harness 等）。
 2. 完全退出该 App 再重开（只关窗口不生效）。
-3. `devices doctor --open` 会直接打开这两个设置面板。
-4. 用 `devices service install` 由 launchd 启动时不经终端：先在前台跑一次 `devices up` 触发授权，再回面板确认条目已勾选。
+3. `desk doctor --open` 会直接打开这两个设置面板。
+4. 用 `desk service install` 由 launchd 启动时不经终端：先在前台跑一次 `desk up` 触发授权，再回面板确认条目已勾选。
 
 ## 3. 控制台显示设备离线
 
@@ -55,14 +55,14 @@ devices logs -n 100       # 后台 agent 日志（= ~/.local/state/gaubee-device
 
 排查顺序：
 
-1. 设备端 `devices status`：`enrolled` 是否为 true、`daemon.running` 是否 true、`session.state` 是否 `ready`、`relayReachable` 是否 true。
-2. `devices logs -n 100`：正常会有「已连接到 relay，等待控制请求」；断线会有「与 relay 的连接断开 (xxxx)，准备重连…」。
+1. 设备端 `desk status`：`enrolled` 是否为 true、`daemon.running` 是否 true、`session.state` 是否 `ready`、`relayReachable` 是否 true。
+2. `desk logs -n 100`：正常会有「已连接到 relay，等待控制请求」；断线会有「与 relay 的连接断开 (xxxx)，准备重连…」。
 3. relay 日志：`设备上线: ...` / `设备离线: ...`。
-4. 恢复：`devices up -d`；或 `devices service status` 后用 `launchctl` / `systemctl --user` 重启对应服务。
+4. 恢复：`desk up -d`；或 `desk service status` 后用 `launchctl` / `systemctl --user` 重启对应服务。
 
 判定时延：relay 每 25 秒 ping 一次，连续 2 次没收到 pong 或 75 秒没有任何消息就判定离线，所以断网后卡片最长约 75 秒才变灰。反之 relay 重启后，要等 agent 重连（退避 1s→30s）才恢复在线。
 
-设备日志出现 **「设备凭据被 relay 拒绝（401）」**：relay 不认这个 token（`data/` 丢失、设备被删除）。控制台删除该设备 → 重新生成注册码 → 重新 `devices enroll`。
+设备日志出现 **「设备凭据被 relay 拒绝（401）」**：relay 不认这个 token（`data/` 丢失、设备被删除）。控制台删除该设备 → 重新生成注册码 → 重新 `desk enroll`。
 
 ## 4. viewer 打不开：链接过期 / 401 / 404
 
@@ -93,18 +93,18 @@ viewer cookie 是 host-only 的（每个 `<slug>` 独立），所以点不同设
 
 ## 6. 端口被占用
 
-症状：`screen-relay up 失败`（`EADDRINUSE`）；`devices lan` 日志 `局域网代理启动失败: listen EADDRINUSE`；relay 启动报 `relay 启动失败`。
+症状：`screen-relay up 失败`（`EADDRINUSE`）；`desk lan` 日志 `局域网代理启动失败: listen EADDRINUSE`；relay 启动报 `relay 启动失败`。
 
 ```bash
 lsof -nP -iTCP:8080 -sTCP:LISTEN        # macOS
 ss -lntp | grep -E '8080|8081|18080'    # Linux
 ```
 
-处理：`devices down` 停掉旧 agent 与 engine 会话；换端口 `devices up --port 8090`；`devices lan --port 8090 --proxy-port 8091`。注意 `lan` 的代理端口默认是 `--port + 1`，两个端口都要空闲，且不能相等。
+处理：`desk down` 停掉旧 agent 与 engine 会话；换端口 `desk up --port 8090`；`desk lan --port 8090 --proxy-port 8091`。注意 `lan` 的代理端口默认是 `--port + 1`，两个端口都要空闲，且不能相等。
 
 ## 7. relay 不可达
 
-症状：`devices status` 的 relay 一行显示「不可达」；`devices enroll` 报 `无法连接 relay (URL): ...`；`devices doctor` 的 `relay reachable` 为 false。
+症状：`desk status` 的 relay 一行显示「不可达」；`desk enroll` 报 `无法连接 relay (URL): ...`；`desk doctor` 的 `relay reachable` 为 false。
 
 ```bash
 curl -fsS https://devices.gaubee.com/api/health && echo
@@ -112,16 +112,16 @@ dig +short devices.gaubee.com
 ```
 
 - 本机网络/代理问题：用 `curl -v` 看 TLS 与 DNS。
-- 服务器：`docker compose -f deploy/docker-compose.yml ps`；`docker logs --tail 100 devices-relay`；`curl -i http://127.0.0.1:18080/api/health`（服务器上）。
+- 服务器：`docker compose -f deploy/docker-compose.yml ps`；`docker logs --tail 100 desk-relay`；`curl -i http://127.0.0.1:18080/api/health`（服务器上）。
 - nginx：502 = relay 没起或端口不对；504 = 超时；证书问题会直接握手失败。
 
 ## 8. 注册码无效或已过期
 
-症状：`devices enroll` 报 `注册失败: 注册码无效或已过期`（HTTP 400 `invalid_code`）。
+症状：`desk enroll` 报 `注册失败: 注册码无效或已过期`（HTTP 400 `invalid_code`）。
 
 - 注册码 10 位 Crockford Base32，**10 分钟**有效且**一次性**；relay 只存 sha256，无法找回。
 - 输入会被归一化：忽略大小写与分隔符，`O→0`、`I/L→1`，所以 `ABCDE-FGHJK` 与 `abcdefghjk` 等价。
-- 一个码成功用掉后再用必然失败；换个码重试前先确认第一次 enroll 是否其实已成功（看 `devices status` 是否已注册）。
+- 一个码成功用掉后再用必然失败；换个码重试前先确认第一次 enroll 是否其实已成功（看 `desk status` 是否已注册）。
 - 处理：控制台重新「添加设备」生成新码。
 
 ## 9. 其他常见错误
@@ -132,20 +132,20 @@ dig +short devices.gaubee.com
 | 控制台 503 `Web UI 未构建` | 运行时缺 `dist/web`；仓库根重新构建 `web` → `relay` → `node deploy/runtime.mjs` 后重新部署 |
 | 刚登录就变回未登录 | `COOKIE_SECRET` 变化或 `data/` 未持久化；挂载并恢复 `data` |
 | 报 `unknown host: <Host>` | nginx 未透传原始 Host，或该域名既不是 `APP_ORIGIN` 也未列入 `EXTRA_APP_HOSTS` |
-| 忘记管理员密码 | 首启生成的密码在 `data/initial-password.txt`，或 `docker logs devices-relay` 里搜「初始密码」；否则设置 `ADMIN_PASSWORD` 重启容器 |
+| 忘记管理员密码 | 首启生成的密码在 `data/initial-password.txt`，或 `docker logs desk-relay` 里搜「初始密码」；否则设置 `ADMIN_PASSWORD` 重启容器 |
 | 改名后 viewer 地址没变 | slug 注册时生成且不变；改名只影响显示名 |
-| 手动 `screen-relay up -d --public ...` 后 agent 不工作 | agent 要求 engine 只绑回环且无 `--public`；先 `devices down` 清理会话再 `devices up` |
+| 手动 `screen-relay up -d --public ...` 后 agent 不工作 | agent 要求 engine 只绑回环且无 `--public`；先 `desk down` 清理会话再 `desk up` |
 
 ## 10. viewer 地址打开的是主站 / 404
 
-症状：打开 `https://<slug>.gaubee.com` 看到主站页面或主站 404，而不是 Gaubee viewer；但控制台里设备在线、点「控制」也生成了链接。
+症状：打开 `https://<slug>.gaubee.com` 看到主站页面或主站 404，而不是 jixoai viewer；但控制台里设备在线、点「控制」也生成了链接。
 
 原因：edge 的主站 vhost 有 `server_name gaubee.com *.gaubee.com;`，nginx 里**通配优先于正则**，所以 viewer 子域只能靠 relay 生成的**精确** `server_name` 列表命中；列表缺失时请求落到主站。
 
 排查：
 
-1. `docker exec devices-relay printenv NGINX_SERVER_NAMES`：应为 `/data/nginx/server_names.conf`（compose 已配置）。
-2. `cat /opt/devices/data/nginx/server_names.conf`：应含 `server_name <slug>.gaubee.com ...;`；如果还是 `__no_devices__.gaubee.com`，说明 relay 没写（检查它是否拿到了 `NGINX_SERVER_NAMES`）。
+1. `docker exec desk-relay printenv NGINX_SERVER_NAMES`：应为 `/data/nginx/server_names.conf`（compose 已配置）。
+2. `cat /opt/fde2e-desk/data/nginx/server_names.conf`：应含 `server_name <slug>.gaubee.com ...;`；如果还是 `__no_devices__.gaubee.com`，说明 relay 没写（检查它是否拿到了 `NGINX_SERVER_NAMES`）。
 3. `systemctl status devices-nginx-sync.service`、`journalctl -u devices-nginx-sync -n 50 --no-pager`：服务未运行就 `systemctl restart devices-nginx-sync`；日志 `nginx -t 失败，保留旧配置` 说明生成内容让 nginx 语法不通过。
 4. `cat /etc/edge/conf.d/devices-viewers/server_names.conf`：宿主机副本（同步服务每 10 秒拉一次）。
 5. `docker exec edge nginx -T | sed -n '/devices-viewers/,+3p'`：确认生效的 include 与实际同步目录一致。

@@ -1,11 +1,11 @@
 [Unit]
-Description=Gaubee Devices: sync viewer server_name to edge nginx
+Description=Desk: sync viewer server_name to edge nginx
 After=docker.service network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/bash /opt/devices/scripts/nginx-sync.sh
+ExecStart=/bin/bash /opt/fde2e-desk/scripts/nginx-sync.sh
 Restart=always
 RestartSec=5
 StandardOutput=journal

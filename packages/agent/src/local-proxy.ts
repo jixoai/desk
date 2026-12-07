@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { BRAND } from '@gaubee/devices-shared';
+import { BRAND } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { rewriteRequestHead } from './rewrite.js';
 
@@ -43,7 +43,7 @@ function unauthorized(): Buffer {
   const body = `<!doctype html><meta charset="utf-8"><title>${BRAND}</title>` +
     '<body style="font:14px/1.6 system-ui;padding:48px;max-width:520px;margin:auto">' +
     '<h1 style="font-size:18px">需要访问密钥</h1>' +
-    '<p style="color:#555">请使用 <code>devices lan</code> 打印的完整链接（包含 <code>?key=</code>）。</p></body>';
+    '<p style="color:#555">请使用 <code>desk lan</code> 打印的完整链接（包含 <code>?key=</code>）。</p></body>';
   return Buffer.from('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\nConnection: close\r\n\r\n' + body, 'utf8');
 }
 

@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { isLinux, isMac, logPath } from './paths.js';
 import type { Logger } from './log.js';
 
-const LABEL = 'com.gaubee.devices';
-const UNIT = 'gaubee-devices.service';
+const LABEL = 'com.fde2e.desk';
+const UNIT = 'fde2e-desk.service';
 
 function cliPath(): string {
   return fileURLToPath(import.meta.url).replace(/service\.js$/, 'cli.js');
@@ -56,7 +56,7 @@ function macPlist(): string {
 function linuxUnit(): string {
   const envPath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
   return `[Unit]
-Description=Devices agent (gaubee-devices)
+Description=Devices agent (fde2e-desk)
 After=network-online.target
 
 [Service]
@@ -85,7 +85,7 @@ export function serviceInstall(log: Logger): void {
     run('launchctl', ['bootstrap', `gui/${uid}`, path]);
     run('launchctl', ['kickstart', '-k', `gui/${uid}/${LABEL}`], true);
     log.info(`已安装 LaunchAgent: ${path}`);
-    log.info('开机自启 + 崩溃自动重启已生效。用 devices status / devices logs 查看状态。');
+    log.info('开机自启 + 崩溃自动重启已生效。用 desk status / desk logs 查看状态。');
     return;
   }
   if (isLinux) {

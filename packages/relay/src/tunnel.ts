@@ -2,7 +2,7 @@ import type net from 'node:net';
 import type { RawData, WebSocket } from 'ws';
 import {
   FrameDecoder, FrameType, encodeFrame, type AgentHello, type DeviceRecord, type TunnelFrame,
-} from '@gaubee/devices-shared';
+} from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 
 const HIGH_WATER = 8 * 1024 * 1024;

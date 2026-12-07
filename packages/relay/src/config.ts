@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_RESERVED_SLUGS, hashPassword, hostnameFromHostHeader, randomToken } from '@gaubee/devices-shared';
+import { DEFAULT_RESERVED_SLUGS, hashPassword, hostnameFromHostHeader, randomToken } from '@fde2e/desk-shared';
 import { packageVersion } from './version.js';
 
 export interface RelayConfig {
@@ -75,8 +75,8 @@ function resolveAdminPassword(env: NodeJS.ProcessEnv, dataDir: string): string {
   }
   const generated = randomToken(12).replace(/[-_]/g, '').slice(0, 16);
   writeFileSync(passwordFile, generated + '\n', { mode: 0o600 });
-  process.stderr.write(`\n[devices-relay] 未设置 ADMIN_PASSWORD，已生成初始密码: ${generated}\n` +
-    `[devices-relay] 已保存到 ${passwordFile}（登录后可忽略，或设置 ADMIN_PASSWORD 环境变量覆盖）\n\n`);
+  process.stderr.write(`\n[desk-relay] 未设置 ADMIN_PASSWORD，已生成初始密码: ${generated}\n` +
+    `[desk-relay] 已保存到 ${passwordFile}（登录后可忽略，或设置 ADMIN_PASSWORD 环境变量覆盖）\n\n`);
   return generated;
 }
 

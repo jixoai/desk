@@ -7,14 +7,14 @@
 - 本机（构建机）：Node.js ≥ 22、pnpm（根 `packageManager` 为 pnpm@10.0.0）、到服务器的 `ssh` + `rsync`。
 - 服务器：Linux + Docker Compose v2、edge nginx（容器名 `edge`，宿主机 `/etc/edge/conf.d/` ↔ 容器内 `/etc/nginx/conf.d/`）。
 - DNS：`devices.gaubee.com` 与泛解析 `*.gaubee.com`；证书覆盖 `*.gaubee.com`（默认 `/certs/gaubee.com/{fullchain,privkey}.pem`）。
-- 部署目录 `/opt/devices`，其中 `data/` 挂载为容器 `/data`。
+- 部署目录 `/opt/fde2e-desk`，其中 `data/` 挂载为容器 `/data`。
 
 为什么在本地构建：`deploy/runtime.mjs` 把 relay 的 `dist`（含 web）与生产依赖组装成 `deploy/.runtime/app`，并生成只做 `COPY` 的 Dockerfile，服务器 `docker build` 无需联网装依赖。
 
 ## 1. 目录布局
 
 ```
-/opt/devices/
+/opt/fde2e-desk/
 ├── .env                        # compose 变量，chmod 600
 ├── data/                       # 容器 /data，chmod 700，uid 1000
 │   ├── state.json
@@ -50,9 +50,9 @@ edge 上已有 `server_name gaubee.com *.gaubee.com;` 的主站，而 nginx 中*
 ```bash
 cp deploy/env.example .env.local     # 编辑：至少改 ADMIN_PASSWORD
 chmod 600 .env.local
-ssh gaubee-cloud 'mkdir -p /opt/devices/data && chmod 700 /opt/devices/data'
-scp .env.local gaubee-cloud:/opt/devices/.env
-ssh gaubee-cloud 'chmod 600 /opt/devices/.env'
+ssh gaubee-cloud 'mkdir -p /opt/fde2e-desk/data && chmod 700 /opt/fde2e-desk/data'
+scp .env.local gaubee-cloud:/opt/fde2e-desk/.env
+ssh gaubee-cloud 'chmod 600 /opt/fde2e-desk/.env'
 ```
 
 `.env` 中 compose 消费的变量：
@@ -79,33 +79,33 @@ SERVER=gaubee-cloud BASE_IMAGE=docker.m.daocloud.io/library/node:22-alpine ./dep
 
 脚本步骤：本地构建 `shared` → `web` → `relay` 并 `node deploy/runtime.mjs` → `ssh` 建 `data/nginx`、`scripts` 目录并 `chown` data → `rsync` 源码 →（全量时）`rsync` `deploy/.runtime` 并在服务器 `docker build` → 安装/刷新同步脚本与 unit（缺省写入占位 `server_name __no_devices__.gaubee.com;`）并 `systemctl restart` → `scp` vhost 并 `nginx -t` →（全量时）`docker compose up -d` → `nginx -s reload` → 最多等 20 秒让 viewer 域名同步 → 健康检查并输出同步服务状态与域名列表。
 
-`SERVER`（默认 `gaubee-cloud`）、`REMOTE_DIR`（默认 `/opt/devices`）、`BASE_IMAGE`（默认 daocloud 的 node:22-alpine 镜像）。
+`SERVER`（默认 `gaubee-cloud`）、`REMOTE_DIR`（默认 `/opt/fde2e-desk`）、`BASE_IMAGE`（默认 daocloud 的 node:22-alpine 镜像）。
 
 ### 3.3 手动等价步骤
 
 ```bash
 # 本地：构建并组装运行时
-pnpm --filter @gaubee/devices-shared build
-pnpm --filter @gaubee/devices-web build
-pnpm --filter @gaubee/devices-relay build
+pnpm --filter @fde2e/desk-shared build
+pnpm --filter @fde2e/desk-web build
+pnpm --filter @fde2e/desk-relay build
 node deploy/runtime.mjs
 
 # 本地：同步（排除项与 deploy.sh 一致）
 rsync -az --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r \
   --exclude node_modules --exclude dist --exclude .runtime --exclude .git \
   --exclude .agents --exclude data --exclude '.env' --exclude 'tmp-*' \
-  ./ "$SERVER:/opt/devices/"
+  ./ "$SERVER:/opt/fde2e-desk/"
 rsync -az --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r \
-  deploy/.runtime/ "$SERVER:/opt/devices/deploy/.runtime/"
+  deploy/.runtime/ "$SERVER:/opt/fde2e-desk/deploy/.runtime/"
 
 # 服务器：构建镜像、装同步服务、启动
-ssh "$SERVER" 'cd /opt/devices && docker build -t gaubee-devices-relay:latest \
+ssh "$SERVER" 'cd /opt/fde2e-desk && docker build -t fde2e-desk-relay:latest \
   --build-arg BASE_IMAGE=docker.m.daocloud.io/library/node:22-alpine deploy/.runtime'
-ssh "$SERVER" 'install -m 755 /opt/devices/deploy/scripts/nginx-sync.sh /opt/devices/scripts/nginx-sync.sh'
+ssh "$SERVER" 'install -m 755 /opt/fde2e-desk/deploy/scripts/nginx-sync.sh /opt/fde2e-desk/scripts/nginx-sync.sh'
 ssh "$SERVER" 'mkdir -p /etc/edge/conf.d/devices-viewers'
-ssh "$SERVER" 'install -m 644 /opt/devices/deploy/scripts/devices-nginx-sync.service /etc/systemd/system/'
+ssh "$SERVER" 'install -m 644 /opt/fde2e-desk/deploy/scripts/devices-nginx-sync.service /etc/systemd/system/'
 ssh "$SERVER" 'systemctl daemon-reload && systemctl restart devices-nginx-sync.service'
-ssh "$SERVER" 'cd /opt/devices && docker compose -f deploy/docker-compose.yml up -d'
+ssh "$SERVER" 'cd /opt/fde2e-desk && docker compose -f deploy/docker-compose.yml up -d'
 ```
 
 `deploy/Dockerfile` 是备用单阶段构建（构建期 `pnpm install`，需要联网），仅在要从源码直接建镜像时用。
@@ -162,7 +162,7 @@ include /etc/nginx/conf.d/devices-viewers/server_names.conf;
 
 ```bash
 curl -fsS https://devices.gaubee.com/api/health && echo
-docker logs --tail 50 devices-relay                     # listening / app / viewers / data / devices
+docker logs --tail 50 desk-relay                     # listening / app / viewers / data / devices
 systemctl is-active devices-nginx-sync.service          # active
 cat /etc/edge/conf.d/devices-viewers/server_names.conf  # 含已注册设备的 <slug>.gaubee.com
 ```
@@ -196,19 +196,19 @@ cat /etc/edge/conf.d/devices-viewers/server_names.conf  # 含已注册设备的 
 
 ```bash
 # 手动备份
-tar czf /opt/backup/devices-data-$(date +%F).tgz -C /opt/devices data
+tar czf /opt/backup/devices-data-$(date +%F).tgz -C /opt/fde2e-desk data
 
 # 每日 4 点、保留 14 天（crontab -e）
-0 4 * * * tar czf /opt/backup/devices-data-$(date +\%F).tgz -C /opt/devices data && find /opt/backup -mtime +14 -name 'devices-data-*.tgz' -delete
+0 4 * * * tar czf /opt/backup/devices-data-$(date +\%F).tgz -C /opt/fde2e-desk data && find /opt/backup -mtime +14 -name 'devices-data-*.tgz' -delete
 ```
 
-恢复：`docker compose ... down` → 解包到 `/opt/devices` → `chown -R 1000:1000 data` → `up -d`（relay 启动会重写 `server_names.conf`，同步服务随后 reload）。
+恢复：`docker compose ... down` → 解包到 `/opt/fde2e-desk` → `chown -R 1000:1000 data` → `up -d`（relay 启动会重写 `server_names.conf`，同步服务随后 reload）。
 
 ## 6. 升级
 
 ```bash
 # 本地仓库根；先给现有镜像打标便于回滚
-ssh gaubee-cloud 'docker tag gaubee-devices-relay:latest gaubee-devices-relay:rollback-$(date +%F)'
+ssh gaubee-cloud 'docker tag fde2e-desk-relay:latest fde2e-desk-relay:rollback-$(date +%F)'
 SERVER=gaubee-cloud ./deploy/deploy.sh
 ```
 
@@ -217,8 +217,8 @@ relay 重启期间设备短暂离线，agent 自动重连。只改 nginx 配置/
 ## 7. 回滚
 
 ```bash
-ssh gaubee-cloud 'docker tag gaubee-devices-relay:rollback-2025-12-07 gaubee-devices-relay:latest'
-ssh gaubee-cloud 'cd /opt/devices && docker compose -f deploy/docker-compose.yml up -d --no-build --force-recreate'
+ssh gaubee-cloud 'docker tag fde2e-desk-relay:rollback-2025-12-07 fde2e-desk-relay:latest'
+ssh gaubee-cloud 'cd /opt/fde2e-desk && docker compose -f deploy/docker-compose.yml up -d --no-build --force-recreate'
 ```
 
 或从上一个提交重新执行 `deploy.sh`。`state.json` 结构为 `version: 1`，回滚代码不需改数据。
@@ -226,8 +226,8 @@ ssh gaubee-cloud 'cd /opt/devices && docker compose -f deploy/docker-compose.yml
 ## 8. 排障命令
 
 ```bash
-docker compose -f deploy/docker-compose.yml ps          # 在 /opt/devices 执行
-docker logs --tail 200 devices-relay
+docker compose -f deploy/docker-compose.yml ps          # 在 /opt/fde2e-desk 执行
+docker logs --tail 200 desk-relay
 curl -i https://devices.gaubee.com/api/health
 docker exec edge nginx -t
 docker exec edge nginx -T | sed -n '/devices-viewers/,+3p'

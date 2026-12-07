@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { PublicDevice, EnrollRequest, EnrollResponse } from '@gaubee/devices-shared';
-import { formatCode, randomToken, verifyPassword } from '@gaubee/devices-shared';
+import type { PublicDevice, EnrollRequest, EnrollResponse } from '@fde2e/desk-shared';
+import { formatCode, randomToken, verifyPassword } from '@fde2e/desk-shared';
 import { viewerHost } from './config.js';
 import {
   buildCookie, clearCookie, parseCookies, SESSION_COOKIE, signSession, signViewerTicket, verifySession,
@@ -81,7 +81,7 @@ export async function handleApi(ctx: RelayContext, req: IncomingMessage, res: Se
   const method = (req.method ?? 'GET').toUpperCase();
 
   if (path === '/api/health' && method === 'GET') {
-    sendJson(res, 200, { ok: true, version: ctx.config.version, name: 'gaubee-devices-relay' });
+    sendJson(res, 200, { ok: true, version: ctx.config.version, name: 'desk-relay' });
     return true;
   }
 

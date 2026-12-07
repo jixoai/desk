@@ -1,6 +1,6 @@
-> 内部包（workspace）：**不单独发布到 npm**。对外只发布 `@jixo/devices`（见仓库根 README 的 `pnpm bundle`）。
+> 内部包（workspace）：**不单独发布到 npm**。对外只发布 `@fde2e/desk`（见仓库根 README 的 `pnpm bundle`）。
 
-# @gaubee/devices-shared
+# @fde2e/desk-shared
 
 agent 与 relay 共用的隧道线格式、类型与工具函数。
 
@@ -11,7 +11,7 @@ agent 与 relay 共用的隧道线格式、类型与工具函数。
 ```json
 {
   "dependencies": {
-    "@gaubee/devices-shared": "workspace:*"
+    "@fde2e/desk-shared": "workspace:*"
   }
 }
 ```
@@ -33,7 +33,7 @@ agent 与 relay 共用的隧道线格式、类型与工具函数。
 ## 最小示例
 
 ```ts
-import { encodeFrame, FrameDecoder, FrameType } from '@gaubee/devices-shared';
+import { encodeFrame, FrameDecoder, FrameType } from '@fde2e/desk-shared';
 
 const head = Buffer.from('GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n', 'latin1');
 const bytes = encodeFrame(FrameType.Open, 1, head);

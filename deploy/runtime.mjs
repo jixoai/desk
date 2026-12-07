@@ -25,17 +25,17 @@ if (!existsSync(join(relayDist, 'web/index.html'))) {
 cpSync(relayDist, join(app, 'dist'), { recursive: true });
 cpSync(join(root, 'packages/relay/package.json'), join(app, 'package.json'));
 
-// 2) 生产依赖：只有 ws 与 @gaubee/devices-shared
+// 2) 生产依赖：只有 ws 与 @fde2e/desk-shared
 const nodeModules = join(app, 'node_modules');
-mkdirSync(join(nodeModules, '@gaubee'), { recursive: true });
+mkdirSync(join(nodeModules, '@fde2e'), { recursive: true });
 
 const wsDir = realpathSync(join(root, 'packages/relay/node_modules/ws'));
 cpSync(wsDir, join(nodeModules, 'ws'), { recursive: true });
 
 const sharedDir = join(root, 'packages/shared');
-cpSync(join(sharedDir, 'dist'), join(nodeModules, '@gaubee/devices-shared/dist'), { recursive: true });
+cpSync(join(sharedDir, 'dist'), join(nodeModules, '@fde2e/desk-shared/dist'), { recursive: true });
 const sharedPkg = JSON.parse(readFileSync(join(sharedDir, 'package.json'), 'utf8'));
-writeFileSync(join(nodeModules, '@gaubee/devices-shared/package.json'), JSON.stringify({
+writeFileSync(join(nodeModules, '@fde2e/desk-shared/package.json'), JSON.stringify({
   name: sharedPkg.name,
   version: sharedPkg.version,
   type: 'module',

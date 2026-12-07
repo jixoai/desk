@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { AgentConfigFile } from '@gaubee/devices-shared';
+import type { AgentConfigFile } from '@fde2e/desk-shared';
 import { configPath } from './paths.js';
 
 export function loadConfig(): AgentConfigFile | null {
@@ -23,7 +23,7 @@ export function saveConfig(config: AgentConfigFile): void {
 export function requireConfig(): AgentConfigFile {
   const config = loadConfig();
   if (!config) {
-    throw new Error('尚未注册设备。先运行: devices enroll <serverUrl> --code <CODE>');
+    throw new Error('尚未注册设备。先运行: desk enroll <serverUrl> --code <CODE>');
   }
   return config;
 }

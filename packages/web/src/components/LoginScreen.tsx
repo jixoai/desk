@@ -47,7 +47,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       <div className="w-full max-w-[360px]">
         <div className="mb-6 flex flex-col items-center text-center">
           <Logo size={40} />
-          <h1 className="mt-4 text-[17px] font-semibold tracking-tight text-fg">Gaubee Devices</h1>
+          <h1 className="mt-4 text-[17px] font-semibold tracking-tight text-fg">Desk</h1>
           <p className="mt-1 text-[13px] text-fg-muted">登录以管理你的设备</p>
         </div>
 
