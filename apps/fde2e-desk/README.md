@@ -55,14 +55,18 @@ scripts/install-app.sh  # 打包 → 安装到 /Applications
 安装脚本会 `nsh package --target macos`（ad-hoc 签名，无需 notarize），
 再替换 `/Applications/fde2e desk.app` 并注册到 LaunchServices。
 
-## 当前状态（2026-12-08 01:15）
+## 当前状态（2026-12-08 03:00）
 
-- 代码完成并通过 `nsh check`（Rust crate 编译 + TS 类型检查）、`node test/model.test.mjs` 6/6。
-- **`/Applications/fde2e desk.app` 尚未替换**：`nsh package --target macos` 在本机未跑完。
-  原因是打包会为原生模块从源码构建 host 运行时，而当时机器 swap 已用 11.4/12.3 GB、
-  负载 100+，单个 `nsh-base` crate 编译 43 分钟仍未结束（正常几分钟）。
-- 继续方式：机器空闲后执行 `scripts/install-app.sh`。构建缓存已大量预热，重跑会快很多。
-- 验证要点：装好后先看 Dock 图标与窗口是否出现，再走一遍两步授权（授权后需退出重开一次）。
+- **已打包安装并跑通**：`/Applications/fde2e desk.app`（`dev.fde2e.desk`，ad-hoc 签名，含图标）。
+- 增量重打包约 2 秒（runner 已缓存）；首次构建 host 运行时约 20 分钟。
+- 真机自检（应用日志）：三个 TCC 探针返回真实值、设备配置读取成功、状态机正确判定到向导页。
+- 窗口经 CoreGraphics 枚举确认在屏：860×732、layer=0、owner `fde2e desk`。
+
+### 必须保留的能力声明
+
+`nsh.json` 的 `capabilities.windows` **不能省**：nsh 对窗口是 deny-by-default，
+缺了它 `mount(<Window/>)` 会抛 `windows of the app's own are not granted by capabilities.windows`，
+应用进程起来了但没有窗口——表现就是「看不到 app」。
 ## 已知边界
 
 - 本机服务（`desk up`）作为应用的子进程运行，应用退出即停止；常驻/开机自启在后续版本提供。

@@ -122,6 +122,12 @@ export function quitApp(): void {
 
 /** 启动时恢复上次的"已提交"集合，并读取设备注册信息。 */
 export async function bootstrap(): Promise<void> {
+  const snapshot = readProbe();
+  console.log(
+    "[onboarding] 探针 accessibility=" + snapshot.accessibility +
+      " screenRecording=" + snapshot.screenRecording +
+      " inputMonitoring=" + snapshot.inputMonitoring,
+  );
   const path = stateFile();
   if (path !== null) {
     try {
@@ -138,4 +144,9 @@ export async function bootstrap(): Promise<void> {
   }
   await loadDevice();
   restoring.set(false);
+  console.log(
+    "[onboarding] 已提交=" + JSON.stringify(submitted()) +
+      " 已注册=" + (device() !== null) +
+      " 就绪=" + (probe().accessibility && probe().screenRecording),
+  );
 }

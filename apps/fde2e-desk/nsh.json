@@ -4,6 +4,8 @@
   "version": "0.2.0",
   "build": 1,
   "capabilities": {
+    "windows": true,
+    "application": true,
     "process": {
       "execute": [
         "/usr/bin/open",
@@ -29,8 +31,7 @@
         "https"
       ]
     },
-    "homeDir": true,
-    "application": true
+    "homeDir": true
   },
   "dependencies": {
     "fde2e-desk-native": {
