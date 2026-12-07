@@ -8,3 +8,4 @@ data/
 tmp-*
 go/bin/
 .agents/deploy/.runtime/
+.agents/e2e/*.png
