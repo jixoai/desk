@@ -41,7 +41,7 @@
 - **放弃 pion/datachannel**：它没有媒体轨，只能把 NSL1 字节流塞进 DataChannel，浏览器仍走 WebCodecs，还要 shim 上游 viewer，两头的好处都拿不到。
 
 ### ADR-2 信令：同源 HTTP，经现有隧道到 agent
-- viewer 页面与信令同源（`https://<slug>.fde2e.com`），复用现有 cookie 鉴权，无 CORS。
+- viewer 页面与信令同源（`https://<slug>.desk.fde2e.com`），复用现有 cookie 鉴权，无 CORS。
 - `POST /__rtc/offer`（同源、经隧道）→ agent 建 PeerConnection → 返回 answer SDP。
 - ICE 仅配置 STUN；打不通即回落。**不部署 TURN。**
 - 会话与 relay 票据绑定：一个 viewer 页面一个 PeerConnection，页面关闭即回收。

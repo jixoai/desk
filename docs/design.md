@@ -11,7 +11,7 @@
 - screen-relay engine 绑 127.0.0.1，所有数据端点要 `Authorization: Bearer <token>`；
   viewer 页面 `X-Frame-Options: DENY` / `frame-ancestors 'none'`，不能被 iframe 嵌入。
 - engine 校验 `Host` 必须等于 `--public` 的 authority，并校验 `Origin`；因此每个设备给一个
-  **独立 HTTPS origin**（`<slug>.fde2e.com`）最省事：Host/Origin 天然匹配，浏览器同源，
+  **独立 HTTPS origin**（`<slug>.desk.fde2e.com`）最省事：Host/Origin 天然匹配，浏览器同源，
   viewer 的 `/stream`、`/capabilities`、`/clipboard`、`/viewer.js` 全部原样工作，无需自研视频前端。
 - 设备在 NAT 后：设备端 agent 主动连出 WSS 到 relay，relay 把浏览器 TCP 字节流复用进这条隧道。
   agent 本地把自己伪装成「带 token 的客户端」——token 永远不离开设备。
@@ -21,7 +21,7 @@
 ```
 浏览器 ──https──> edge nginx (118.26.39.57:443, 通配证书 *.fde2e.com)
                     │  desk.fde2e.com            -> relay:18080（控制面 SPA + API）
-                    │  <slug>.fde2e.com             -> relay:18080（viewer 代理，Host 透传）
+                    │  <slug>.desk.fde2e.com             -> relay:18080（viewer 代理，Host 透传）
                     ▼
                   relay (Node, Docker)  ──wss /agent──>  agent (设备端, Node CLI)
                     │                                      │ 读取本地 engine token

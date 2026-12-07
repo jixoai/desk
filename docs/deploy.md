@@ -1,7 +1,7 @@
 # 部署手册
 
 一套生产部署：Docker 跑 relay，宿主机上的 1Panel OpenResty 终止 TLS 并按 Host 分流。
-控制面 `https://desk.fde2e.com`，viewer `https://<slug>.fde2e.com`。构建在本机完成，镜像构建与运行在服务器。
+控制面 `https://desk.fde2e.com`，viewer `https://<slug>.desk.fde2e.com`。构建在本机完成，镜像构建与运行在服务器。
 
 > 当前生产实例：阿里云 ECS `fde2e-cloud`（`47.117.152.3`），部署目录 `/opt/fde2e-desk`。
 > 泛证书 `*.fde2e.com` 由 acme.sh DNS-01 签发，容器内路径 `/www/alpha/_ssl/`。
@@ -46,7 +46,7 @@
 
 ## 2. viewer 域名如何生效
 
-边缘上已有 `server_name fde2e.com *.fde2e.com;` 的主站（`alpha-wildcard.conf`），而 nginx 中**精确 server_name 恒压正则/通配**，但**通配优先于正则**，因此 `<slug>.fde2e.com` 必须逐个列出精确名，不能靠正则。实现分三段：
+边缘上已有 `server_name fde2e.com *.fde2e.com;` 的主站（`alpha-wildcard.conf`），而 nginx 中**精确 server_name 恒压正则/通配**，但**通配优先于正则**，因此 `<slug>.desk.fde2e.com` 必须逐个列出精确名，不能靠正则。实现分三段：
 
 1. relay 在启动、设备注册、设备删除时，把所有设备的精确域名写成一行 `server_name ...;`，原子写入 `NGINX_SERVER_NAMES`（容器内 `/data/nginx/server_names.conf`）。
 2. 宿主机 `fde2e-desk-nginx-sync.service`（root）常驻跑 `deploy/scripts/nginx-sync.sh`：每 10 秒比对 sha256，有变化就复制到 `conf.d/desk-viewers/`，先 `docker exec 1Panel-openresty-uerE /usr/local/openresty/bin/openresty -t` 校验，通过后 `-s reload`；失败保留旧配置。
@@ -104,7 +104,7 @@ systemctl is-active fde2e-desk-nginx-sync.service              # active
 sudo cat /opt/1panel/apps/openresty/openresty/conf/conf.d/desk-viewers/server_names.conf
 ```
 
-登录控制台 → 添加设备 → 设备上 `desk enroll https://desk.fde2e.com --code XXX` → `desk up -d` → 卡片在线 → 点「控制」打开 `https://<slug>.fde2e.com`。
+登录控制台 → 添加设备 → 设备上 `desk enroll https://desk.fde2e.com --code XXX` → `desk up -d` → 卡片在线 → 点「控制」打开 `https://<slug>.desk.fde2e.com`。
 
 ## 6. 环境变量
 
