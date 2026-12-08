@@ -25,6 +25,15 @@ func TestIsPublicIP(t *testing.T) {
 	}
 }
 
+func TestHasStunServer(t *testing.T) {
+	if hasStunServer([]webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}) == false {
+		t.Error("STUN should be detected")
+	}
+	if hasStunServer([]webrtc.ICEServer{{URLs: []string{"turn:turn.example.com"}}}) {
+		t.Error("TURN alone is not STUN")
+	}
+}
+
 func TestHasTurnServer(t *testing.T) {
 	if hasTurnServer(nil) {
 		t.Error("no servers means no TURN")

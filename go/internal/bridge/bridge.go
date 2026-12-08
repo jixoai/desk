@@ -133,6 +133,9 @@ func (s *Server) Handler() http.Handler {
 			"ok":               true,
 			"hasPublicAddress": hasPublicAddress(),
 			"hasTurn":          hasTurnServer(s.opts.ICEServers),
+			// STUN lets the bridge learn its NAT mapping, so a remote peer can still punch
+			// through even though no interface holds a public address.
+			"hasStun": hasStunServer(s.opts.ICEServers),
 		})
 	})
 
@@ -210,10 +213,22 @@ func hasPublicAddress() bool {
 // hasTurnServer reports whether a TURN URL was configured, which is what makes a NATed
 // bridge reachable from a remote viewer.
 func hasTurnServer(servers []webrtc.ICEServer) bool {
+	return hasServerScheme(servers, "turn:", "turns:")
+}
+
+// hasStunServer reports whether STUN was configured, which is enough for ICE to learn the
+// NAT mapping and attempt hole punching.
+func hasStunServer(servers []webrtc.ICEServer) bool {
+	return hasServerScheme(servers, "stun:", "stuns:")
+}
+
+func hasServerScheme(servers []webrtc.ICEServer, prefixes ...string) bool {
 	for _, server := range servers {
 		for _, url := range server.URLs {
-			if strings.HasPrefix(url, "turn:") || strings.HasPrefix(url, "turns:") {
-				return true
+			for _, prefix := range prefixes {
+				if strings.HasPrefix(url, prefix) {
+					return true
+				}
 			}
 		}
 	}
