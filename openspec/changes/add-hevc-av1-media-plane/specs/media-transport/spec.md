@@ -1,20 +1,29 @@
 ## ADDED Requirements
 
-### Requirement: Built-in WebRTC transport
+### Requirement: Media transport independent of the engine build
 
-The system SHALL use the engine built-in WebRTC transport for media delivery, including STUN/TURN configuration and WebSocket fallback.
+The system SHALL deliver WebRTC media through the agent-side bridge, so that rebuilding the engine with a codec patch does not remove or change the transport.
 
-#### Scenario: Direct path available
+#### Scenario: Engine rebuilt with a codec patch
 
-- **WHEN** ICE negotiation finds a working candidate pair
-- **THEN** media SHALL flow over the direct path
-- **AND** the relay SHALL NOT carry media bytes
+- **WHEN** the engine is rebuilt locally with an added encoder
+- **THEN** WebRTC delivery SHALL remain available
+- **AND** no libdatachannel dependency SHALL be required
 
-#### Scenario: Direct path blocked
+### Requirement: Codec-selected packetization
 
-- **WHEN** no direct candidate pair succeeds
-- **THEN** media SHALL fall back to the relay path
-- **AND** the session SHALL continue without restarting
+The bridge SHALL select the RTP payloader and register the RTP codec from the negotiated session codec.
+
+#### Scenario: HEVC session
+
+- **WHEN** the negotiated codec is HEVC
+- **THEN** the bridge SHALL register the H265 codec and use the H.265 payloader
+- **AND** SHALL NOT assume H.264 framing
+
+#### Scenario: H.264 fallback session
+
+- **WHEN** the negotiated codec is H.264
+- **THEN** the bridge SHALL register the H264 codec and use the H.264 payloader
 
 ### Requirement: H.265 RTP packetization
 
@@ -25,13 +34,3 @@ The system SHALL packetize H.265 access units with an RTP packetizer that fragme
 - **WHEN** an HEVC access unit exceeds the RTP payload budget
 - **THEN** the system SHALL fragment it into FU packets
 - **AND** the receiver SHALL reassemble it without loss
-
-### Requirement: desk-rtc retirement
-
-The system SHALL NOT depend on the self-built desk-rtc bridge once the built-in transport passes regression.
-
-#### Scenario: Regression passes
-
-- **WHEN** input, clipboard, cursor and ACK behavior match the previous bridge
-- **THEN** desk-rtc SHALL be removed from the build
-- **AND** no runtime path SHALL reference it

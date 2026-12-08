@@ -115,20 +115,23 @@
   3. viewer / RTP：viewer 按 codec 生成 hvc1.* / av01.* 的 VideoDecoder 配置并做 isConfigSupported
      探测；WebRTC 侧使用 H265RtpPacketizer（pion 与 libdatachannel 均已支持）。
 
-### ADR-8 媒体面归属：跟随上游，退役 desk-rtc
+### ADR-8 媒体面：保留自研 pion 桥，不采用引擎内置 RTC
 
-- **事实**：上游 0.2.0（PR #85/#86/#87/#88）已具备模块化 VideoEncoder、内置 WebRTC 传输
-  （STUN/TURN、grant 生命周期、WS 回落）、单采集多观看（StreamHub）。我们的 desk-rtc
-  （Go + pion，手动 RTP 打包、PLI 映射、ACK 回压）在功能上与其重合。
-- **决定**：媒体面跟随上游（引擎以 vendor/fork 方式纳入，补丁尽量上游化）；
-  **删除 desk-rtc**，WebRTC 直接使用引擎内置传输；控制面（relay、设备注册、控制台、agent 控制、nsh 引导）保留并强化。
-- **理由**：媒体面是商品化能力（见 docs/landscape-2026-12.md），自研桥只增加维护面；
-  上游 Apache-2.0，允许 fork 与补丁；上游演进速度快于我们自研。
-- **风险与对策**：上游协议仍在演进（NSL1 v1）。以 commit pin 上游版本，补丁以最小 diff 维护，
-  能上游化的改动优先提 PR；每次升级跑 docs/troubleshooting.md 的回归清单。
-- **备选 B（暂不采用）**：以 airhand（MIT，已有 AV1/HEVC/QUIC/P2P/E2E）为媒体内核。
-  触发条件：上游在可接受时间内无法支持 HEVC，或我们需要立刻落地 AV1 + P2P。
-  代价是替换整套媒体与配对模型，且该项目处于 WIP（协议 v10）。
+> 2026-12-08 修订：原结论是「删除 desk-rtc，改用上游内置 WebRTC」。经构建实测后推翻。
+
+- **上游 RTC 在哪**：0.2.0 的 WebRTC 传输在引擎内部（src/engine/server/rtc.cpp），
+  依赖 libdatachannel。官方预编译二进制确实带 RTC（`--ice-server` 参数存在，二进制内含 stun:/turn: 字符串）。
+- **但有两条硬约束**：
+  1. Homebrew 没有 libdatachannel（已实测），自编需源码加子模块链；
+  2. 我们要给引擎加 HEVC 就必须自己重编引擎，**重编即丢官方二进制里的 RTC**。
+  换句话说：越是要改引擎，越不该把 RTC 依赖塞进引擎。
+- **我们的桥反而解耦**：desk-rtc（Go 加 pion v4.2.29）与引擎独立，引擎随便重编都不影响它；
+  且 pion 已原生支持 H.265（MimeTypeH265、H265Payloader），切换只需改 3 处注册点
+  （bridge.go 的 RegisterCodec、codec capability、payloader）。
+- **决定**：保留 desk-rtc 作为媒体传输层；不引入 libdatachannel；引擎只负责采集、编码与输入。
+- **代价与收益**：我们继续拥有约 890 行 Go 的维护责任，换取引擎可自由打补丁、构建依赖简单，
+  以及 codec 选择权（HEVC/AV1）握在自己手里。
+- **何时重议**：上游把 RTC 依赖改成可分发（brew 可用），且我们不再需要给引擎打补丁。
 
 ## 3. RTC 桥（核心组件，已退役）
 
