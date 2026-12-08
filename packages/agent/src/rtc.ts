@@ -63,6 +63,9 @@ async function waitHealthy(port: number): Promise<boolean> {
  * 启动 WebRTC 桥。失败时返回 null，viewer 自动回退到 WebSocket 串流。
  * 桥依赖 engine 的端口与 token，所以必须在 engine 就绪后调用。
  */
+/** Public STUN used by default so hole punching can work across NATs. */
+const DEFAULT_STUN_SERVERS = 'stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302';
+
 export async function startRtcBridge(options: {
   enginePort: number;
   token: string | null;
@@ -77,7 +80,12 @@ export async function startRtcBridge(options: {
   const port = await freePort();
   const args = ['--engine-port', String(options.enginePort), '--listen', `127.0.0.1:${port}`];
   if (options.token) args.push('--token', options.token);
-  for (const server of (process.env.DESK_STUN_SERVERS || '').split(',')) {
+  // Without STUN the bridge only gathers host candidates on private addresses, which a
+  // browser on another network can never reach. Public STUN lets both sides learn their
+  // NAT mapping so ICE can punch a direct path; DESK_STUN_SERVERS overrides the list and an
+  // empty value disables it.
+  const stun = process.env.DESK_STUN_SERVERS ?? DEFAULT_STUN_SERVERS;
+  for (const server of stun.split(',')) {
     if (server.trim()) args.push('--ice-server', server.trim());
   }
 

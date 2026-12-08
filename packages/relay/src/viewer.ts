@@ -29,12 +29,16 @@ function cookieOptions(ctx: RelayContext) {
 }
 
 /** 构造转发给 agent 的原始请求头。 */
-export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean }): Buffer {
+/** Upper bound on a buffered request body; the viewer only carries small API payloads. */
+const BUFFERED_BODY_LIMIT = 4 * 1024 * 1024;
+
+export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean; contentLength?: number }): Buffer {
   const strip = new Set(['connection', 'keep-alive', 'proxy-connection', 'te']);
   if (!options.keepUpgrade) {
     strip.add('upgrade');
     strip.add('transfer-encoding');
   }
+  if (options.contentLength !== undefined) strip.add('content-length');
   const lines: string[] = [`${req.method} ${req.url} HTTP/1.1`];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
@@ -42,6 +46,7 @@ export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boole
     if (strip.has(name.toLowerCase())) continue;
     lines.push(`${name}: ${value}`);
   }
+  if (options.contentLength !== undefined) lines.push(`Content-Length: ${options.contentLength}`);
   // WS 握手必须保留 Upgrade 语义；普通 HTTP 一律短连接，简化 stream 生命周期。
   lines.push(options.keepUpgrade ? 'Connection: Upgrade' : 'Connection: close');
   return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
@@ -86,6 +91,38 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
   socket.setTimeout(0);
   socket.setNoDelay(true);
   ctx.log.debug(`viewer ${slug} ${req.method} ${req.url}`);
+
+  // A request that arrives chunked has no content-length, and Node hands us the body
+  // already de-chunked. Forwarding the head without a length makes the upstream HTTP
+  // parser read no body at all and treat the leftover bytes as another request, so such
+  // bodies are collected first and the frame is normalized to a single content-length.
+  if (req.headers['content-length'] === undefined) {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let overflow = false;
+    req.on('data', (chunk: Buffer) => {
+      if (overflow) return;
+      size += chunk.length;
+      if (size > BUFFERED_BODY_LIMIT) {
+        overflow = true;
+        sendPage(res, htmlPage(413, '请求过大', '这个请求太大，无法通过隧道转发。'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (overflow) return;
+      const body = Buffer.concat(chunks);
+      const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: false, contentLength: body.length }), socket);
+      if (streamId === null) {
+        sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
+        return;
+      }
+      if (body.length) tunnel.sendData(streamId, body);
+    });
+    return;
+  }
+
   const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: false }), socket);
   if (streamId === null) {
     sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
