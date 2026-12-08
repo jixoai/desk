@@ -27,14 +27,16 @@
 - [x] 4.2 StreamHub 持有 lane 数组；订阅者按请求 codec 绑定 lane，帧、光标、流控均按 lane 路由
 - [x] 4.3 `--codec` 可重复（最多 4 路），每路独立采集与编码，硬件同时工作
 - [x] 4.4 双路实测：`--codec h264 --codec hevc` 两路各自独立出帧（4K，6 秒各 33 帧并发）
-- [ ] 4.5 共享采集扇出：当前每 lane 各自开一路采集，4K 双路采集开销翻倍，待评估合并为单采集多编码
-- [ ] 4.6 每 lane 指标上报（/api/stats 目前只报主 lane）
+- [x] 4.5 评估共享采集扇出：**结论是不做**。指标显示 capture_ms ≈ 0.003、convert_ms ≈ 0，瓶颈完全在 encode（4K 单帧 34 ms），合并采集省不到东西
+- [x] 4.6 每 lane 指标上报：/capabilities 的 `lanes` 数组给出 codec、编码器、硬件标志、状态与 capture/convert/encode 均耗时
+- [x] 4.7 多 lane 按并发数切分宏块预算并自动缩放（2 路 4K → 2880x1620），否则两路硬编互相拖垮后会双双降到软件
+- [x] 4.8 libx265 软回退改 ultrafast + zerolatency + rc-lookahead=0，修掉“encoder dropped frame”连败
 
 ## 5. 观看端：解码与降级
 
 - [x] 5.1 `videoCodecString(bytes)` 输出 `avc1.*` / `hvc1.*`，HEVC 走 BitReader 解析 profile_tier_level
 - [x] 5.2 configure 前 `isConfigSupported` 探测，不支持时给出明确错误
-- [ ] 5.3 不支持时的自动降级：改连 `codec=h264` 的 lane 并重新协商（目前只报错）
+- [x] 5.3 不支持时的自动降级：解码器探测/配置/解码失败时自动改连 `codec=h264` 的 lane，保留其余参数与鉴权，仅降级一次
 - [ ] 5.4 Safari / Chrome(macOS) / Chrome(Windows 无硬解) 三组实测记录
 
 ## 6. 传输：保留自研桥，承载 H.265
