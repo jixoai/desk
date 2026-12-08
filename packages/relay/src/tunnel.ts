@@ -72,20 +72,15 @@ export class DeviceTunnel {
    * 用一条浏览器 TCP 连接开一个 tunnel stream。
    * 返回 streamId；若隧道已失效返回 null。
    */
-  openStream(head: Buffer, socket: net.Socket, options: { readSocket?: boolean } = {}): number | null {
+  openStream(head: Buffer, socket: net.Socket): number | null {
     if (!this.alive) return null;
     const streamId = this.nextStreamId++;
     if (this.nextStreamId > 0xfffffff0) this.nextStreamId = 1;
     const state: StreamState = { socket, pendingBytes: 0, closed: false, pumpPaused: false };
     this.streams.set(streamId, state);
     socket.setNoDelay(true);
-    // A WebSocket upgrade carries its bytes on the raw socket, but a plain HTTP request is
-    // read through the parsed IncomingMessage. Attaching both forwards every body byte twice
-    // and the duplicate tail is what the upstream parser rejects.
-    if (options.readSocket !== false) {
-      socket.on('data', (chunk) => this.sendData(streamId, chunk));
-      socket.on('end', () => this.sendEnd(streamId));
-    }
+    socket.on('data', (chunk) => this.sendData(streamId, chunk));
+    socket.on('end', () => this.sendEnd(streamId));
     socket.on('close', () => this.closeStream(streamId));
     socket.on('error', () => this.closeStream(streamId));
     this.send(FrameType.Open, streamId, head);
@@ -118,9 +113,6 @@ export class DeviceTunnel {
     this.streams.delete(streamId);
     if (notifyAgent) this.send(FrameType.Close, streamId);
   }
-
-  /** Ends the upstream request body for a stream fed from the parsed request. */
-  endStream(streamId: number): void { this.sendEnd(streamId); }
 
   private sendEnd(streamId: number): void {
     const state = this.streams.get(streamId);
