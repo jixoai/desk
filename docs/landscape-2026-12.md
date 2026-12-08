@@ -60,6 +60,38 @@
 | selkies-project/selkies | MPL-2.0 | 容器内 GPU 桌面 → WebRTC 浏览器 | 「无客户端浏览器观看」的成熟实现 |
 | m1k1o/neko | Apache-2.0 | 虚拟浏览器/桌面 → WebRTC | 虚拟会话与多观看者模型 |
 
+### QuickDesk：和我们打同一句话的产品（2026-12 补充）
+
+| 事实 | 数据 |
+| --- | --- |
+| 仓库 | barry-ran/QuickDesk，MIT，**633★** / 102 fork，2026-01 创建，2026-12 仍在活跃（近 30 天 65 commit，v4.3.2.0） |
+| 定位 | 原话：“首款 AI 原生远程桌面”，**内置 MCP Server**，让任何 AI Agent 看到并操控远程电脑 |
+| 引擎 | **Chromium Remoting**（Chrome Remote Desktop 的同一套栈），WebRTC ICE/STUN/TURN + coturn |
+| 编解码 | H.264 / VP8 / VP9 / AV1 —— **没有 H.265/HEVC** |
+| 客户端 | Qt 6 + QML（Windows/macOS），另有 Android 目录与 WebClient |
+| 服务端 | Go + Gin + PostgreSQL + Redis 信令，coturn 中继，9 位设备 ID + 临时访问码 |
+| Agent 接口 | MCP（Rust 桥）：stdio 与 HTTP/SSE 双模式，40+ 工具、Resources、9 个 Prompts、事件驱动 wait 工具 |
+| 观测能力 | 端上 **PP-OCRv4** 直接读原始视频帧（无需截图），UI 元素检测，帧哈希缓存 |
+| 主机侧 | skill host：把 get_system_info / read_file / run_command 作为结构化工具暴露给 Agent |
+| 平台特权功能 | 隐私屏（黑屏物理显示器 + 阻断本地输入）、IDD 虚拟显示器 —— **仅 Windows 10 2004+** |
+| 维护结构 | 单主作者（264/282 commit），29 open issues |
+
+**判断**
+
+1. “AI 原生 + 内置 MCP”这个心智位已经被占。我们不能再把它当成差异化叙事，只能当**基线能力**补齐。
+2. 它的软肋正好在我们刚做完的地方：**协议栈没有 HEVC**。Chromium Remoting 的编码档位是 VP8/VP9/AV1/H264，
+   Apple 上 4K60 只能靠 HEVC 硬件编码守住——这不是偏好问题，是本机实测 H.264 硬编 29 fps 的硬约束。
+3. 我们的“结构化观测”还停在讨论阶段，对手已经把 OCR、元素检测、wait_for_screen_change 做成了工具。
+   这块不再是“可以慢慢想”，而是已经被证明有需求。
+4. 我们的真实资产只剩两条：**自有设备网络与身份**（域名 slug + 自托管 relay + 注册表），
+   以及**浏览器零安装直连**；但它也提供 WebClient 与完整私有化部署，所以这两条不是护城河，只是起跑位置。
+
+**对我们的动作**
+
+- 立刻补 desk 的 MCP server（薄封装现有 CLI/SDK），否则在 Agent 侧我们连“可被选择”都做不到。
+- 把 HEVC + 多 lane 当作性能楔子（4K60 是它结构上做不到的），而不是文档里的一行参数。
+- 不在原生 GUI 特权功能上跟它硬碰（隐私屏、虚拟显示器都是 Windows 深度绑定），那是另一个战场。
+
 ## 三、编解码支持矩阵（浏览器侧，caniuse 原始数据）
 
 | 特性 | Chrome | Safari | Firefox | Edge | iOS Safari |
