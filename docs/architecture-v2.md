@@ -36,6 +36,9 @@
 ## 2. 关键决策（ADR）
 
 ### ADR-1 传输：pion/webrtc H.264 媒体轨为主，WS 隧道回落
+
+> 2026-12-08 修订：传输改由上游引擎内置 WebRTC（STUN/TURN）承担，自研桥退役，见 ADR-8。
+> 本节以下内容保留为历史记录。
 - **选择**：agent 内嵌 `pion/webrtc/v4`，发送真实 H.264 媒体轨；浏览器 `<video>` 原生解码。
 - **放弃 libdatachannel**：Homebrew 无包（已实证），需主仓 + 4 子模块 + CMake，Windows 还要 MSYS2；与「单二进制、交叉编译」直接冲突。
 - **放弃 pion/datachannel**：它没有媒体轨，只能把 NSL1 字节流塞进 DataChannel，浏览器仍走 WebCodecs，还要 shim 上游 viewer，两头的好处都拿不到。
@@ -76,37 +79,61 @@
 | agent ↔ engine | 上游 NSL1（WS） | 上游文档化，pin 版本 |
 | agent ↔ relay | 现有隧道二进制帧（`[1B type][4B streamId][4B len]`） | 我们，两端同时升级 |
 
-### ADR-7 编解码：全链路只有 H.264，没有可切换的默认
+### ADR-7 编解码：能力协商的 codec 维度（HEVC 首选，AV1 有条件，H.264 兜底）
 
-- **引擎侧**（核对 0.1.2 产物与 0.2.0 源码）：编码器候选表只有
-  `h264_videotoolbox` / `h264_nvenc` / `h264_qsv` / `h264_amf` / `h264_vaapi` 与软编 `x264`；
-  `relay-engine --encoder auto|x264|NAME` 是内部偏好，`auto` 先试硬件、失败才回落 x264。
-  上游 CLI（`screen-relay up`）不透传该参数，也不存在 codec 选项。
-- **版本决定有没有硬件路径（已踩过）**：0.1.2 的 Makefile 压根没有 `vt_encoder.mm`，
-  装出来的引擎只有 x264——`engine.log` 里是 `x264 [info]: profile Constrained Baseline`，
-  4K60 全靠 CPU 软编（用户直接感到风扇/掉帧）。0.2.0 起 `ENCODER_PLATFORM_SRCS` 才把
-  macOS 原生 VideoToolbox 编进去（零拷贝 CVPixelBuffer）。升级并重启后实测日志：
-  `encoder: videotoolbox (native input, inflight=3)`，viewer 仍正常出画面。
-  **所以「编解码默认」这条线上唯一有意义的修正是版本下限，不是换 codec。**
-- **但 4K60 硬编撑不住（实测）**：0.2.0 先选 VideoToolbox，随后 watchdog 报
-  `encode time exceeded the frame budget on 30 of the last 30 frames; switching to x264`，
-  永久回落软编——本机 3840×2160 下 VT 单帧超过 16.6ms 预算。把帧率降到 **30fps**
-  （`SCREEN_RELAY_FPS=30`）后同一条路径稳定：不回落、`encoder: videotoolbox`、
-  引擎 CPU 约 7%（软编 60fps 时约 30~40%）。**45fps 仍超预算（26/30 帧）**。
-  取舍点就在这里：要硬编就必须 ≤30fps，60fps 只能软编；换 codec 名解决不了。
-- **协议与 viewer 同样锁死 H.264**：NSL1 type 1 的语义就是 H.264 Annex-B access unit，
-  viewer 用 `h264Codec()` 解 SPS 拼出 `avc1.PPCCLL` 再交给 `VideoDecoder`。
-- **我们的 RTC 桥只重打包**：`RegisterCodec(MimeTypeH264)` + `codecs.H264Payloader`，不转码。
-- **因此「把默认编解码改成 H.256」不成立**：标准里只有 H.264 / H.265(HEVC) / H.266(VVC) / AV1，
-  没有 H.256；当前也没有任何一处可以「只是改默认值」。
-- **真要更省带宽**，两条路各有代价：
-  1. 透传编码器偏好（工作量小）：给 `desk up` 加 `--encoder`，绕过 screen-relay 直接拉引擎；
-     只影响软/硬编选择与码率策略，仍是 H.264，viewer 无需改。
-  2. 换 HEVC（工作量大）：需 fork 引擎补 `hevc_videotoolbox` 候选、给 NSL1 增加 codec 标识、
-     viewer 按 codec 分支生成 `hvc1.*` 配置，并保留 H.264 回落——macOS 上 Safari/Chrome 可硬解 HEVC，
-     Linux/Windows 浏览器支持参差，跨平台不能一刀切。
+> 2026-12-08 修订：原 ADR-7 的结论是「全链路只有 H.264，没有可切换的默认」。该判断对当时的
+> 上游产物（0.1.2 / 0.2.0）是准确的，但把「现状」误当成了「终局」。本节保留事实，推翻结论。
 
-## 3. RTC 桥（核心组件）
+- **仍然成立的事实**：上游 0.2.0 的编码器候选只有 H.264 家族与 x264；
+  VideoEncoder 接口与 EncoderConfig 的注释都写明「H.264 encoder backends」；
+  NSL1 type 1 的载荷语义是 H.264 Annex B access unit，头部没有 codec 字段；
+  rtc.cpp 只协商 H.264。**所以「只改一个默认值」确实不成立。**
+- **被推翻的前提**：原结论隐含「换 codec 解决不了 4K60 硬编超预算」。
+  本机 VideoToolbox 实测（4K、realtime、无 B 帧、4 帧流水）：
+
+  | 内容 | 编码器 | 吞吐 | 单帧折算 |
+  | --- | --- | --- | --- |
+  | 高熵最坏情况 | HEVC HW | **77.5 fps** | ≈ 11.6 ms |
+  | 高熵最坏情况 | H.264 HW | 29.1 fps | ≈ 43 ms |
+  | 渐变轻负载 | H.264 HW | 55.6 fps | ≈ 16 ms |
+
+  H.264 硬编在 4K 上任何内容都到不了 60 fps，watchdog 必然回落 x264；
+  **HEVC 硬编达到 77.5 fps，是 M1 上唯一能守住 4K60 的硬件路径**。
+  换 codec 恰恰是解决「4K60 硬编超预算」的手段，而不是无关项。
+
+- **决定**：把 codec 提升为协议中显式协商的维度，默认按「宿主编码能力 ∩ 客户端解码能力」求交：
+  1. **HEVC 优先**：Apple 宿主（VideoToolbox 硬编）与 Apple 客户端（Safari/iOS 原生解码）做第一梯队。
+  2. **AV1 有条件**：仅当宿主存在 AV1 编码器时启用（Linux VAAPI、Windows NVENC/AMF/QSV）；
+     **macOS 不存在 AV1 编码器**（VideoToolbox 枚举只有 h264/hevc/prores/jpeg），因此 AV1 只能作为
+     Apple 宿主的解码能力（M3+/iPhone 15 Pro+），不能作为编码默认。
+  3. **H.264 兜底**：任何一侧缺失能力时回落到 H.264，保证兼容与可恢复。
+- **度量门槛（可验收）**：4K 高熵内容下，某 codec 必须同时满足
+  吞吐 ≥ 60 fps 且 p95 单帧编码时间 ≤ 16.6 ms，否则该 codec 在该宿主上降级，不许强行开启。
+- **落地必须同时改三处**（缺一不可）：
+  1. 引擎：VideoEncoder 增加 codec 能力与参数集导出（HEVC 需 VPS/SPS/PPS，Annex-B 与 hvcC 两侧转换）。
+  2. 协议：NSL1 增加 codec 标识与参数集下发（header flag 位或 ready 消息字段，二选一并写进 PROTOCOL）。
+  3. viewer / RTP：viewer 按 codec 生成 hvc1.* / av01.* 的 VideoDecoder 配置并做 isConfigSupported
+     探测；WebRTC 侧使用 H265RtpPacketizer（pion 与 libdatachannel 均已支持）。
+
+### ADR-8 媒体面归属：跟随上游，退役 desk-rtc
+
+- **事实**：上游 0.2.0（PR #85/#86/#87/#88）已具备模块化 VideoEncoder、内置 WebRTC 传输
+  （STUN/TURN、grant 生命周期、WS 回落）、单采集多观看（StreamHub）。我们的 desk-rtc
+  （Go + pion，手动 RTP 打包、PLI 映射、ACK 回压）在功能上与其重合。
+- **决定**：媒体面跟随上游（引擎以 vendor/fork 方式纳入，补丁尽量上游化）；
+  **删除 desk-rtc**，WebRTC 直接使用引擎内置传输；控制面（relay、设备注册、控制台、agent 控制、nsh 引导）保留并强化。
+- **理由**：媒体面是商品化能力（见 docs/landscape-2026-12.md），自研桥只增加维护面；
+  上游 Apache-2.0，允许 fork 与补丁；上游演进速度快于我们自研。
+- **风险与对策**：上游协议仍在演进（NSL1 v1）。以 commit pin 上游版本，补丁以最小 diff 维护，
+  能上游化的改动优先提 PR；每次升级跑 docs/troubleshooting.md 的回归清单。
+- **备选 B（暂不采用）**：以 airhand（MIT，已有 AV1/HEVC/QUIC/P2P/E2E）为媒体内核。
+  触发条件：上游在可接受时间内无法支持 HEVC，或我们需要立刻落地 AV1 + P2P。
+  代价是替换整套媒体与配对模型，且该项目处于 WIP（协议 v10）。
+
+## 3. RTC 桥（核心组件，已退役）
+
+> 2026-12-08：本桥将被删除，WebRTC 改由上游引擎内置传输提供。原因与替代方案见 ADR-8。
+> 以下内容保留，仅用于理解历史实现与迁移对照。
 
 **数据面**：engine `/stream` WS → 解析 NSL1 type 1（H.264 Annex-B access unit）→ 手动 RTP 打包
 （`pion/rtp` `H264Payloader` + `TrackLocalStaticRTP`）→ viewer。**不转码**，只重打包。
