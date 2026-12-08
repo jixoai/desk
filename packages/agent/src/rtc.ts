@@ -18,7 +18,11 @@ function resolveBridgeBinary(): string | null {
   const here = fileURLToPath(new URL('.', import.meta.url));
   const candidates: string[] = [];
   if (process.env.DESK_RTC_BIN) candidates.push(process.env.DESK_RTC_BIN);
+  // 源码布局（packages/agent/src）与打包布局（release/dist）距仓库根的层数不同，
+  // 两种深度都要试，否则打包后永远找不到 go/bin/desk-rtc，只能退回 WebSocket。
   candidates.push(resolve(here, '../../../go/bin/desk-rtc'));
+  candidates.push(resolve(here, '../../go/bin/desk-rtc'));
+  candidates.push(resolve(here, '../bin/desk-rtc'));
   for (const dir of (process.env.PATH || '').split(delimiter)) {
     if (dir) candidates.push(join(dir, 'desk-rtc'));
   }

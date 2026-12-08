@@ -38,6 +38,16 @@ if (existsSync(join(webDist, 'index.html'))) {
   console.warn('警告: packages/web/dist 不存在，控制台将不可用（先 pnpm build）');
 }
 
+// WebRTC 桥是预编译的 Go 二进制，随包发布；agent 会优先在 ../bin 下查找它。
+const rtcBin = join(root, 'go/bin/desk-rtc');
+if (existsSync(rtcBin)) {
+  mkdirSync(join(out, 'bin'), { recursive: true });
+  cpSync(rtcBin, join(out, 'bin/desk-rtc'));
+  chmodSync(join(out, 'bin/desk-rtc'), 0o755);
+} else {
+  console.warn('警告: go/bin/desk-rtc 不存在，发布包将只能使用 WebSocket 模式');
+}
+
 const pkg = {
   name: '@fde2e/desk',
   version,
@@ -50,7 +60,7 @@ const pkg = {
   type: 'module',
   engines: { node: '>=22' },
   bin: { desk: './dist/desk.js', 'desk-relay': './dist/desk-relay.js' },
-  files: ['dist', 'README.md', 'LICENSE'],
+  files: ['dist', 'bin', 'README.md', 'LICENSE'],
   dependencies: { ws: '^8.18.3' },
   keywords: ['remote-desktop', 'screen-relay', 'self-hosted', 'reverse-tunnel', 'webrtc', 'remote-control', 'cli'],
   publishConfig: { access: 'public' },
