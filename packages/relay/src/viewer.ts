@@ -29,16 +29,12 @@ function cookieOptions(ctx: RelayContext) {
 }
 
 /** 构造转发给 agent 的原始请求头。 */
-/** Upper bound on a buffered request body; the viewer only carries small API payloads. */
-const BUFFERED_BODY_LIMIT = 4 * 1024 * 1024;
-
-export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean; contentLength?: number }): Buffer {
+export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean }): Buffer {
   const strip = new Set(['connection', 'keep-alive', 'proxy-connection', 'te']);
   if (!options.keepUpgrade) {
     strip.add('upgrade');
     strip.add('transfer-encoding');
   }
-  if (options.contentLength !== undefined) strip.add('content-length');
   const lines: string[] = [`${req.method} ${req.url} HTTP/1.1`];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
@@ -46,7 +42,6 @@ export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boole
     if (strip.has(name.toLowerCase())) continue;
     lines.push(`${name}: ${value}`);
   }
-  if (options.contentLength !== undefined) lines.push(`Content-Length: ${options.contentLength}`);
   // WS 握手必须保留 Upgrade 语义；普通 HTTP 一律短连接，简化 stream 生命周期。
   lines.push(options.keepUpgrade ? 'Connection: Upgrade' : 'Connection: close');
   return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
@@ -91,70 +86,12 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
   socket.setTimeout(0);
   socket.setNoDelay(true);
   ctx.log.debug(`viewer ${slug} ${req.method} ${req.url}`);
-
-  forwardHttpRequest(tunnel, req, socket, (outcome) => {
-    if (outcome === 'offline') sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
-    else if (outcome === 'too_large') sendPage(res, htmlPage(413, '请求过大', '这个请求太大，无法通过隧道转发。'));
-  });
-}
-
-/** What the relay can do with a plain HTTP request body. */
-export type ForwardOutcome = 'ok' | 'offline' | 'too_large';
-
-/** The tunnel operations a plain HTTP request needs; kept narrow so it can be faked in tests. */
-export interface HttpForwardSink {
-  openStream(head: Buffer, socket: import('node:net').Socket, options?: { readSocket?: boolean }): number | null;
-  sendData(streamId: number, payload: Buffer): void;
-  endStream(streamId: number): void;
-}
-
-/**
- * Forwards one plain HTTP request into a tunnel stream and reports the outcome.
- *
- * Node hands us bodies already de-chunked, so a request that arrived chunked has no usable
- * content-length. Passing that head on as-is makes the upstream HTTP parser believe there is
- * no body and read the payload as the next request line, so such bodies are collected first
- * and the frame is normalized to one content-length. The request is fed from the parsed
- * IncomingMessage only — attaching the raw socket as well would forward every body twice.
- */
-export function forwardHttpRequest(
-  sink: HttpForwardSink,
-  req: IncomingMessage,
-  socket: import('node:net').Socket,
-  onOutcome: (outcome: ForwardOutcome) => void,
-): void {
-  if (req.headers['content-length'] !== undefined) {
-    const streamId = sink.openStream(buildRawHead(req, { keepUpgrade: false }), socket, { readSocket: false });
-    if (streamId === null) { onOutcome('offline'); return; }
-    req.on('data', (chunk: Buffer) => sink.sendData(streamId, chunk));
-    req.on('end', () => sink.endStream(streamId));
-    // The head is already on its way; the body keeps streaming after this returns.
-    onOutcome('ok');
+  const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: false }), socket);
+  if (streamId === null) {
+    sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
     return;
   }
-
-  const chunks: Buffer[] = [];
-  let size = 0;
-  let overflow = false;
-  req.on('data', (chunk: Buffer) => {
-    if (overflow) return;
-    size += chunk.length;
-    if (size > BUFFERED_BODY_LIMIT) { overflow = true; onOutcome('too_large'); return; }
-    chunks.push(chunk);
-  });
-  req.on('end', () => {
-    if (overflow) return;
-    const body = Buffer.concat(chunks);
-    const streamId = sink.openStream(
-      buildRawHead(req, { keepUpgrade: false, contentLength: body.length }),
-      socket,
-      { readSocket: false },
-    );
-    if (streamId === null) { onOutcome('offline'); return; }
-    if (body.length) sink.sendData(streamId, body);
-    sink.endStream(streamId);
-    onOutcome('ok');
-  });
+  req.on('data', (chunk: Buffer) => tunnel.sendData(streamId, chunk));
 }
 
 /** viewer 域下的 WebSocket 升级：鉴权后原样转发握手，然后双向裸管道。 */

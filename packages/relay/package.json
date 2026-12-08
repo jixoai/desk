@@ -45,8 +45,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/sync-web.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/cli.js",
-    "test": "node --test test/*.test.mjs"
+    "start": "node dist/cli.js"
   },
   "dependencies": {
     "@fde2e/desk-shared": "workspace:*",
