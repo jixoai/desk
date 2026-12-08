@@ -26,6 +26,8 @@ interface StreamState {
   pending: Buffer[];
   closed: boolean;
   pumpPaused: boolean;
+  /** The relay closed the request body before the upstream socket finished connecting. */
+  endAfterFlush: boolean;
 }
 
 export class TunnelClient {
@@ -143,7 +145,7 @@ export class TunnelClient {
     switch (frame.type) {
       case FrameType.Open: this.openStream(streamId, frame.payload); break;
       case FrameType.Data: this.writeToEngine(streamId, frame.payload); break;
-      case FrameType.End: this.streams.get(streamId)?.socket?.end(); break;
+      case FrameType.End: this.endStream(streamId); break;
       case FrameType.Close: this.closeStream(streamId); break;
       case FrameType.Error: this.options.log.warn(`relay stream ${streamId}: ${frame.payload.toString('utf8')}`); break;
       default: break;
@@ -151,7 +153,7 @@ export class TunnelClient {
   }
 
   private openStream(streamId: number, rawHead: Buffer): void {
-    const state: StreamState = { socket: null, pending: [], closed: false, pumpPaused: false };
+    const state: StreamState = { socket: null, pending: [], closed: false, pumpPaused: false, endAfterFlush: false };
     this.streams.set(streamId, state);
     const [requestLine = ''] = rawHead.toString('latin1').split('\r\n', 1);
     const targetPath = (requestLine.split(' ')[1] ?? '/').split('?')[0] ?? '/';
@@ -170,6 +172,10 @@ export class TunnelClient {
       socket.write(head);
       for (const pending of state.pending) socket.write(pending);
       state.pending = [];
+      // A bodyless request can be closed by the relay before the upstream connection is up.
+      // Ending first would make the queued head a write-after-end and the request would never
+      // reach the engine, so the close is replayed once the bytes are on their way.
+      if (state.endAfterFlush) socket.end();
     });
     socket.on('data', (chunk) => {
       this.options.log.debug(`stream #${streamId} engine->client ${chunk.length}B`);
@@ -197,6 +203,18 @@ export class TunnelClient {
       this.send(FrameType.Error, streamId, error.message);
       this.closeStream(streamId);
     });
+  }
+
+  /** Closes the upstream request body, in order with any bytes still queued for it. */
+  private endStream(streamId: number): void {
+    const state = this.streams.get(streamId);
+    if (!state || state.closed) return;
+    const socket = state.socket;
+    if (!socket || socket.connecting || state.pending.length > 0) {
+      state.endAfterFlush = true;
+      return;
+    }
+    socket.end();
   }
 
   private writeToEngine(streamId: number, payload: Buffer): void {
