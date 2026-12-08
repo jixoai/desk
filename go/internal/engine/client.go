@@ -29,10 +29,16 @@ type Options struct {
 	Port int
 	// Token is the session token; empty for loopback sessions without one.
 	Token string
+	// Grant is an optional watch grant. A grant dials as a spectator, which the engine
+	// admits even while another viewer owns input; the owner token cannot do that.
+	Grant string
 	// TakeInput claims input ownership from any current owner.
 	TakeInput bool
 	// Clipboard asks for clipboard notices.
 	Clipboard bool
+	// View dials as a spectator. A watch grant requires it, and spectators never ask for
+	// clipboard: the engine rejects a grant connection that does.
+	View bool
 }
 
 // Client is one open engine /stream connection.
@@ -50,14 +56,21 @@ func Dial(ctx context.Context, opts Options) (*Client, error) {
 	if opts.TakeInput {
 		query.Set("take", "1")
 	}
+	if opts.View {
+		query.Set("view", "1")
+	}
 	if opts.Clipboard {
 		query.Set("clipboard", "1")
 	}
 	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/stream?%s", opts.Port, query.Encode())
 
 	subprotocols := []string{"nsl1"}
-	if opts.Token != "" {
-		subprotocols = append(subprotocols, "bearer."+opts.Token)
+	credential := opts.Token
+	if opts.Grant != "" {
+		credential = opts.Grant
+	}
+	if credential != "" {
+		subprotocols = append(subprotocols, "bearer."+credential)
 	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

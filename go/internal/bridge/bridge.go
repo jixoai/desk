@@ -51,6 +51,8 @@ const (
 	reconnectPause = 300 * time.Millisecond
 	// offerLimit caps the SDP body we accept.
 	offerLimit = 1 << 20
+	// watchGrantTTL outlives a probe comfortably; it is re-minted on every reconnect.
+	watchGrantTTL = 10 * time.Minute
 )
 
 //go:embed viewer.html
@@ -118,6 +120,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /offer", s.handleOffer)
 	mux.HandleFunc("GET /ice", s.handleICE)
+	mux.HandleFunc("POST /sessions/{id}/claim", s.handleClaimInput)
 	mux.HandleFunc("GET /viewer", serveViewer)
 	mux.HandleFunc("GET /{$}", serveViewer)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -136,6 +139,23 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// handleClaimInput moves input ownership to a session once its viewer has cut over.
+//
+// The bridge streams view-only first: taking input would evict the WebSocket viewer still
+// showing the picture, which restarts that stream and aborts the upgrade probe. After the
+// cut-over the viewer has closed its stream, so this claim cannot disturb it.
+func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	session := s.sessions[r.PathValue("id")]
+	s.mu.Unlock()
+	if session == nil {
+		http.Error(w, "unknown session", http.StatusNotFound)
+		return
+	}
+	session.claimInput()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func serveViewer(w http.ResponseWriter, _ *http.Request) {
@@ -315,11 +335,27 @@ type Session struct {
 	codec       videoCodec
 	startOnce   sync.Once
 
-	mu           sync.Mutex
+	mu sync.Mutex
+	// wantInput is set once the viewer cut over and released its WebSocket stream.
+	wantInput    bool
 	inputDC      *webrtc.DataChannel
 	eventsDC     *webrtc.DataChannel
 	engineConn   *engine.Client
 	lastKeyframe time.Time
+}
+
+// claimInput switches the engine connection to input ownership by restarting it.
+func (s *Session) claimInput() {
+	s.mu.Lock()
+	already := s.wantInput
+	s.wantInput = true
+	conn := s.engineConn
+	s.mu.Unlock()
+	if already || conn == nil {
+		return
+	}
+	// Closing the stream ends pump(); its reconnect loop then dials with TakeInput.
+	conn.Close()
 }
 
 func (s *Session) startStreams() {
@@ -413,12 +449,29 @@ func (s *Session) streamLoop() {
 		if s.ctx.Err() != nil {
 			return
 		}
-		conn, err := engine.Dial(s.ctx, engine.Options{
+		s.mu.Lock()
+		wantInput := s.wantInput
+		s.mu.Unlock()
+		opts := engine.Options{
 			Port:      s.srv.opts.EnginePort,
 			Token:     s.srv.opts.Token,
-			TakeInput: true,
+			TakeInput: wantInput,
 			Clipboard: true,
-		})
+		}
+		if !wantInput {
+			// A spectator grant keeps the picture flowing while the WebSocket viewer still
+			// owns input; dialing as owner here is refused for exactly that reason. The
+			// engine admits a watch grant only on a spectator connection, and grants may
+			// not request clipboard.
+			if grant, grantErr := engine.MintWatchGrant(s.ctx, s.srv.opts.EnginePort, s.srv.opts.Token, watchGrantTTL); grantErr == nil {
+				opts.Grant = grant.Token
+				opts.View = true
+				opts.Clipboard = false
+			} else {
+				s.srv.opts.Log.Warn("watch grant failed; dialing as owner", "session", s.id, "err", grantErr)
+			}
+		}
+		conn, err := engine.Dial(s.ctx, opts)
 		// The engine grants input to one viewer at a time. While the WebSocket viewer
 		// still holds it (which is exactly when an upgrade probe runs) the bridge must
 		// stream the picture without stealing control instead of failing the session.
