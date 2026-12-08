@@ -121,7 +121,30 @@
   4K 软件编码约 10 秒/帧，未做播放验证。
 - **已知代价**：每条 lane 各自开一路采集，4K 双路采集开销翻倍；下一步应改为“单采集 + 多编码器”扇出。
 
-### ADR-8 媒体面：保留自研 pion 桥，不采用引擎内置 RTC
+#### 引擎接入（desk 侧）
+
+fork 分支 `fork/hevc-lanes`（本地克隆 `default-workspace/screen-relay`）包含三件事：多 codec lane、HEVC/AV1 编码、CLI `--codec` 透传。
+
+desk 通过两条路径拿到它：
+
+1. **CLI 解析**：`resolveScreenRelayCli()` 依次看 `SCREEN_RELAY_BIN` → 依赖解析 → PATH。开发机把全局
+   `node_modules/screen-relay` 换成指向 fork 的软链（原包备份为 `screen-relay.orig`），PATH 里的
+   `screen-relay` shim 因而解析到 fork 的 `dist/cli/relay.mjs`。
+2. **引擎二进制**：`engineDirectory()` = `~/.local/share/screen-relay/engine/<version>/relay-engine`，
+   换成 fork 构建产物（原厂备份 `relay-engine.orig`）。
+
+agent 启动引擎时默认请求硬件 HEVC：
+
+- macOS → `--codec hevc`；其它平台不传，保持引擎默认的 H.264。
+- `DESK_CODEC` 可覆盖（逗号分隔，如 `hevc,h264` 开双 lane）；设为空串则回到 H.264。
+- 引擎不认识 `--codec`（旧版本）时自动重试不带该参数，而不是让服务起不来。
+
+实测（M1 / 4K 屏 / desk 服务）：`lanes: [('hevc','videotoolbox',True,'hardware_active')]`，3840×2160@60。
+
+**遗留**：发布包还没有内置 fork。正式发布前需要把 screen-relay fork 作为依赖固定进 release
+（或由 CI 构建引擎并随包分发），否则用户机器上仍是上游 0.2.0，得不到 HEVC。
+
+## ADR-8 媒体面：保留自研 pion 桥，不采用引擎内置 RTC
 
 > 2026-12-08 修订：原结论是「删除 desk-rtc，改用上游内置 WebRTC」。经构建实测后推翻。
 

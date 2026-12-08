@@ -31,7 +31,17 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
     await screenRelayDown();
   }
 
-  const result = await screenRelayUp(['--port', String(desired.port)]);
+  // 4K60 在 Apple 宿主上只有硬件 HEVC 守得住；H.264 硬编实测约 29 fps，watchdog 会回落 x264。
+  // DESK_CODEC 可覆盖（逗号分隔），设为空字符串则沿用引擎默认的 H.264。
+  const configured = process.env.DESK_CODEC;
+  const codecs = (configured ?? (process.platform === 'darwin' ? 'hevc' : '')).split(',').map((value) => value.trim()).filter(Boolean);
+  const codecArgs = codecs.flatMap((codec) => ['--codec', codec]);
+  let result = await screenRelayUp(['--port', String(desired.port), ...codecArgs]);
+  if (result.code !== 0 && codecArgs.length && /Unknown option: --codec/i.test(`${result.stderr ?? ''}${result.stdout ?? ''}`)) {
+    // 旧引擎不认识 --codec：退回 H.264，而不是让整个服务起不来。
+    log.info('当前 screen-relay 引擎不支持 --codec，回退到 H.264');
+    result = await screenRelayUp(['--port', String(desired.port)]);
+  }
   if (result.code !== 0) {
     throw new Error(`screen-relay up 失败:\n${result.stderr || result.stdout}`.trim());
   }
