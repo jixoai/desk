@@ -472,17 +472,17 @@ func (s *Session) streamLoop() {
 			}
 		}
 		conn, err := engine.Dial(s.ctx, opts)
-		// The engine grants input to one viewer at a time. While the WebSocket viewer
-		// still holds it (which is exactly when an upgrade probe runs) the bridge must
-		// stream the picture without stealing control instead of failing the session.
 		if err != nil {
+			s.srv.opts.Log.Debug("engine dial (granted spectator) failed", "session", s.id, "err", err)
+			// A grant is the reliable way in but it is not the only way: the engine also
+			// admits a plain spectator connection, which needs no clipboard and no input.
 			conn, err = engine.Dial(s.ctx, engine.Options{
-				Port:      s.srv.opts.EnginePort,
-				Token:     s.srv.opts.Token,
-				Clipboard: true,
+				Port:  s.srv.opts.EnginePort,
+				Token: s.srv.opts.Token,
+				View:  true,
 			})
 			if err == nil && time.Since(lastLogged) > 3*time.Second {
-				s.srv.opts.Log.Debug("engine input held elsewhere; streaming view-only over WebRTC", "session", s.id)
+				s.srv.opts.Log.Debug("streaming view-only over WebRTC", "session", s.id)
 				lastLogged = time.Now()
 			}
 		}
@@ -533,6 +533,15 @@ func (s *Session) streamLoop() {
 func (s *Session) pump(conn *engine.Client) error {
 	payloader := s.codec.payloader()
 	var lastTimestamp uint32
+	// The engine stamps frames with a microsecond monotonic clock (time since boot, so
+	// far beyond 32 bits once scaled to 90 kHz). Timestamps are carried relative to the
+	// first frame of this stream, which keeps them inside a uint32 and still monotonic.
+	var baseCaptureUS uint64
+	var frames, events int
+	s.srv.opts.Log.Info("rtc stream open", "session", s.id)
+	defer func() {
+		s.srv.opts.Log.Info("rtc stream closed", "session", s.id, "frames", frames, "events", events)
+	}()
 	for {
 		message, err := conn.Read(s.ctx)
 		if err != nil {
@@ -550,7 +559,11 @@ func (s *Session) pump(conn *engine.Client) error {
 			}
 			timestamp := lastTimestamp + s.codec.clockRate()/30
 			if video.CaptureUS > 0 {
-				timestamp = uint32(video.CaptureUS * 9 / 100)
+				if baseCaptureUS == 0 {
+					baseCaptureUS = video.CaptureUS
+				}
+				elapsed := video.CaptureUS - baseCaptureUS
+				timestamp = uint32(elapsed * uint64(s.codec.clockRate()) / 1_000_000)
 			}
 			lastTimestamp = timestamp
 			for index, payload := range payloads {
@@ -569,10 +582,16 @@ func (s *Session) pump(conn *engine.Client) error {
 					return fmt.Errorf("write rtp: %w", err)
 				}
 			}
+			frames++
+			if frames == 1 || frames%120 == 0 {
+				s.srv.opts.Log.Info("rtc frame", "session", s.id, "count", frames, "bytes", len(video.Data),
+					"parts", len(payloads), "pt", s.payloadType)
+			}
 			if err := conn.Ack(s.ctx, message.Generation, message.Sequence); err != nil {
 				return err
 			}
 		case nsli.TypeCursor, nsli.TypeClipboard:
+			events++
 			s.sendEvent(message)
 		}
 	}

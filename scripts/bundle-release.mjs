@@ -2,6 +2,7 @@
 // 产出「单个可发布包」release/：两个 bin（desk / desk-relay），运行时依赖仅 ws。
 // 同一份产物既用于 npm 发布，也用于 Docker 镜像（见 deploy/runtime.mjs 的替代）。
 import { build } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,8 +39,12 @@ if (existsSync(join(webDist, 'index.html'))) {
   console.warn('警告: packages/web/dist 不存在，控制台将不可用（先 pnpm build）');
 }
 
-// WebRTC 桥是预编译的 Go 二进制，随包发布；agent 会优先在 ../bin 下查找它。
+// WebRTC 桥是 Go 二进制，随包发布；agent 会优先在 ../bin 下查找它。
+// 每次打包都重新编译：go/bin 里的旧文件会被原样打进包里，而 `go build ./...`
+// 只做类型检查、不产出二进制，靠它重建会静默发布旧代码。
 const rtcBin = join(root, 'go/bin/desk-rtc');
+const built = spawnSync('go', ['-C', join(root, 'go'), 'build', '-o', 'bin/desk-rtc', './cmd/desk-rtc'], { stdio: 'inherit' });
+if (built.status !== 0) throw new Error('desk-rtc 构建失败；未生成发布包');
 if (existsSync(rtcBin)) {
   mkdirSync(join(out, 'bin'), { recursive: true });
   cpSync(rtcBin, join(out, 'bin/desk-rtc'));
