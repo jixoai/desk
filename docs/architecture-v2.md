@@ -103,17 +103,23 @@
 
 - **决定**：把 codec 提升为协议中显式协商的维度，默认按「宿主编码能力 ∩ 客户端解码能力」求交：
   1. **HEVC 优先**：Apple 宿主（VideoToolbox 硬编）与 Apple 客户端（Safari/iOS 原生解码）做第一梯队。
-  2. **AV1 有条件**：仅当宿主存在 AV1 编码器时启用（Linux VAAPI、Windows NVENC/AMF/QSV）；
-     **macOS 不存在 AV1 编码器**（VideoToolbox 枚举只有 h264/hevc/prores/jpeg），因此 AV1 只能作为
-     Apple 宿主的解码能力（M3+/iPhone 15 Pro+），不能作为编码默认。
+  2. **AV1 有条件**：VideoToolbox 至今没有 AV1 编码器（SDK 只有 `kCMVideoCodecType_AV1` 与解码，
+     FFmpeg 也没有 `av1_videotoolbox`），所以 macOS 上 AV1 走 libav 的 `libsvtav1` 软件编码；
+     Linux VAAPI 与 Windows NVENC/AMF/QSV 可走硬件路径。AV1 不作为编码默认，等硬件普及后再提优先级。
   3. **H.264 兜底**：任何一侧缺失能力时回落到 H.264，保证兼容与可恢复。
 - **度量门槛（可验收）**：4K 高熵内容下，某 codec 必须同时满足
   吞吐 ≥ 60 fps 且 p95 单帧编码时间 ≤ 16.6 ms，否则该 codec 在该宿主上降级，不许强行开启。
-- **落地必须同时改三处**（缺一不可）：
-  1. 引擎：VideoEncoder 增加 codec 能力与参数集导出（HEVC 需 VPS/SPS/PPS，Annex-B 与 hvcC 两侧转换）。
-  2. 协议：NSL1 增加 codec 标识与参数集下发（header flag 位或 ready 消息字段，二选一并写进 PROTOCOL）。
-  3. viewer / RTP：viewer 按 codec 生成 hvc1.* / av01.* 的 VideoDecoder 配置并做 isConfigSupported
-     探测；WebRTC 侧使用 H265RtpPacketizer（pion 与 libdatachannel 均已支持）。
+- **落地：codec 是每路观看会话的选择，不是全局默认**。
+  观看端在 `/stream?codec=hevc` 声明能力，宿主为每种被请求的 codec 起一条 **lane**
+  （各自一路采集 + 编码 + generation + 流控驱动）。这样“只能解 H.264 的观察端”和
+  “要 AV1 的观察端”可以同时在线，互不拖慢。
+- **不新增协议字段**：NSL1 type 1 的 flags 是“关键帧 = 1”的精确值而非位掩码，加 codec 位会破坏老 viewer。
+  改为 viewer 从码流参数集反推（H.264 找 SPS=7；HEVC 找 VPS=32 / SPS=33），本地生成 `avc1.*` / `hvc1.*`。
+  协议因此零变更。
+- **实测（M1，4K）**：`--codec h264 --codec hevc` 双 lane 并发出帧，6 秒内各 33 帧，两路各自独立编码；
+  同内容 HEVC 关键帧 135 KB、30 帧均值 21.5 KB，H.264 为 231 KB、20.3 KB。AV1 lane 可启动编码，
+  4K 软件编码约 10 秒/帧，未做播放验证。
+- **已知代价**：每条 lane 各自开一路采集，4K 双路采集开销翻倍；下一步应改为“单采集 + 多编码器”扇出。
 
 ### ADR-8 媒体面：保留自研 pion 桥，不采用引擎内置 RTC
 

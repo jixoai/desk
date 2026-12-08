@@ -2,44 +2,60 @@
 
 ## 1. 基线与决策固化
 
-- [ ] 1.1 复现上游引擎本地构建（已完成：macOS 依赖齐全，make 通过，产物可运行）
-- [ ] 1.2 记录 fork 税：重编引擎会丢官方二进制内的 RTC，除非自编 libdatachannel（见 ADR-8）
-- [ ] 1.3 在 docs/architecture-v2.md 固化 ADR-7 / ADR-8（已完成）
+- [x] 1.1 复现上游引擎本地构建（macOS 依赖齐全，make 通过，产物可运行）
+- [x] 1.2 记录 fork 税：重编引擎会丢官方二进制内的 RTC，除非自编 libdatachannel（见 ADR-8）
+- [x] 1.3 在 docs/architecture-v2.md 固化 ADR-7 / ADR-8
 
-## 2. 协议：codec 协商
+## 2. 协议：codec 选择
 
-- [ ] 2.1 定义 codec 标识（h264 / hevc / av1）与参数集字段，写入 PROTOCOL 文档
-- [ ] 2.2 NSL1 扩展：ready 消息下发 codec 与参数集；老客户端缺省按 h264
-- [ ] 2.3 协议兼容测试：新宿主 + 老 viewer、老宿主 + 新 viewer 双向降级
+- [x] 2.1 codec 标识定为 h264 / hevc / av1，通过 `/stream?codec=` 表达
+- [x] 2.2 不改线格式：type 1 的 flags 仍是“关键帧 = 1”的精确值，老 viewer 不受影响
+- [x] 2.3 viewer 从码流参数集反推 codec（H.264 SPS=7 / HEVC VPS=32、SPS=33），无需服务端字段
+- [ ] 2.4 协议兼容测试：新宿主 + 老 viewer、老宿主 + 新 viewer 双向降级（已人工验证前者）
 
-## 3. 引擎：HEVC 编码
+## 3. 引擎：HEVC 编码（已完成，M1 实测）
 
-- [ ] 3.1 VideoEncoder 接口增加 codec 描述与参数集导出（VPS/SPS/PPS）
-- [ ] 3.2 macOS vt_encoder.mm 支持 HEVC（Annex-B 与 hvcC 双向转换、关键帧判定）
-- [ ] 3.3 编码器选择链：HEVC 硬编 -> H.264 硬编 -> x264，按度量门槛判定
-- [ ] 3.4 4K60 验收：高熵内容吞吐 >= 60 fps 且 p95 单帧 <= 16.6 ms
+- [x] 3.1 VideoEncoder / EncoderConfig 增加 codec 维度与 `codec()` 查询
+- [x] 3.2 vt_encoder.mm 支持 HEVC：`kCMVideoCodecType_HEVC`、`kVTProfileLevel_HEVC_Main_AutoLevel`、`CMVideoFormatDescriptionGetHEVCParameterSetAtIndex`
+- [x] 3.3 探测与关键帧校验按 codec 解析 NAL（HEVC 为 2 字节头：VPS/SPS/PPS 32/33/34，IDR 19/20）
+- [x] 3.4 profile_level_id 仅对 H.264 提取，避免把 HEVC SPS 当 avcC
+- [x] 3.5 4K 实测：同内容 HEVC 关键帧 135 KB / 30 帧平均 21.5 KB，H.264 为 231 KB / 20.3 KB
 
-## 4. 观看端：解码与降级
+## 4. 引擎：多 codec 并发 lane（已完成，本轮核心）
 
-- [ ] 4.1 viewer 按 codec 生成 hvc1.* / av01.* 配置，isConfigSupported 探测
-- [ ] 4.2 解码失败时自动请求 H.264 回落（重连或重新协商）
-- [ ] 4.3 Safari / Chrome(macOS) / Chrome(Windows 无硬解) 三组实测记录
+- [x] 4.1 `VideoLane` = 一路 `CaptureEncoder` + 独立 generation / 序号 / 流控驱动
+- [x] 4.2 StreamHub 持有 lane 数组；订阅者按请求 codec 绑定 lane，帧、光标、流控均按 lane 路由
+- [x] 4.3 `--codec` 可重复（最多 4 路），每路独立采集与编码，硬件同时工作
+- [x] 4.4 双路实测：`--codec h264 --codec hevc` 两路各自独立出帧（4K，6 秒各 33 帧并发）
+- [ ] 4.5 共享采集扇出：当前每 lane 各自开一路采集，4K 双路采集开销翻倍，待评估合并为单采集多编码
+- [ ] 4.6 每 lane 指标上报（/api/stats 目前只报主 lane）
 
-## 5. 传输：保留自研桥，承载 H.265
+## 5. 观看端：解码与降级
 
-- [ ] 5.1 desk-rtc 抽象 payloader 选择：按协商 codec 注册 H264/H265 并使用对应 payloader
-- [ ] 5.2 验证引擎重编后 RTC 不受影响（重编引擎仍能 WebRTC 出画面）
-- [ ] 5.3 记录不引入 libdatachannel 的决策与触发重议条件（ADR-8）
-- [ ] 5.4 回归：输入、剪贴板、光标、ACK 与码率控制在 H.265 链路下正常
+- [x] 5.1 `videoCodecString(bytes)` 输出 `avc1.*` / `hvc1.*`，HEVC 走 BitReader 解析 profile_tier_level
+- [x] 5.2 configure 前 `isConfigSupported` 探测，不支持时给出明确错误
+- [ ] 5.3 不支持时的自动降级：改连 `codec=h264` 的 lane 并重新协商（目前只报错）
+- [ ] 5.4 Safari / Chrome(macOS) / Chrome(Windows 无硬解) 三组实测记录
 
-## 6. AV1（后置）
+## 6. 传输：保留自研桥，承载 H.265
 
-- [ ] 6.1 libav 编码路径支持 av1_nvenc / av1_vaapi / av1_qsv
-- [ ] 6.2 宿主编码器探测，macOS 明确不启用 AV1 编码
-- [ ] 6.3 与 HEVC 的同码率质量对比，决定优先级顺序
+- [ ] 6.1 desk-rtc 抽象 payloader 选择：按协商 codec 注册 H264/H265 并使用对应 payloader
+- [ ] 6.2 验证引擎重编后 RTC 不受影响（重编引擎仍能 WebRTC 出画面）
+- [x] 6.3 记录不引入 libdatachannel 的决策与触发重议条件（ADR-8）
+- [ ] 6.4 回归：输入、剪贴板、光标、ACK 与码率控制在 H.265 链路下正常
 
-## 7. 验证与交付
+## 7. AV1
 
-- [ ] 7.1 openspec validate 通过
-- [ ] 7.2 端到端走查：应用启动 -> 授权 -> 启动服务 -> 浏览器控制
-- [ ] 7.3 更新 docs/troubleshooting.md 与发布说明
+- [x] 7.1 macOS 无 AV1 编码器：VideoToolbox 只有解码，FFmpeg 也无 `av1_videotoolbox`
+- [x] 7.2 AV1 lane 走 libav `libsvtav1`，新增 NV12→YUV420P 转换、EOS drain、延迟容忍探测
+- [x] 7.3 VT 路径显式拒绝 AV1，避免落到 H.264 分支
+- [ ] 7.4 M1 上 4K 软件编码约 10 秒/帧，无法做播放验证；待 M6 硬件编码实测
+- [ ] 7.5 M6 到位后决定是否仍走 libsvtav1，或接入新的硬件编码 API
+
+## 8. 验证与交付
+
+- [x] 8.1 引擎单元测试通过（make test，含新增 codec 用例）
+- [x] 8.2 viewer/协议单元测试通过（353 项，含 H.264/HEVC codec string 用例）
+- [ ] 8.3 openspec validate 通过
+- [ ] 8.4 端到端走查：应用启动 -> 授权 -> 启动服务 -> 浏览器控制
+- [ ] 8.5 更新 docs/troubleshooting.md 与发布说明
