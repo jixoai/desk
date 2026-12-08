@@ -13,7 +13,6 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,6 +40,11 @@ const (
 	h264Fmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
 	// h264ClockRate is the fixed RTP clock rate for video.
 	h264ClockRate = 90000
+	// h265ClockRate is the same 90 kHz video clock. H.265 keeps its parameter sets
+	// in band, so the bridge needs no sprop in the fmtp line.
+	h265ClockRate = 90000
+	// h265Fmtp advertises Main profile 8-bit, which Chrome and Safari accept.
+	h265Fmtp = "profile-id=1"
 	// keyframeInterval rate-limits PLI-driven engine reconnects.
 	keyframeInterval = 500 * time.Millisecond
 	// reconnectPause keeps a failing engine from spinning the loop.
@@ -52,7 +56,10 @@ const (
 //go:embed viewer.html
 var viewerHTML []byte
 
-var h264RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H264/90000`)
+var (
+	h264RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H264/90000`)
+	h265RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H265/90000`)
+)
 
 // Options configures the bridge server.
 type Options struct {
@@ -88,6 +95,16 @@ func New(opts Options) *Server {
 		PayloadType: 102,
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		panic(fmt.Sprintf("bridge: register H264: %v", err))
+	}
+	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH265,
+			ClockRate:   h265ClockRate,
+			SDPFmtpLine: h265Fmtp,
+		},
+		PayloadType: 103,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		panic(fmt.Sprintf("bridge: register H265: %v", err))
 	}
 	return &Server{
 		opts:     opts,
@@ -146,11 +163,8 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
-		MimeType:    webrtc.MimeTypeH264,
-		ClockRate:   h264ClockRate,
-		SDPFmtpLine: h264Fmtp,
-	}, "video", "desk")
+	codec := videoCodecFromQuery(r.URL.Query().Get("codec"))
+	track, err := webrtc.NewTrackLocalStaticRTP(codec.capability(), "video", "desk")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -162,6 +176,7 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 
 	session := &Session{
 		id:        newID(),
+		codec:     codec,
 		srv:       s,
 		pc:        pc,
 		video:     track,
@@ -201,7 +216,7 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	<-gathered
 
 	local := pc.LocalDescription()
-	payloadType, err := negotiatePayloadType(local.SDP)
+	payloadType, err := negotiatePayloadType(local.SDP, session.codec)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		session.cancel()
@@ -225,16 +240,63 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 
 // negotiatePayloadType reads the PT the answer actually assigned to H.264.
 // Chrome commonly answers with a different dynamic PT than the one registered.
-func negotiatePayloadType(sdp string) (uint8, error) {
-	match := h264RtpMap.FindStringSubmatch(sdp)
+func negotiatePayloadType(sdp string, codec videoCodec) (uint8, error) {
+	pattern := h264RtpMap
+	if codec == codecH265 {
+		pattern = h265RtpMap
+	}
+	match := pattern.FindStringSubmatch(sdp)
 	if len(match) != 2 {
-		return 0, errors.New("bridge: answer contains no H.264 payload type")
+		return 0, fmt.Errorf("bridge: answer contains no %s payload type", codec)
 	}
 	pt, err := strconv.Atoi(match[1])
 	if err != nil {
 		return 0, fmt.Errorf("bridge: parse payload type: %w", err)
 	}
 	return uint8(pt), nil
+}
+
+// videoCodec is the codec a session carries: the engine lane's codec, passed by
+// whoever forwards the offer. H.264 stays the default for older viewers.
+type videoCodec string
+
+const (
+	codecH264 videoCodec = "h264"
+	codecH265 videoCodec = "hevc"
+)
+
+// videoCodecFromQuery maps the codec query parameter onto a session codec.
+func videoCodecFromQuery(raw string) videoCodec {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "hevc", "h265":
+		return codecH265
+	default:
+		return codecH264
+	}
+}
+
+// capability is the codec the bridge offers and packetizes.
+func (c videoCodec) capability() webrtc.RTPCodecCapability {
+	if c == codecH265 {
+		return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH265, ClockRate: h265ClockRate, SDPFmtpLine: h265Fmtp}
+	}
+	return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: h264ClockRate, SDPFmtpLine: h264Fmtp}
+}
+
+// clockRate is the RTP clock this codec timestamps with.
+func (c videoCodec) clockRate() uint32 {
+	if c == codecH265 {
+		return h265ClockRate
+	}
+	return h264ClockRate
+}
+
+// payloader packetizes the Annex B stream the engine sends into RTP payloads.
+func (c videoCodec) payloader() rtp.Payloader {
+	if c == codecH265 {
+		return &codecs.H265Payloader{}
+	}
+	return &codecs.H264Payloader{}
 }
 
 // Session is one viewer peer connection.
@@ -250,12 +312,13 @@ type Session struct {
 	cancel context.CancelFunc
 
 	payloadType uint8
+	codec       videoCodec
 	startOnce   sync.Once
 
-	mu         sync.Mutex
-	inputDC    *webrtc.DataChannel
-	eventsDC   *webrtc.DataChannel
-	engineConn *engine.Client
+	mu           sync.Mutex
+	inputDC      *webrtc.DataChannel
+	eventsDC     *webrtc.DataChannel
+	engineConn   *engine.Client
 	lastKeyframe time.Time
 }
 
@@ -356,6 +419,20 @@ func (s *Session) streamLoop() {
 			TakeInput: true,
 			Clipboard: true,
 		})
+		// The engine grants input to one viewer at a time. While the WebSocket viewer
+		// still holds it (which is exactly when an upgrade probe runs) the bridge must
+		// stream the picture without stealing control instead of failing the session.
+		if err != nil {
+			conn, err = engine.Dial(s.ctx, engine.Options{
+				Port:      s.srv.opts.EnginePort,
+				Token:     s.srv.opts.Token,
+				Clipboard: true,
+			})
+			if err == nil && time.Since(lastLogged) > 3*time.Second {
+				s.srv.opts.Log.Debug("engine input held elsewhere; streaming view-only over WebRTC", "session", s.id)
+				lastLogged = time.Now()
+			}
+		}
 		if err != nil {
 			if time.Since(lastLogged) > 3*time.Second {
 				s.srv.opts.Log.Warn("engine dial failed", "session", s.id, "err", err)
@@ -401,7 +478,7 @@ func (s *Session) streamLoop() {
 
 // pump forwards engine messages until the stream ends.
 func (s *Session) pump(conn *engine.Client) error {
-	payloader := &codecs.H264Payloader{}
+	payloader := s.codec.payloader()
 	var lastTimestamp uint32
 	for {
 		message, err := conn.Read(s.ctx)
@@ -418,7 +495,7 @@ func (s *Session) pump(conn *engine.Client) error {
 			if len(payloads) == 0 {
 				continue
 			}
-			timestamp := lastTimestamp + h264ClockRate/30
+			timestamp := lastTimestamp + s.codec.clockRate()/30
 			if video.CaptureUS > 0 {
 				timestamp = uint32(video.CaptureUS * 9 / 100)
 			}

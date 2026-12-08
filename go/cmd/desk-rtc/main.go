@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -73,6 +74,15 @@ func main() {
 		Handler:           server.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	// Parent lifecycle: the agent spawns this bridge with a pipe on stdin and keeps it
+	// open. EOF therefore means the agent is gone — including when it was killed with
+	// SIGKILL and could not shut the bridge down itself.
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		logger.Info("stdin closed, exiting")
+		os.Exit(0)
+	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
