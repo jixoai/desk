@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -125,7 +126,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", serveViewer)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		w.Header().Set("Cache-Control", "no-store")
+		// Whether a remote viewer could ever reach this bridge, so the page can explain a
+		// relay-only link instead of probing for ten seconds and reporting a mystery timeout.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":               true,
+			"hasPublicAddress": hasPublicAddress(),
+			"hasTurn":          hasTurnServer(s.opts.ICEServers),
+		})
 	})
 
 	// The agent forwards /__rtc/* from the relay tunnel; strip the prefix so one
@@ -156,6 +164,60 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 	}
 	session.claimInput()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// isPublicIP reports whether an IPv4 address can be dialed from the internet. Go counts
+// RFC 1918 addresses as global unicast, so private ranges are excluded explicitly.
+func isPublicIP(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil || !v4.IsGlobalUnicast() {
+		return false
+	}
+	// RFC 1918, link-local, and the 100.64.0.0/10 carrier-grade NAT range.
+	private := []net.IPNet{
+		{IP: net.IPv4(10, 0, 0, 0), Mask: net.CIDRMask(8, 32)},
+		{IP: net.IPv4(172, 16, 0, 0), Mask: net.CIDRMask(12, 32)},
+		{IP: net.IPv4(192, 168, 0, 0), Mask: net.CIDRMask(16, 32)},
+		{IP: net.IPv4(169, 254, 0, 0), Mask: net.CIDRMask(16, 32)},
+		{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)},
+	}
+	for _, block := range private {
+		if block.Contains(v4) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasPublicAddress reports whether any interface holds an address a remote peer could dial.
+func hasPublicAddress() bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		network, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if isPublicIP(network.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTurnServer reports whether a TURN URL was configured, which is what makes a NATed
+// bridge reachable from a remote viewer.
+func hasTurnServer(servers []webrtc.ICEServer) bool {
+	for _, server := range servers {
+		for _, url := range server.URLs {
+			if strings.HasPrefix(url, "turn:") || strings.HasPrefix(url, "turns:") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func serveViewer(w http.ResponseWriter, _ *http.Request) {
