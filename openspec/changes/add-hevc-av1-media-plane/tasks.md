@@ -59,5 +59,7 @@
 - [x] 8.1 引擎单元测试通过（make test，含新增 codec 用例）
 - [x] 8.2 viewer/协议单元测试通过（353 项，含 H.264/HEVC codec string 用例）
 - [ ] 8.3 openspec validate 通过
-- [ ] 8.4 端到端走查：应用启动 -> 授权 -> 启动服务 -> 浏览器控制
+- [x] 8.4 端到端走查：desk 服务以硬件 HEVC lane 启动（3840×2160@60，`hardware_active`）
+- [ ] 8.4b 发布包内置 fork：目前靠开发机替换全局 screen-relay 与引擎二进制，用户机器仍是上游 0.2.0
+- [ ] 8.4c 浏览器侧实画面确认（需在支持 HEVC 硬解的浏览器里走一次完整控制）
 - [ ] 8.5 更新 docs/troubleshooting.md 与发布说明
