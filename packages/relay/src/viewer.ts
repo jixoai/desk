@@ -29,12 +29,13 @@ function cookieOptions(ctx: RelayContext) {
 }
 
 /** 构造转发给 agent 的原始请求头。 */
-export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean }): Buffer {
+export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean; contentLength?: number }): Buffer {
   const strip = new Set(['connection', 'keep-alive', 'proxy-connection', 'te']);
   if (!options.keepUpgrade) {
     strip.add('upgrade');
     strip.add('transfer-encoding');
   }
+  if (options.contentLength !== undefined) strip.add('content-length');
   const lines: string[] = [`${req.method} ${req.url} HTTP/1.1`];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
@@ -43,6 +44,7 @@ export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boole
     lines.push(`${name}: ${value}`);
   }
   // WS 握手必须保留 Upgrade 语义；普通 HTTP 一律短连接，简化 stream 生命周期。
+  if (options.contentLength !== undefined) lines.push(`Content-Length: ${options.contentLength}`);
   lines.push(options.keepUpgrade ? 'Connection: Upgrade' : 'Connection: close');
   return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
 }
@@ -86,12 +88,77 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
   socket.setTimeout(0);
   socket.setNoDelay(true);
   ctx.log.debug(`viewer ${slug} ${req.method} ${req.url}`);
-  const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: false }), socket);
-  if (streamId === null) {
-    sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
+  forwardHttpRequest(tunnel, req, socket, (outcome) => {
+    if (outcome === 'offline') sendPage(res, htmlPage(503, '设备离线', '设备连接刚刚断开，请稍后重试。'));
+    else if (outcome === 'too_large') sendPage(res, htmlPage(413, '请求过大', '这个请求太大，无法通过隧道转发。'));
+  });
+}
+
+/** What the relay can do with a plain HTTP request body. */
+export type ForwardOutcome = 'ok' | 'offline' | 'too_large';
+
+/** Upper bound on a buffered request body; the viewer only carries small API payloads. */
+const BUFFERED_BODY_LIMIT = 4 * 1024 * 1024;
+
+/** The tunnel operations a plain HTTP request needs; narrow so tests can fake it. */
+export interface HttpForwardSink {
+  openStream(head: Buffer, socket: import('node:net').Socket, options?: { readSocket?: boolean }): number | null;
+  sendData(streamId: number, payload: Buffer): void;
+  endStream(streamId: number): void;
+}
+
+/**
+ * Forwards one plain HTTP request into a tunnel stream.
+ *
+ * Node hands us bodies already de-chunked, so a request that arrived chunked has no usable
+ * content-length. Passing such a head on makes the upstream parser believe there is no body
+ * and read the payload as the next request line, so the body is collected first and the frame
+ * normalized to one content-length. The request is fed from the parsed IncomingMessage only;
+ * reading the raw socket as well would forward every body twice.
+ */
+export function forwardHttpRequest(
+  sink: HttpForwardSink,
+  req: IncomingMessage,
+  socket: import('node:net').Socket,
+  onOutcome: (outcome: ForwardOutcome) => void,
+): void {
+  if (req.headers['content-length'] !== undefined) {
+    const streamId = sink.openStream(buildRawHead(req, { keepUpgrade: false }), socket, { readSocket: false });
+    if (streamId === null) { onOutcome('offline'); return; }
+    req.on('data', (chunk: Buffer) => sink.sendData(streamId, chunk));
+    req.on('end', () => sink.endStream(streamId));
+    onOutcome('ok');
     return;
   }
-  req.on('data', (chunk: Buffer) => tunnel.sendData(streamId, chunk));
+
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let overflow = false;
+  let finished = false;
+  const finish = () => {
+    if (finished || overflow) return;
+    finished = true;
+    const body = Buffer.concat(chunks);
+    const streamId = sink.openStream(
+      buildRawHead(req, { keepUpgrade: false, contentLength: body.length }),
+      socket,
+      { readSocket: false },
+    );
+    if (streamId === null) { onOutcome('offline'); return; }
+    if (body.length) sink.sendData(streamId, body);
+    sink.endStream(streamId);
+    onOutcome('ok');
+  };
+  req.on('data', (chunk: Buffer) => {
+    if (overflow || finished) return;
+    size += chunk.length;
+    if (size > BUFFERED_BODY_LIMIT) { overflow = true; onOutcome('too_large'); return; }
+    chunks.push(chunk);
+  });
+  req.on('end', finish);
+  // A bodyless request can already be complete when this handler runs and then never emits
+  // end again; waiting for it would hang every GET through the tunnel.
+  if (req.readableEnded) finish();
 }
 
 /** viewer 域下的 WebSocket 升级：鉴权后原样转发握手，然后双向裸管道。 */
