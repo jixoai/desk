@@ -11,7 +11,9 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -120,6 +122,9 @@ func New(opts Options) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /offer", s.handleOffer)
+	// Remote viewers reach the bridge through the relay's HTTP tunnel, which cannot carry a
+	// request body; the GET form takes the same offer as a base64url query parameter.
+	mux.HandleFunc("GET /offer", s.handleOffer)
 	mux.HandleFunc("GET /ice", s.handleICE)
 	mux.HandleFunc("POST /sessions/{id}/claim", s.handleClaimInput)
 	mux.HandleFunc("GET /viewer", serveViewer)
@@ -248,8 +253,27 @@ func (s *Server) handleICE(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"iceServers": s.opts.ICEServers})
 }
 
+// readOffer accepts the SDP as a request body (POST) or as a base64url query parameter (GET).
+func readOffer(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if r.Method != http.MethodGet {
+		return io.ReadAll(http.MaxBytesReader(w, r.Body, offerLimit))
+	}
+	encoded := r.URL.Query().Get("sdp")
+	if encoded == "" {
+		return nil, errors.New("missing sdp query parameter")
+	}
+	offer, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode sdp: %w", err)
+	}
+	if len(offer) > offerLimit {
+		return nil, errors.New("offer too large")
+	}
+	return offer, nil
+}
+
 func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
-	offer, err := io.ReadAll(http.MaxBytesReader(w, r.Body, offerLimit))
+	offer, err := readOffer(w, r)
 	if err != nil {
 		http.Error(w, "read offer: "+err.Error(), http.StatusBadRequest)
 		return
