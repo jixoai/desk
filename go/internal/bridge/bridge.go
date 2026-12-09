@@ -60,6 +60,9 @@ const (
 	h265ClockRate = 90000
 	// h265Fmtp advertises Main profile 8-bit, which Chrome and Safari accept.
 	h265Fmtp = "profile-id=1"
+	// av1ClockRate is the same 90 kHz video clock. AV1 carries its sequence header in
+	// band, so no fmtp line is required.
+	av1ClockRate = 90000
 	// keyframeInterval rate-limits PLI-driven engine reconnects.
 	keyframeInterval = 500 * time.Millisecond
 	// reconnectPause keeps a failing engine from spinning the loop.
@@ -76,6 +79,8 @@ var viewerHTML []byte
 var (
 	h264RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H264/90000`)
 	h265RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H265/90000`)
+	// Browsers spell AV1 as AV1/90000 in the SDP (the RTP payload is AV1 RTP).
+	av1RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) AV1/90000`)
 )
 
 // Options configures the bridge server.
@@ -90,6 +95,10 @@ type Options struct {
 	// SessionIdleTimeout is how long a session may go without a frame, an input record or an
 	// event before it is reaped. Zero uses the default; negative disables reaping.
 	SessionIdleTimeout time.Duration
+	// AllowSoftwareCodecs offers lanes that are not hardware accelerated. Off by default:
+	// a software AV1 lane cannot hold a 4K stream and would only produce a worse session
+	// than the H.26x lanes the host already accelerates.
+	AllowSoftwareCodecs bool
 }
 
 // token returns the engine session token, preferring the file so an engine restart is picked up.
@@ -114,6 +123,14 @@ type Server struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+
+	// codecsMu guards the advertised codec cache, which mirrors the engine's hardware
+	// lanes. It is refreshed lazily so an engine restart (or a new lane) is picked up
+	// without restarting the bridge.
+	codecsMu   sync.Mutex
+	codecs     []videoCodec
+	codecsAt   time.Time
+	codecsOnce bool
 }
 
 // New builds a bridge server.
@@ -164,6 +181,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /sessions/{id}", s.handleCloseSession)
 	mux.HandleFunc("GET /viewer", serveViewer)
 	mux.HandleFunc("GET /{$}", serveViewer)
+	// /codecs lets the viewer report which lanes this host can actually serve, and lets a
+	// client ask for one explicitly (codec= query on /offer).
+	mux.HandleFunc("GET /codecs", func(w http.ResponseWriter, _ *http.Request) {
+		codecs := s.advertisedCodecs()
+		names := codecNames(codecs)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{"codecs": names})
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -343,12 +369,13 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requested := videoCodecFromQuery(r.URL.Query().Get("codec"))
-	codec, ok := chooseSessionCodec(requested, offer)
+	available := s.advertisedCodecs()
+	codec, ok := bestCodec(requested, offer, available)
 	// A browser that cannot decode any served lane must be told so explicitly: a 500 from
 	// AddTrack reads like a bridge fault and makes the viewer retry a hopeless offer.
 	if !ok {
 		w.Header().Set("X-Desk-RTC-Reason", "codec_unsupported")
-		http.Error(w, "codec_unsupported: the offer has no "+string(requested)+" or "+string(codecH264)+" payload type", http.StatusUnsupportedMediaType)
+		http.Error(w, "codec_unsupported: offer has none of "+strings.Join(codecNames(available), ","), http.StatusUnsupportedMediaType)
 		return
 	}
 	if codec != requested {
@@ -442,6 +469,93 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	go session.wait()
 }
 
+// codecRefreshInterval is how long the advertised codec set is reused. The engine's lane
+// list only changes when it restarts, so a few seconds of staleness is harmless.
+const codecRefreshInterval = 10 * time.Second
+
+// advertisedCodecs reports the codecs this host can serve, newest read within the refresh
+// window. Only hardware lanes are advertised unless software codecs were explicitly allowed:
+// the engine happily builds a libsvtav1 lane on a host without AV1 hardware, but that lane
+// cannot carry a real 4K stream.
+func (s *Server) advertisedCodecs() []videoCodec {
+	s.codecsMu.Lock()
+	defer s.codecsMu.Unlock()
+	if s.codecsOnce && time.Since(s.codecsAt) < codecRefreshInterval {
+		return s.codecs
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token())
+	if err != nil {
+		// Keep whatever was known before; an unreachable engine must not silently turn
+		// into "no codecs offered" and break sessions that are already working.
+		s.opts.Log.Warn("engine capabilities unavailable", "err", err)
+		if s.codecsOnce {
+			return s.codecs
+		}
+		return []videoCodec{codecH264, codecH265}
+	}
+	codecs := make([]videoCodec, 0, len(capabilities.Lanes))
+	for _, lane := range capabilities.Lanes {
+		if lane.Hardware || s.opts.AllowSoftwareCodecs {
+			codecs = append(codecs, videoCodec(lane.Codec))
+		}
+	}
+	if len(codecs) == 0 {
+		codecs = []videoCodec{codecH264, codecH265}
+	}
+	if !s.codecsOnce || !sameCodecs(codecs, s.codecs) {
+		s.opts.Log.Info("advertised codecs", "codecs", codecNames(codecs))
+	}
+	s.codecs = codecs
+	s.codecsAt = time.Now()
+	s.codecsOnce = true
+	return codecs
+}
+
+func sameCodecs(left, right []videoCodec) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func codecNames(codecs []videoCodec) []string {
+	names := make([]string, 0, len(codecs))
+	for _, codec := range codecs {
+		names = append(names, string(codec))
+	}
+	return names
+}
+
+// bestCodec picks the best codec both the host advertises and the viewer decodes.
+// The requested codec wins so a viewer can pin a lane; otherwise the preference order
+// follows encoding efficiency, with H.264 last as the universal fallback.
+func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (videoCodec, bool) {
+	has := func(codec videoCodec) bool {
+		for _, candidate := range available {
+			if candidate == codec {
+				return true
+			}
+		}
+		return false
+	}
+	if has(requested) && offerSupportsCodec(offer, requested) {
+		return requested, true
+	}
+	for _, candidate := range []videoCodec{codecAV1, codecH265, codecH264} {
+		if has(candidate) && offerSupportsCodec(offer, candidate) {
+			return candidate, true
+		}
+	}
+	return requested, false
+}
+
 // chooseSessionCodec picks the engine lane that suits the viewer's offer.
 //
 // The engine runs one lane per codec, so the bridge cannot relabel a payload: it has to
@@ -449,38 +563,20 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 // allows it; otherwise the other served codec is tried before giving up, which is what
 // lets an H.264-only browser share a host that also encodes HEVC.
 func chooseSessionCodec(requested videoCodec, offer []byte) (videoCodec, bool) {
-	if offerSupportsCodec(offer, requested) {
-		return requested, true
-	}
-	other := codecH264
-	if requested == codecH264 {
-		other = codecH265
-	}
-	if offerSupportsCodec(offer, other) {
-		return other, true
-	}
-	return requested, false
+	return bestCodec(requested, offer, []videoCodec{codecH264, codecH265, codecAV1})
 }
 
 // offerSupportsCodec reports whether the viewer's offer advertises the codec the session
 // would carry. A browser without that decoder never puts it in the SDP, and AddTrack then
 // fails with a pion error that reads like a bridge bug.
 func offerSupportsCodec(offer []byte, codec videoCodec) bool {
-	pattern := h264RtpMap
-	if codec == codecH265 {
-		pattern = h265RtpMap
-	}
-	return pattern.Match(offer)
+	return codec.rtpMapPattern().Match(offer)
 }
 
 // negotiatePayloadType reads the PT the answer actually assigned to H.264.
 // Chrome commonly answers with a different dynamic PT than the one registered.
 func negotiatePayloadType(sdp string, codec videoCodec) (uint8, error) {
-	pattern := h264RtpMap
-	if codec == codecH265 {
-		pattern = h265RtpMap
-	}
-	match := pattern.FindStringSubmatch(sdp)
+	match := codec.rtpMapPattern().FindStringSubmatch(sdp)
 	if len(match) != 2 {
 		return 0, fmt.Errorf("bridge: answer contains no %s payload type", codec)
 	}
@@ -498,6 +594,7 @@ type videoCodec string
 const (
 	codecH264 videoCodec = "h264"
 	codecH265 videoCodec = "hevc"
+	codecAV1  videoCodec = "av1"
 )
 
 // videoCodecFromQuery maps the codec query parameter onto a session codec.
@@ -505,6 +602,8 @@ func videoCodecFromQuery(raw string) videoCodec {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "hevc", "h265":
 		return codecH265
+	case "av1":
+		return codecAV1
 	default:
 		return codecH264
 	}
@@ -512,18 +611,38 @@ func videoCodecFromQuery(raw string) videoCodec {
 
 // capability is the codec the bridge offers and packetizes.
 func (c videoCodec) capability() webrtc.RTPCodecCapability {
-	if c == codecH265 {
+	switch c {
+	case codecH265:
 		return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH265, ClockRate: h265ClockRate, SDPFmtpLine: h265Fmtp}
+	case codecAV1:
+		return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeAV1, ClockRate: av1ClockRate}
+	default:
+		return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: h264ClockRate, SDPFmtpLine: h264Fmtp}
 	}
-	return webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: h264ClockRate, SDPFmtpLine: h264Fmtp}
 }
 
 // clockRate is the RTP clock this codec timestamps with.
 func (c videoCodec) clockRate() uint32 {
-	if c == codecH265 {
+	switch c {
+	case codecH265:
 		return h265ClockRate
+	case codecAV1:
+		return av1ClockRate
+	default:
+		return h264ClockRate
 	}
-	return h264ClockRate
+}
+
+// rtpMapPattern is the SDP rtpmap line that proves an offer/answer carries this codec.
+func (c videoCodec) rtpMapPattern() *regexp.Regexp {
+	switch c {
+	case codecH265:
+		return h265RtpMap
+	case codecAV1:
+		return av1RtpMap
+	default:
+		return h264RtpMap
+	}
 }
 
 // payloader packetizes the Annex B stream the engine sends into RTP payloads.

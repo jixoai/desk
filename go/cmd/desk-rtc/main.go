@@ -70,6 +70,9 @@ func main() {
 		TokenFile:  *tokenFile,
 		ICEServers: servers,
 		Log:        logger,
+		// Software lanes are opt-in: a host without AV1 hardware would otherwise advertise
+		// a libsvtav1 lane that cannot hold a 4K stream.
+		AllowSoftwareCodecs: os.Getenv("DESK_RTC_ALLOW_SOFTWARE_CODECS") == "1",
 	})
 	httpServer := &http.Server{
 		Addr:              *listen,

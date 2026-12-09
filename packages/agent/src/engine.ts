@@ -37,7 +37,10 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
   // 代价是被控端编码压力翻倍——多设备同时观看时这是预期内的取舍。
   // DESK_CODEC 可覆盖（逗号分隔），设为空字符串则沿用引擎默认的 H.264。
   const configured = process.env.DESK_CODEC;
-  const codecs = (configured ?? (process.platform === 'darwin' ? 'hevc,h264' : '')).split(',').map((value) => value.trim()).filter(Boolean);
+  // Every candidate lane is registered, and the bridge only offers the ones the engine
+  // reports as hardware accelerated (see /capabilities). AV1 therefore costs nothing on a
+  // host without an AV1 encoder: the lane stays idle and is never advertised.
+  const codecs = (configured ?? 'hevc,h264,av1').split(',').map((value) => value.trim()).filter(Boolean);
   const codecArgs = codecs.flatMap((codec) => ['--codec', codec]);
   let result = await screenRelayUp(['--port', String(desired.port), ...codecArgs]);
   if (result.code !== 0 && codecArgs.length && /Unknown option: --codec/i.test(`${result.stderr ?? ''}${result.stdout ?? ''}`)) {
