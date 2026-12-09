@@ -12,9 +12,9 @@
 - [ ] 2.2 agent 登记隧道流与 RTC 会话，按 viewer 归并为一条语义连接
 - [ ] 2.3 agent 按周期上报 roster；连接变化时立即上报
 - [ ] 2.4 agent 处理 `command`：pause / resume，持久化状态
-- [ ] 2.5 暂停态门禁：拒绝无 `force` 的新连接，放行 `force=1`
+- [x] 2.5 暂停态门禁：拒绝无 `force` 的新连接，放行 `force=1`（含单测）
 - [ ] 2.6 暂停时关闭现有连接（隧道流 + 桥会话 DELETE）
-- [ ] 2.7 本地 `/__desk/state` 应答（供 viewer 查询暂停态）
+- [x] 2.7 本地 `/__desk/state` 应答（绕过暂停门禁，否则被拦住的 viewer 查不到原因）
 
 ## 3. relay
 
@@ -40,7 +40,7 @@
 
 ## 6. 验证
 
-- [ ] 6.1 `openspec validate add-connection-roster-and-reconnect-pause` 通过
+- [x] 6.1 `openspec validate add-connection-roster-and-reconnect-pause` 通过
 - [ ] 6.2 端到端：两个 viewer 同时接管，清单显示 2 路且可分辨
 - [ ] 6.3 端到端：暂停 → 自动重连被拒 → 强制重连成功
 - [ ] 6.4 端到端：设备重启后暂停态仍在
