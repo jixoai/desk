@@ -19,6 +19,30 @@ export interface TunnelOptions {
   hello: AgentHello;
   log: Logger;
   onFatal?: (message: string) => void;
+  /** 暂停自动重连：为 true 时拒绝不带 force 的新连接。 */
+  paused?: boolean;
+  /** 暂停状态变化时回调（供持久化与上报）。 */
+  onPausedChange?: (paused: boolean) => void;
+}
+
+
+/** 一条隧道流的可展示身份。 */
+export interface StreamMeta {
+  id: number;
+  /** rtc 表示 WebRTC 信令与会话，video 表示 WS 视频流，其它是普通请求。 */
+  kind: "rtc" | "video" | "other";
+  method: string;
+  path: string;
+  /** 来源 IP（relay 注入）。 */
+  ip: string | null;
+  userAgent: string | null;
+  openedAt: number;
+}
+
+/** 连接清单快照。 */
+export interface RosterSnapshot {
+  connections: StreamMeta[];
+  paused: boolean;
 }
 
 interface StreamState {
@@ -26,6 +50,8 @@ interface StreamState {
   pending: Buffer[];
   closed: boolean;
   pumpPaused: boolean;
+  /** 这条流的元数据：连接清单要展示的「谁在连」全部来自这里。 */
+  meta: StreamMeta;
   /** The relay closed the request body before the upstream socket finished connecting. */
   endAfterFlush: boolean;
 }
@@ -153,10 +179,33 @@ export class TunnelClient {
   }
 
   private openStream(streamId: number, rawHead: Buffer): void {
-    const state: StreamState = { socket: null, pending: [], closed: false, pumpPaused: false, endAfterFlush: false };
-    this.streams.set(streamId, state);
     const [requestLine = ''] = rawHead.toString('latin1').split('\r\n', 1);
-    const targetPath = (requestLine.split(' ')[1] ?? '/').split('?')[0] ?? '/';
+    // 暂停只约束「自动」重连：带 force=1 的人工重连永远放行，否则管理端会把自己锁在门外。
+    if (this.options.paused === true) {
+      const target = (requestLine.split(' ')[1] ?? '/');
+      const forced = isForcedRetry(target);
+      if (!forced) {
+        this.send(FrameType.Error, streamId, 'reconnect_paused');
+        this.options.log.debug(`stream #${streamId} rejected: reconnect paused`);
+        return;
+      }
+    }
+    const [method = 'GET', rawTarget = '/'] = requestLine.split(' ');
+    const targetPath = (rawTarget.split('?')[0] ?? '/');
+    const state: StreamState = {
+      socket: null, pending: [], closed: false, pumpPaused: false, endAfterFlush: false,
+      meta: {
+        id: streamId,
+        // 视频流是引擎的长连接 /stream；WebRTC 会话走 /__rtc/；其余按普通请求看待。
+        kind: streamKind(targetPath),
+        method,
+        path: targetPath,
+        ip: headerValue(rawHead, 'x-forwarded-for'),
+        userAgent: headerValue(rawHead, 'user-agent'),
+        openedAt: Date.now(),
+      },
+    };
+    this.streams.set(streamId, state);
     const useRtc = this.options.rtcPort !== undefined && targetPath.startsWith('/__rtc/');
     const upstreamPort = useRtc ? this.options.rtcPort! : this.options.enginePort;
     const head = rewriteRequestHead(rawHead, {
@@ -229,6 +278,27 @@ export class TunnelClient {
     }
   }
 
+  /**
+   * 当前连接清单。
+   *
+   * 这是设备端唯一能看到全部连接的地方：relay 只看到一条 agent 隧道，数不出语义连接。
+   * 同一 viewer 的视频流（/stream）与 RTC 会话（/__rtc/）归并成一条对外记录，
+   * 否则用户看到的是「两个连接」，而实际只有一个人在接管。
+   */
+  roster(): RosterSnapshot {
+    return {
+      connections: [...this.streams.values()].map((state) => state.meta),
+      paused: this.options.paused === true,
+    };
+  }
+
+  /** 设置暂停态；关闭现有连接由调用方负责（它才知道要不要连同会话一起断）。 */
+  setPaused(paused: boolean): void {
+    if (this.options.paused === paused) return;
+    this.options.paused = paused;
+    this.options.onPausedChange?.(paused);
+  }
+
   private closeStream(streamId: number): void {
     const state = this.streams.get(streamId);
     if (!state) return;
@@ -242,4 +312,31 @@ function toBuffer(data: WebSocket.RawData): Buffer {
   if (Buffer.isBuffer(data)) return data;
   if (Array.isArray(data)) return Buffer.concat(data);
   return Buffer.from(data as ArrayBuffer);
+}
+
+
+/** 从原始请求头里取一个字段（大小写不敏感）。 */
+/** 请求目标里是否带 force=1（人工强制重连）。 */
+export function isForcedRetry(rawTarget: string): boolean {
+  const query = rawTarget.split('?')[1] ?? '';
+  return query.split('&').some((part) => part === 'force=1');
+}
+
+/** 一条请求属于哪种连接。 */
+export function streamKind(path: string): 'rtc' | 'video' | 'other' {
+  if (path.startsWith('/__rtc/')) return 'rtc';
+  if (path === '/stream') return 'video';
+  return 'other';
+}
+
+/** 从原始请求头里取一个字段（大小写不敏感）。 */
+function headerValue(rawHead: Buffer, name: string): string | null {
+  const lines = rawHead.toString('latin1').split('\r\n');
+  const lower = name.toLowerCase();
+  for (const line of lines) {
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    if (line.slice(0, idx).trim().toLowerCase() === lower) return line.slice(idx + 1).trim() || null;
+  }
+  return null;
 }
