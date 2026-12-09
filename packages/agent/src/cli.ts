@@ -14,6 +14,7 @@ import { logPath } from './paths.js';
 import { startRtcBridge } from './rtc.js';
 import { screenRelayStatus, screenRelayToken } from './screen-relay.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
+import { readPauseState, writePauseState } from './pause.js';
 import { TunnelClient } from './tunnel.js';
 import { packageVersion } from './version.js';
 import { kernelInfo } from './kernel.js';
@@ -149,6 +150,12 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   };
 
   let stopping = false;
+  // 暂停态在构造前读一次，既能打日志、也让构造参数有明确来源。
+  const pauseState = readPauseState();
+  log.info(pauseState.paused
+    ? '自动重连处于暂停态（since ' + (pauseState.since ?? 'unknown') + '）'
+    : '自动重连正常（未暂停）');
+
   const tunnel = new TunnelClient({
     serverUrl: config.serverUrl,
     deviceToken: config.token,
@@ -159,6 +166,12 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     getEngineToken: () => screenRelayToken(engine.status) ?? engine.token,
     hello,
     log,
+    // 暂停态在启动时读回：重启不等于恢复，管理端停在哪就还在哪。
+    // 启动时读回暂停态：重启不等于恢复，管理端停在哪就还在哪。    paused: pauseState.paused,
+    onPausedChange: (paused) => {
+      writePauseState(paused);
+      log.info(paused ? '自动重连已暂停（人工强制重连仍可用）' : '自动重连已恢复');
+    },
     onFatal: (message) => { log.error(message); shutdown(1); },
   });
 

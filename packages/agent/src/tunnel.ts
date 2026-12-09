@@ -180,6 +180,12 @@ export class TunnelClient {
 
   private openStream(streamId: number, rawHead: Buffer): void {
     const [requestLine = ''] = rawHead.toString('latin1').split('\r\n', 1);
+    const rawTargetPath = ((requestLine.split(' ')[1] ?? '/').split('?')[0] ?? '/');
+    // 本地状态端点必须绕过暂停门禁：被拦住的 viewer 正是靠它查「为什么被拦」。
+    if (rawTargetPath === '/__desk/state') {
+      this.replyLocal(streamId, { paused: this.options.paused === true, connections: this.roster().connections.length });
+      return;
+    }
     // 暂停只约束「自动」重连：带 force=1 的人工重连永远放行，否则管理端会把自己锁在门外。
     if (this.options.paused === true) {
       const target = (requestLine.split(' ')[1] ?? '/');
@@ -297,6 +303,22 @@ export class TunnelClient {
     if (this.options.paused === paused) return;
     this.options.paused = paused;
     this.options.onPausedChange?.(paused);
+  }
+
+  /** 由设备端直接应答一条请求（不转发给引擎），用于状态查询这类本地事实。 */
+  private replyLocal(streamId: number, body: unknown): void {
+    const payload = Buffer.from(JSON.stringify(body), 'utf8');
+    const head = Buffer.from(
+      'HTTP/1.1 200 OK\r\n' +
+      'Content-Type: application/json; charset=utf-8\r\n' +
+      'Content-Length: ' + payload.length + '\r\n' +
+      'Cache-Control: no-store\r\n' +
+      'Connection: close\r\n\r\n',
+      'utf8',
+    );
+    this.send(FrameType.Data, streamId, head);
+    this.send(FrameType.Data, streamId, payload);
+    this.send(FrameType.Close, streamId);
   }
 
   private closeStream(streamId: number): void {
