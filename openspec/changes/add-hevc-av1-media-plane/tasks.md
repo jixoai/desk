@@ -41,7 +41,7 @@
 
 ## 6. 传输：保留自研桥，承载 H.265
 
-- [ ] 6.1 desk-rtc 抽象 payloader 选择：按协商 codec 注册 H264/H265 并使用对应 payloader
+- [x] 6.1 desk-rtc 抽象 payloader 选择：按协商 codec 注册 H264/H265 并使用对应 payloader
 - [ ] 6.2 验证引擎重编后 RTC 不受影响（重编引擎仍能 WebRTC 出画面）
 - [x] 6.3 记录不引入 libdatachannel 的决策与触发重议条件（ADR-8）
 - [ ] 6.4 回归：输入、剪贴板、光标、ACK 与码率控制在 H.265 链路下正常
@@ -58,8 +58,8 @@
 
 - [x] 8.1 引擎单元测试通过（make test，含新增 codec 用例）
 - [x] 8.2 viewer/协议单元测试通过（353 项，含 H.264/HEVC codec string 用例）
-- [ ] 8.3 openspec validate 通过
+- [x] 8.3 openspec validate 通过
 - [x] 8.4 端到端走查：desk 服务以硬件 HEVC lane 启动（3840×2160@60，`hardware_active`）
-- [ ] 8.4b 发布包内置 fork：目前靠开发机替换全局 screen-relay 与引擎二进制，用户机器仍是上游 0.2.0
+- [ ] 8.4b 发布包内置 fork（阻塞：fork 的包名仍是 screen-relay、版本同为 0.2.0，与上游无法区分；需改名为 @fde2e/screen-relay 并发布后，在 desk 依赖里指向它）
 - [ ] 8.4c 浏览器侧实画面确认（需在支持 HEVC 硬解的浏览器里走一次完整控制）
 - [ ] 8.5 更新 docs/troubleshooting.md 与发布说明
