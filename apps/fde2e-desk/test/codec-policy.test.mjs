@@ -22,7 +22,7 @@ function test(name, fn) {
   }
 }
 
-const lane = (codec, hardware) => ({ codec, hardware });
+const lane = (codec, hardware, encoding = false) => ({ codec, hardware, encoding });
 const M1 = [lane("hevc", true), lane("h264", true)];
 
 test("默认只在免费资源上用，绝不动用 CPU", () => {
@@ -62,35 +62,63 @@ test("全关给空串，避免 agent 回落默认把 H.264 复活", () => {
 test("实况区分硬编与软编，而不是只分开关", () => {
   // 宿主有硬编：即使策略肯付 CPU，也没理由烧 CPU。
   const withHardware = laneStates(DEFAULT_POLICY, [lane("av1", true), ...M1], true);
-  assert.equal(withHardware.av1.live, true);
+  assert.equal(withHardware.av1.available, true);
   assert.equal(withHardware.av1.mechanism, "hardware");
   assert.equal(withHardware.av1.reason, null);
 });
 
 test("肯付 CPU 但没有硬编时，实况是软编并标记出来", () => {
   const forced = laneStates({ ...DEFAULT_POLICY, av1: "always" }, [lane("av1", false), ...M1], true);
-  assert.equal(forced.av1.live, true);
+  assert.equal(forced.av1.available, true);
   assert.equal(forced.av1.mechanism, "software");
   assert.equal(spendingCpu({ ...DEFAULT_POLICY, av1: "always" }, [lane("av1", false), ...M1], true), true);
 });
 
 test("只吃免费资源又缺硬编：未启用，原因是缺编码器（不是被关掉）", () => {
   const states = laneStates(DEFAULT_POLICY, M1, true);
-  assert.equal(states.av1.live, false);
+  assert.equal(states.av1.available, false);
   assert.equal(states.av1.reason, "no-encoder");
 });
 
 test("服务没跑时未启用，原因是未启动（不是缺编码器）", () => {
   const states = laneStates(DEFAULT_POLICY, [], false);
-  assert.equal(states.av1.live, false);
+  assert.equal(states.av1.available, false);
   assert.equal(states.av1.reason, "not-running");
   assert.equal(states.h264.reason, "not-running");
 });
 
 test("被关掉的编码，即使宿主编好了也显示关闭", () => {
   const states = laneStates({ ...DEFAULT_POLICY, h264: "never" }, [lane("av1", true), ...M1], true);
-  assert.equal(states.h264.live, false);
+  assert.equal(states.h264.available, false);
   assert.equal(states.h264.reason, "off");
+});
+
+test("策略开着、lane 已提供，但没人连接时 encoding 必须为 false", () => {
+  // 这是本轮修的核心：灯跟着"有没有在编"走，不跟着"策略开没开"走。
+  const idle = laneStates(DEFAULT_POLICY, M1, true);
+  assert.equal(idle.hevc.available, true);
+  assert.equal(idle.hevc.encoding, false);
+});
+
+test("只有桥观测到在产帧时 encoding 才为 true", () => {
+  const busy = laneStates(DEFAULT_POLICY, [lane("hevc", true, true), lane("h264", true, false)], true);
+  assert.equal(busy.hevc.encoding, true);
+  assert.equal(busy.h264.encoding, false);
+  // 同一条 lane：可用 ≠ 在编码。
+  assert.equal(busy.h264.available, true);
+});
+
+test("老版本桥不报 encoding(null) 时按未编码处理，不谎称在工作", () => {
+  const unknown = laneStates(DEFAULT_POLICY, [{ codec: "hevc", hardware: true, encoding: null }], true);
+  assert.equal(unknown.hevc.available, true);
+  assert.equal(unknown.hevc.encoding, false);
+});
+
+test("被关掉的编码无论桥报什么都算未启用", () => {
+  const off = laneStates({ ...DEFAULT_POLICY, av1: "never" }, [lane("av1", true, true)], true);
+  assert.equal(off.av1.available, false);
+  assert.equal(off.av1.encoding, false);
+  assert.equal(off.av1.reason, "off");
 });
 
 test("旧档位会被迁移成新语义", () => {

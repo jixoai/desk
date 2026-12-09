@@ -135,6 +135,13 @@ type Server struct {
 	codecs     []videoCodec
 	codecsAt   time.Time
 	codecsOnce bool
+
+	// laneMu guards the per-lane frame counters used to answer "is this encoder actually
+	// working right now". A cumulative counter never goes back to zero, so the only honest
+	// signal is whether it grew between two samples.
+	laneMu      sync.Mutex
+	laneEncoded map[videoCodec]uint64
+	laneSampled time.Time
 }
 
 // New builds a bridge server.
@@ -515,23 +522,58 @@ type advertisedLane struct {
 	Codec    videoCodec `json:"-"`
 	Name     string     `json:"codec"`
 	Hardware bool       `json:"hardware"`
+	// Encoding reports whether this lane produced frames since the previous sample: the
+	// objective "a viewer is being served by this codec right now" light. It is false when
+	// nobody is connected even if the lane is configured and would work.
+	Encoding bool `json:"encoding"`
 }
 
 func (s *Server) advertisedLanes() []advertisedLane {
 	codecs := s.advertisedCodecs()
 	hardware := make(map[videoCodec]bool, len(codecs))
+	encoded := make(map[videoCodec]uint64, len(codecs))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token()); err == nil {
 		for _, lane := range capabilities.Lanes {
 			hardware[videoCodec(lane.Codec)] = lane.Hardware
+			encoded[videoCodec(lane.Codec)] = lane.Encoded
 		}
 	}
+
+	writing := s.lanesWriting(encoded)
 	lanes := make([]advertisedLane, 0, len(codecs))
 	for _, codec := range codecs {
-		lanes = append(lanes, advertisedLane{Codec: codec, Name: string(codec), Hardware: hardware[codec] || s.forcesCodec(codec)})
+		lanes = append(lanes, advertisedLane{
+			Codec:    codec,
+			Name:     string(codec),
+			Hardware: hardware[codec] || s.forcesCodec(codec),
+			Encoding: writing[codec],
+		})
 	}
 	return lanes
+}
+
+// lanesWriting decides which lanes produced frames since the previous sample.
+//
+// The engine's per-lane `state` is not proof of activity: an idle lane still reports its
+// mode (even software libsvtav1 calls itself "hardware_active"). The cumulative `encoded`
+// counter never resets while the lane lives, so growth between two samples is the only
+// honest "this encoder is working right now". A first-ever sample has no previous value:
+// we mark everything idle rather than claim activity we have not observed.
+func (s *Server) lanesWriting(encoded map[videoCodec]uint64) map[videoCodec]bool {
+	s.laneMu.Lock()
+	defer s.laneMu.Unlock()
+	writing := make(map[videoCodec]bool, len(encoded))
+	if s.laneEncoded == nil {
+		s.laneEncoded = make(map[videoCodec]uint64, len(encoded))
+	}
+	for codec, current := range encoded {
+		previous, seen := s.laneEncoded[codec]
+		writing[codec] = seen && current > previous
+		s.laneEncoded[codec] = current
+	}
+	return writing
 }
 
 func (s *Server) advertisedCodecs() []videoCodec {

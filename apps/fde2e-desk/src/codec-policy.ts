@@ -46,9 +46,11 @@ export type Mechanism = "hardware" | "software" | "unknown" | null;
 
 /** 一条 lane 在界面上的实况。 */
 export interface LaneState {
-  /** 是否正在对外提供。 */
-  live: boolean;
-  /** 靠什么承载；live 为 false 时为 null。 */
+  /** 能力层：这条 lane 是否配置好、并对外提供。和"有没有在编码"是两件事。 */
+  available: boolean;
+  /** 活动层：此刻是否真的在产出帧。没人连接时为 false——策略开着不等于编码器在工作。 */
+  encoding: boolean;
+  /** 靠什么承载；available 为 false 时为 null。 */
   mechanism: Mechanism;
   /** 未启用时的原因，用于告诉用户"为什么没有"，而不是只有一个灰点。 */
   reason: "off" | "no-encoder" | "not-running" | null;
@@ -106,6 +108,8 @@ export function toEnv(policy: Policy): { DESK_CODEC: string; DESK_RTC_FORCE_CODE
 export interface LaneOffer {
   codec: string;
   hardware: boolean | null;
+  /** 此刻桥是否观察到在产帧；老版本桥不报，为 null，界面按"空闲"显示而不谎称在编。 */
+  encoding: boolean | null;
 }
 
 /**
@@ -123,16 +127,17 @@ export function laneStates(policy: Policy, offered: readonly LaneOffer[], runnin
     const admission = policy[meta.id];
     const offer = byCodec.get(meta.id);
     if (admission === "never") {
-      states[meta.id] = { live: false, mechanism: null, reason: "off" };
+      states[meta.id] = { available: false, encoding: false, mechanism: null, reason: "off" };
       continue;
     }
     if (offer === undefined) {
-      states[meta.id] = { live: false, mechanism: null, reason: running ? "no-encoder" : "not-running" };
+      states[meta.id] = { available: false, encoding: false, mechanism: null, reason: running ? "no-encoder" : "not-running" };
       continue;
     }
     // 服务没报承载方式（老版本桥）时标记 unknown，不猜它花不花 CPU。
     const mechanism: Mechanism = offer.hardware === null ? "unknown" : offer.hardware ? "hardware" : "software";
-    states[meta.id] = { live: true, mechanism, reason: null };
+    // encoding 只认桥的客观观测：策略开着、lane 已提供，都不等于编码器此刻在工作。
+    states[meta.id] = { available: true, encoding: offer.encoding === true, mechanism, reason: null };
   }
   return states;
 }

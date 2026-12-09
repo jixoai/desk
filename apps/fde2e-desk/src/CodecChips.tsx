@@ -27,17 +27,25 @@ const ADMISSION_STYLE: Record<Admission, { box: string; text: string }> = {
   never: { box: "bg-muted/40", text: "text-muted-foreground/60" },
 };
 
-/** 实况文案与配色：只有正在提供时才用"已启用"。 */
+/**
+ * 实况文案与配色。
+ *
+ * 信号灯只回答一件事：这个编码器此时此刻有没有在产出帧。它不跟着策略走——
+ * 策略说"允许用"不代表它正在用；没有观众连接时，只有零个编码器在工作，其余都是空闲。
+ * 只有 truly 在编码时才点亮绿色；可用但空闲时给空心点，别让"配置好了"冒充"在干活"。
+ */
 function describeState(state: LaneState): { text: string; tone: string; dot: string } {
-  if (state.live && state.mechanism === "hardware") {
-    return { text: "已启用 · 硬编", tone: "text-emerald-300", dot: "bg-emerald-400" };
+  const mechanismWord = state.mechanism === "hardware" ? "硬编" : state.mechanism === "software" ? "软编" : "";
+  if (state.encoding) {
+    const suffix = mechanismWord === "" ? "" : " · " + mechanismWord;
+    const tone = state.mechanism === "software" ? "text-amber-300" : "text-emerald-300";
+    const dot = state.mechanism === "software" ? "bg-amber-400" : "bg-emerald-400";
+    return { text: "正在编码" + suffix, tone, dot };
   }
-  if (state.live && state.mechanism === "software") {
-    return { text: "已启用 · 软编", tone: "text-amber-300", dot: "bg-amber-400" };
-  }
-  if (state.live && state.mechanism === "unknown") {
-    // 服务没报承载方式：只说"在提供"，不猜它花不花 CPU。
-    return { text: "已启用", tone: "text-emerald-300", dot: "bg-emerald-400" };
+  if (state.available) {
+    // 可用但没在编码：客观上就是空闲，不能标成绿的。
+    const suffix = mechanismWord === "" ? "" : " · " + mechanismWord;
+    return { text: "已启用 · 空闲" + suffix, tone: "text-muted-foreground", dot: "bg-muted-foreground/30" };
   }
   switch (state.reason) {
     case "off":

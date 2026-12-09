@@ -14,6 +14,12 @@ type LaneCapabilities struct {
 	Codec    string `json:"codec"`
 	Encoder  string `json:"encoder"`
 	Hardware bool   `json:"hardware"`
+	// State is the engine's own word for how the lane is running ("hardware_active" etc.).
+	// It is NOT proof that frames are being produced: an idle lane still reports its mode.
+	State string `json:"state"`
+	// Encoded is the cumulative frame count this lane has produced. A delta between two
+	// samples is the only honest signal of "is this encoder working right now".
+	Encoded uint64 `json:"encoded"`
 }
 
 // Capabilities is the subset of /capabilities the bridge needs to decide which

@@ -337,15 +337,20 @@ export async function refreshOfferedLanes(): Promise<void> {
     const body = (parsed.find((item) => item !== null && (item.lanes !== undefined || item.codecs !== undefined)) ?? {}) as { codecs?: unknown; lanes?: unknown };
     if (Array.isArray(body.lanes)) {
       const lanes = body.lanes
-        .filter((lane): lane is { codec?: unknown; hardware?: unknown } => lane !== null && typeof lane === "object")
+        .filter((lane): lane is { codec?: unknown; hardware?: unknown; encoding?: unknown } => lane !== null && typeof lane === "object")
         .filter((lane) => typeof lane.codec === "string")
-        .map((lane) => ({ codec: String(lane.codec), hardware: lane.hardware === true }));
+        .map((lane) => ({
+          codec: String(lane.codec),
+          hardware: lane.hardware === true,
+          // 老版本桥不报 encoding：给 null，界面按"空闲"显示，不谎称在编码。
+          encoding: typeof lane.encoding === "boolean" ? lane.encoding : null,
+        }));
       offeredLanes.set(lanes);
       return;
     }
     // 老版本桥只报 codecs 名字，没有承载方式：此时不猜，交给界面显示"未确认"。
     const list = Array.isArray(body.codecs) ? body.codecs.filter((codec): codec is string => typeof codec === "string") : [];
-    offeredLanes.set(list.map((codec) => ({ codec, hardware: null })));
+    offeredLanes.set(list.map((codec) => ({ codec, hardware: null, encoding: null })));
   } catch {
     offeredLanes.set([]);
   }
