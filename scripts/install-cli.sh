@@ -44,10 +44,13 @@ if [ -z "$NODE" ]; then
   exit 1
 fi
 NODE_BIN="$(cd "$(dirname "$NODE")" && pwd)"
-echo "==> 使用 Node：$NODE（$("$NODE" --version)）"
+echo "==> 使用 Node：${NODE}（$("$NODE" --version)）"
 
 # 2. 安装包本体。
 echo "==> 安装到：$PREFIX"
+# 启动壳是我们后来写的普通文件，npm 想在同一路径建 bin 软链会因为 EEXIST 直接失败。
+# 先清掉旧壳与旧包，安装才是幂等的。
+rm -f "$PREFIX/bin/desk"
 npm install -g --prefix "$PREFIX" "$SOURCE" >/dev/null
 CLI_JS="$PREFIX/lib/node_modules/@fde2e/desk/dist/desk.js"
 if [ ! -f "$CLI_JS" ]; then
@@ -57,7 +60,11 @@ fi
 
 # 3. 用启动壳覆盖 npm 的软链。
 mkdir -p "$PREFIX/bin"
-cat > "$PREFIX/bin/desk" <<LAUNCHER
+# npm 刚建的 bin 是指向包源文件的软链；直接 cat > 会把壳写进 dist/desk.js，
+# 发布产物被覆盖后下次启动直接 SyntaxError。先删链接，写临时文件再 mv。
+rm -f "$PREFIX/bin/desk"
+TMP="$PREFIX/bin/.desk.tmp"
+cat > "$TMP" <<LAUNCHER
 #!/bin/sh
 # fde2e desk 启动壳（由脚本生成，重装会覆盖）。
 # 固定安装时选定的 node，并把它的 bin 目录补进 PATH，
@@ -69,7 +76,8 @@ PATH="\$NODE_BIN:\$PATH"
 export PATH
 exec "\$NODE_BIN/node" "\$CLI_JS" "\$@"
 LAUNCHER
-chmod 755 "$PREFIX/bin/desk"
+chmod 755 "$TMP"
+mv -f "$TMP" "$PREFIX/bin/desk"
 
 # 4. 自检：壳能跑；并确保 screen-relay 存在、够新、且就在这个 node 的 bin 里。
 #    为什么要卡版本：screen-relay 0.2.0 起才把 macOS 原生 VideoToolbox 编进引擎，
