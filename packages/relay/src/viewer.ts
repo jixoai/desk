@@ -126,7 +126,8 @@ export function forwardHttpRequest(
     const streamId = sink.openStream(buildRawHead(req, { keepUpgrade: false }), socket, { readSocket: false });
     if (streamId === null) { onOutcome('offline'); return; }
     req.on('data', (chunk: Buffer) => sink.sendData(streamId, chunk));
-    req.on('end', () => sink.endStream(streamId));
+    // The request is never half-closed here: the engine aborts a response body when its
+    // peer shuts down the write side, so closing after the head truncates every page.
     onOutcome('ok');
     return;
   }
@@ -146,7 +147,6 @@ export function forwardHttpRequest(
     );
     if (streamId === null) { onOutcome('offline'); return; }
     if (body.length) sink.sendData(streamId, body);
-    sink.endStream(streamId);
     onOutcome('ok');
   };
   req.on('data', (chunk: Buffer) => {

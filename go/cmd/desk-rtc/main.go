@@ -37,6 +37,7 @@ func main() {
 	var (
 		enginePort = flag.Int("engine-port", 0, "loopback port of the screen-relay engine")
 		token      = flag.String("token", "", "engine session token (optional for loopback sessions)")
+		tokenFile  = flag.String("token-file", "", "file the engine rewrites when it restarts; re-read for every connection")
 		listen     = flag.String("listen", "127.0.0.1:18082", "signaling listen address")
 		debug      = flag.Bool("debug", false, "enable debug logging")
 	)
@@ -66,6 +67,7 @@ func main() {
 	server := bridge.New(bridge.Options{
 		EnginePort: *enginePort,
 		Token:      *token,
+		TokenFile:  *tokenFile,
 		ICEServers: servers,
 		Log:        logger,
 	})

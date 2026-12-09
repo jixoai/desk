@@ -12,7 +12,7 @@ import { runLan } from './lan.js';
 import { bold, createLogger, dim, green, red, yellow } from './log.js';
 import { logPath } from './paths.js';
 import { startRtcBridge } from './rtc.js';
-import { screenRelayStatus } from './screen-relay.js';
+import { screenRelayStatus, screenRelayToken } from './screen-relay.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { TunnelClient } from './tunnel.js';
 import { packageVersion } from './version.js';
@@ -124,7 +124,12 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   const port = numberFlag(flags, 'port', 8080);
   const engine = await ensureEngine({ port }, log);
   log.info(`screen-relay 就绪: 127.0.0.1:${engine.port}${engine.token ? '（已生成 token）' : ''}`);
-  const rtc = await startRtcBridge({ enginePort: engine.port, token: engine.token, log });
+  const rtc = await startRtcBridge({
+    enginePort: engine.port,
+    token: engine.token,
+    tokenFile: engine.status.tokenFile,
+    log,
+  });
   if (rtc) log.info(`WebRTC 桥就绪: 127.0.0.1:${rtc.port}`);
 
   writePidFile(process.pid);
@@ -144,7 +149,9 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     deviceToken: config.token,
     enginePort: engine.port,
     rtcPort: rtc?.port,
-    getEngineToken: () => engine.token,
+    // Re-read the file instead of the startup snapshot: a restarted engine rotates the token
+    // and would otherwise reject every later connection from this agent.
+    getEngineToken: () => screenRelayToken(engine.status) ?? engine.token,
     hello,
     log,
     onFatal: (message) => { log.error(message); shutdown(1); },

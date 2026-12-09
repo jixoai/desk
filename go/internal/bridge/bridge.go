@@ -8,6 +8,8 @@
 package bridge
 
 import (
+	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -20,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -70,8 +73,26 @@ var (
 type Options struct {
 	EnginePort int
 	Token      string
+	// TokenFile is re-read for every engine connection. The engine rotates this file when it
+	// restarts, so a token captured at bridge start would be silently rejected afterwards.
+	TokenFile  string
 	ICEServers []webrtc.ICEServer
 	Log        *slog.Logger
+}
+
+// token returns the engine session token, preferring the file so an engine restart is picked up.
+func (o Options) token() string {
+	if o.TokenFile == "" {
+		return o.Token
+	}
+	raw, err := os.ReadFile(o.TokenFile)
+	if err != nil {
+		return o.Token
+	}
+	if token := strings.TrimSpace(string(raw)); token != "" {
+		return token
+	}
+	return o.Token
 }
 
 // Server terminates WebRTC sessions for viewers.
@@ -265,6 +286,15 @@ func readOffer(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	offer, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("decode sdp: %w", err)
+	}
+	// A browser offer is around 8 KB, which overruns proxy request-line limits once base64
+	// encoded; the deflate form keeps the URL short enough to pass through any front proxy.
+	if r.URL.Query().Get("enc") == "deflate" {
+		inflated, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(offer)), offerLimit))
+		if err != nil {
+			return nil, fmt.Errorf("inflate sdp: %w", err)
+		}
+		offer = inflated
 	}
 	if len(offer) > offerLimit {
 		return nil, errors.New("offer too large")
@@ -555,7 +585,7 @@ func (s *Session) streamLoop() {
 		s.mu.Unlock()
 		opts := engine.Options{
 			Port:      s.srv.opts.EnginePort,
-			Token:     s.srv.opts.Token,
+			Token:     s.srv.opts.token(),
 			TakeInput: wantInput,
 			Clipboard: true,
 		}
@@ -564,7 +594,7 @@ func (s *Session) streamLoop() {
 			// owns input; dialing as owner here is refused for exactly that reason. The
 			// engine admits a watch grant only on a spectator connection, and grants may
 			// not request clipboard.
-			if grant, grantErr := engine.MintWatchGrant(s.ctx, s.srv.opts.EnginePort, s.srv.opts.Token, watchGrantTTL); grantErr == nil {
+			if grant, grantErr := engine.MintWatchGrant(s.ctx, s.srv.opts.EnginePort, s.srv.opts.token(), watchGrantTTL); grantErr == nil {
 				opts.Grant = grant.Token
 				opts.View = true
 				opts.Clipboard = false
@@ -579,7 +609,7 @@ func (s *Session) streamLoop() {
 			// admits a plain spectator connection, which needs no clipboard and no input.
 			conn, err = engine.Dial(s.ctx, engine.Options{
 				Port:  s.srv.opts.EnginePort,
-				Token: s.srv.opts.Token,
+				Token: s.srv.opts.token(),
 				View:  true,
 			})
 			if err == nil && time.Since(lastLogged) > 3*time.Second {

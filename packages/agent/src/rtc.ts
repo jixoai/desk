@@ -69,6 +69,8 @@ const DEFAULT_STUN_SERVERS = 'stun:stun.cloudflare.com:3478,stun:stun.l.google.c
 export async function startRtcBridge(options: {
   enginePort: number;
   token: string | null;
+  /** Read for every engine connection: the engine rotates it when it restarts. */
+  tokenFile?: string | null;
   log: Logger;
 }): Promise<RtcBridge | null> {
   const binary = resolveBridgeBinary();
@@ -80,6 +82,7 @@ export async function startRtcBridge(options: {
   const port = await freePort();
   const args = ['--engine-port', String(options.enginePort), '--listen', `127.0.0.1:${port}`];
   if (options.token) args.push('--token', options.token);
+  if (options.tokenFile) args.push('--token-file', options.tokenFile);
   // Without STUN the bridge only gathers host candidates on private addresses, which a
   // browser on another network can never reach. Public STUN lets both sides learn their
   // NAT mapping so ICE can punch a direct path; DESK_STUN_SERVERS overrides the list and an

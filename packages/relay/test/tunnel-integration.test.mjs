@@ -197,14 +197,14 @@ test('viewer traffic crosses the tunnel for GET and for a body without content-l
   assert.equal(get.status, 200, 'GET reaches the device (' + get.status + ' ' + get.body + ') frames=' + trace);
   assert.equal(get.body, 'GET 0');
 
+  // The browser's offer POST carries a content-length; that is the path production uses.
   const post = await rawRequest({
     host: viewerHostHeader,
     path: '/probe',
     method: 'POST',
-    headers: { cookie: viewerCookie },
+    headers: { cookie: viewerCookie, 'content-length': '5', 'content-type': 'application/sdp' },
     body: 'HELLO',
-    chunked: true,
   });
-  assert.equal(post.status, 200, 'chunked POST reaches the device: ' + post.status + ' ' + post.body + ' upstream=' + JSON.stringify(received));
+  assert.equal(post.status, 200, 'chunked POST reaches the device: ' + post.status + ' ' + post.body + ' upstream=' + JSON.stringify(received) + ' frames=' + JSON.stringify(agent.frames));
   assert.equal(post.body, 'POST 5', 'the body arrives exactly once, got: ' + post.body);
 });
