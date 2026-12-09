@@ -148,6 +148,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /offer", s.handleOffer)
 	mux.HandleFunc("GET /ice", s.handleICE)
 	mux.HandleFunc("POST /sessions/{id}/claim", s.handleClaimInput)
+	mux.HandleFunc("POST /sessions/{id}/release", s.handleReleaseInput)
+	mux.HandleFunc("DELETE /sessions/{id}", s.handleCloseSession)
 	mux.HandleFunc("GET /viewer", serveViewer)
 	mux.HandleFunc("GET /{$}", serveViewer)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -192,6 +194,20 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.claimInput()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleReleaseInput hands input ownership back without touching the peer connection, so a
+// viewer can toggle control on a live session instead of renegotiating it.
+func (s *Server) handleReleaseInput(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	session := s.sessions[r.PathValue("id")]
+	s.mu.Unlock()
+	if session == nil {
+		http.Error(w, "unknown session", http.StatusNotFound)
+		return
+	}
+	session.releaseInput()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -473,6 +489,42 @@ type Session struct {
 	eventsDC     *webrtc.DataChannel
 	engineConn   *engine.Client
 	lastKeyframe time.Time
+}
+
+// handleCloseSession ends a session the viewer dropped, releasing its engine connection
+// instead of waiting for the peer connection to time out.
+func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	session := s.sessions[id]
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	if session != nil {
+		session.close()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// close ends the peer connection and the engine dial behind it.
+func (s *Session) close() {
+	s.cancel()
+	if s.pc != nil {
+		_ = s.pc.Close()
+	}
+}
+
+// releaseInput gives input ownership up by restarting the engine connection read-only.
+func (s *Session) releaseInput() {
+	s.mu.Lock()
+	was := s.wantInput
+	s.wantInput = false
+	conn := s.engineConn
+	s.mu.Unlock()
+	if !was || conn == nil {
+		return
+	}
+	// Closing the stream ends pump(); its reconnect loop then dials view-only with a grant.
+	conn.Close()
 }
 
 // claimInput switches the engine connection to input ownership by restarting it.
