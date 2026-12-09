@@ -342,13 +342,17 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	codec := videoCodecFromQuery(r.URL.Query().Get("codec"))
-	// A browser that cannot decode the engine lane codec must be told so explicitly: a 500
-	// from AddTrack reads like a bridge fault and makes the viewer retry a hopeless offer.
-	if !offerSupportsCodec(offer, codec) {
+	requested := videoCodecFromQuery(r.URL.Query().Get("codec"))
+	codec, ok := chooseSessionCodec(requested, offer)
+	// A browser that cannot decode any served lane must be told so explicitly: a 500 from
+	// AddTrack reads like a bridge fault and makes the viewer retry a hopeless offer.
+	if !ok {
 		w.Header().Set("X-Desk-RTC-Reason", "codec_unsupported")
-		http.Error(w, "codec_unsupported: the offer has no "+string(codec)+" payload type", http.StatusUnsupportedMediaType)
+		http.Error(w, "codec_unsupported: the offer has no "+string(requested)+" or "+string(codecH264)+" payload type", http.StatusUnsupportedMediaType)
 		return
+	}
+	if codec != requested {
+		s.opts.Log.Debug("serving fallback lane", "requested", requested, "codec", codec)
 	}
 	track, err := webrtc.NewTrackLocalStaticRTP(codec.capability(), "video", "desk")
 	if err != nil {
@@ -428,11 +432,34 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/sdp")
 	w.Header().Set("Cache-Control", "no-store")
+	// The viewer reports this in diagnostics: which lane a client landed on is not visible
+	// from the browser side, and it is the first thing to check when RTC misbehaves.
+	w.Header().Set("X-Desk-RTC-Codec", string(session.codec))
 	w.Header().Set("X-Desk-RTC-Session", session.id)
 	w.WriteHeader(http.StatusCreated)
 	_, _ = w.Write([]byte(local.SDP))
 
 	go session.wait()
+}
+
+// chooseSessionCodec picks the engine lane that suits the viewer's offer.
+//
+// The engine runs one lane per codec, so the bridge cannot relabel a payload: it has to
+// dial the lane the browser can actually decode. The requested codec wins when the offer
+// allows it; otherwise the other served codec is tried before giving up, which is what
+// lets an H.264-only browser share a host that also encodes HEVC.
+func chooseSessionCodec(requested videoCodec, offer []byte) (videoCodec, bool) {
+	if offerSupportsCodec(offer, requested) {
+		return requested, true
+	}
+	other := codecH264
+	if requested == codecH264 {
+		other = codecH265
+	}
+	if offerSupportsCodec(offer, other) {
+		return other, true
+	}
+	return requested, false
 }
 
 // offerSupportsCodec reports whether the viewer's offer advertises the codec the session
@@ -746,6 +773,7 @@ func (s *Session) streamLoop() {
 			Token:     s.srv.opts.token(),
 			TakeInput: wantInput,
 			Clipboard: true,
+			Codec:     string(s.codec),
 		}
 		if !wantInput {
 			// A spectator grant keeps the picture flowing while the WebSocket viewer still
@@ -769,6 +797,7 @@ func (s *Session) streamLoop() {
 				Port:  s.srv.opts.EnginePort,
 				Token: s.srv.opts.token(),
 				View:  true,
+				Codec: string(s.codec),
 			})
 			if err == nil && time.Since(lastLogged) > 3*time.Second {
 				s.srv.opts.Log.Debug("streaming view-only over WebRTC", "session", s.id)

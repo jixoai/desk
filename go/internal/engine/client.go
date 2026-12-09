@@ -10,7 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +39,34 @@ type Options struct {
 	// View dials as a spectator. A watch grant requires it, and spectators never ask for
 	// clipboard: the engine rejects a grant connection that does.
 	View bool
+	// Codec selects the engine video lane: "h264", "hevc" or "av1". Empty takes the
+	// engine's default lane; set it whenever the viewer decodes a specific codec, since
+	// each lane carries exactly one and the payload cannot be relabelled downstream.
+	Codec string
+}
+
+// streamQuery builds the /stream query string in the one order the engine accepts.
+//
+// The engine parses flags as a strictly ascending sequence — view, take, clipboard,
+// audio, video, codec — and rejects the whole target otherwise. url.Values.Encode sorts
+// alphabetically (clipboard before take, codec before view), which silently produced a
+// rejected dial; the symptom was a peer connection that reached ICE connected and then
+// never received a frame.
+func streamQuery(opts Options) string {
+	flags := make([]string, 0, 5)
+	if opts.View {
+		flags = append(flags, "view=1")
+	}
+	if opts.TakeInput {
+		flags = append(flags, "take=1")
+	}
+	if opts.Clipboard {
+		flags = append(flags, "clipboard=1")
+	}
+	if opts.Codec != "" {
+		flags = append(flags, "codec="+opts.Codec)
+	}
+	return strings.Join(flags, "&")
 }
 
 // Client is one open engine /stream connection.
@@ -52,17 +80,7 @@ type Client struct {
 
 // Dial opens the engine stream.
 func Dial(ctx context.Context, opts Options) (*Client, error) {
-	query := url.Values{}
-	if opts.TakeInput {
-		query.Set("take", "1")
-	}
-	if opts.View {
-		query.Set("view", "1")
-	}
-	if opts.Clipboard {
-		query.Set("clipboard", "1")
-	}
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/stream?%s", opts.Port, query.Encode())
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/stream?%s", opts.Port, streamQuery(opts))
 
 	subprotocols := []string{"nsl1"}
 	credential := opts.Token

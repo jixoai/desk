@@ -51,3 +51,28 @@ func TestVideoCodecFromQuery(t *testing.T) {
 		}
 	}
 }
+// The engine runs one lane per codec, so the bridge must pick a lane the browser can
+// actually decode instead of relabelling a payload it cannot use.
+func TestChooseSessionCodec(t *testing.T) {
+	cases := []struct {
+		name      string
+		requested videoCodec
+		offer     string
+		want      videoCodec
+		ok        bool
+	}{
+		{"h265 offered, hevc requested", codecH265, hevcOffer, codecH265, true},
+		{"h264-only browser, hevc requested", codecH265, h264Offer, codecH264, true},
+		{"h264-only browser, h264 requested", codecH264, h264Offer, codecH264, true},
+		{"hevc-only browser, h264 requested", codecH264, hevcOffer, codecH265, true},
+		{"no video codec at all", codecH265, "v=0\r\n", codecH265, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			codec, ok := chooseSessionCodec(test.requested, []byte(test.offer))
+			if codec != test.want || ok != test.ok {
+				t.Errorf("chooseSessionCodec(%s) = (%s, %v), want (%s, %v)", test.name, codec, ok, test.want, test.ok)
+			}
+		})
+	}
+}

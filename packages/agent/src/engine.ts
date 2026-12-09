@@ -32,9 +32,12 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
   }
 
   // 4K60 在 Apple 宿主上只有硬件 HEVC 守得住；H.264 硬编实测约 29 fps，watchdog 会回落 x264。
+  // 但只开 HEVC 会把浏览器分成两类：offerr 里有 H.265 的走 RTC，没有的只能走 WS。
+  // 引擎支持每条 lane 一个 codec（各自独占采集源），所以 HEVC 与 H.264 并行提供，
+  // 代价是被控端编码压力翻倍——多设备同时观看时这是预期内的取舍。
   // DESK_CODEC 可覆盖（逗号分隔），设为空字符串则沿用引擎默认的 H.264。
   const configured = process.env.DESK_CODEC;
-  const codecs = (configured ?? (process.platform === 'darwin' ? 'hevc' : '')).split(',').map((value) => value.trim()).filter(Boolean);
+  const codecs = (configured ?? (process.platform === 'darwin' ? 'hevc,h264' : '')).split(',').map((value) => value.trim()).filter(Boolean);
   const codecArgs = codecs.flatMap((codec) => ['--codec', codec]);
   let result = await screenRelayUp(['--port', String(desired.port), ...codecArgs]);
   if (result.code !== 0 && codecArgs.length && /Unknown option: --codec/i.test(`${result.stderr ?? ''}${result.stdout ?? ''}`)) {
