@@ -240,10 +240,23 @@ function Ready() {
   // 内核版本来自桥的自报，而不是应用自己以为的版本：两者不一致时才是真问题。
   const kernelLabel = (): string => {
     const kernel = runningKernel();
-    if (kernel === null) return running() ? "未知" : "服务未启动";
+    // 内核是「服务端在跑的版本」，服务没跑就没有值，显示占位而不是状态词。
+    if (kernel === null) return running() ? "读取中…" : "—";
     const commit = kernel.commit === "unknown" ? "" : " · " + kernel.commit;
     return kernel.version + commit;
   };
+  // 标题跟随真实状态，避免「已就绪」和「服务没跑」同时出现在一屏。
+  const headline = (): string => {
+    if (running()) return "这台 Mac 可以被接管";
+    if (serviceExternal()) return "有实例在运行，但不受本窗口管理";
+    return "这台 Mac 已就绪";
+  };
+  const subline = (): string => {
+    if (running()) return "服务已交给系统托管：关掉窗口也在线，浏览器直接用控制地址接管。";
+    if (serviceExternal()) return "设备当前在线，但那个实例是手动起的。先停掉它，再从这里统一管理。";
+    return "权限已确认。启动本机服务后，用浏览器打开控制地址即可接管。";
+  };
+
   const viewerHost = (): string => {
     const current = info();
     return current !== null && current.viewerHost !== undefined ? current.viewerHost : "";
@@ -252,8 +265,8 @@ function Ready() {
   return (
     <View class="flex flex-col gap-5">
       <View class="flex flex-col gap-2">
-        <Text class="text-2xl font-semibold text-foreground">这台 Mac 已就绪</Text>
-        <Text class="text-sm text-muted-foreground">权限已确认。启动本机服务后，用浏览器打开控制地址即可接管。</Text>
+        <Text class="text-2xl font-semibold text-foreground">{headline()}</Text>
+        <Text class="text-sm text-muted-foreground">{subline()}</Text>
       </View>
 
       <View class="flex flex-col gap-3 p-5 rounded-xl border border-border bg-card">
@@ -274,7 +287,7 @@ function Ready() {
       {serviceExternal() ? (
         <View class="flex flex-row items-start gap-2 p-3 rounded-lg border border-amber-900 bg-amber-950/40">
           <Text class="text-xs leading-5 text-amber-300">
-            检测到另一个实例在运行（终端或开机自启启动的）。设备现在是在线的，但不受本窗口控制；点「停止服务」会一并停掉它。
+            有手动启动的实例在运行（终端 desk up -d 或上次没停干净），它不受系统托管。要在本窗口统一管理，先停掉它再点启动。
           </Text>
         </View>
       ) : null}
@@ -287,7 +300,7 @@ function Ready() {
 
       <View class="flex flex-row gap-2">
         {running() ? (
-          <PrimaryButton label="停止服务" onPress={() => { stopService(); }} />
+          <PrimaryButton label="停止并取消自启" onPress={() => { stopService(); }} />
         ) : (
           <PrimaryButton label="启动本机服务" onPress={() => { startService(); }} />
         )}
@@ -378,21 +391,6 @@ function mainWindowVisible(): boolean {
   return state !== null && state.visible === true;
 }
 
-effect(() => {
-  Application.setQuitMode("explicit");
-  Tray.set({
-    tooltip: "fde2e desk",
-    title: [{ text: trayTitle(), color: serviceRunning() ? "#2f9e44" : "#8a8f98" }],
-    menu: [
-      { label: serviceRunning() ? "服务运行中" : "服务未启动", disabled: true },
-      { label: "打开窗口", onSelect: showMainWindow },
-      { type: "separator" },
-      { label: "退出", role: "quit" },
-    ],
-    onClick: () => { if (!mainWindowVisible()) showMainWindow(); },
-  });
-});
-
 mount(() => (
   <Window
     id="main"
@@ -403,3 +401,17 @@ mount(() => (
     <App />
   </Window>
 ));
+
+// 托盘在 mount 之后才装：effect 在首次渲染前就跑，那时 NSApplication 还没起来，
+// NSStatusBar 写不进去，图标不会出现。
+Application.setQuitMode("explicit");
+Tray.set({
+  tooltip: "fde2e desk",
+  title: [{ text: "fde2e desk" }],
+  menu: [
+    { label: "打开窗口", onSelect: showMainWindow },
+    { type: "separator" },
+    { label: "退出", role: "quit" },
+  ],
+  onClick: () => { if (!mainWindowVisible()) showMainWindow(); },
+});

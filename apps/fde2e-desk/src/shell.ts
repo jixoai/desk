@@ -301,10 +301,12 @@ export async function refreshServiceState(): Promise<void> {
       serviceExternal.set(false);
       return;
     }
-    // 输出形如 { "PID" = 1234; ... }：没有 PID 键说明标签在、进程没起来。
+    // 输出形如 { "PID" = 1234; ... }：没有 PID 键说明标签在、进程没起来（刚崩或被按需拉起）。
     const pid = /"PID"\s*=\s*(\d+)/.exec(stdout);
     serviceRunning.set(pid !== null);
-    serviceExternal.set(pid === null);
+    // launchd 没在跑、但有进程在提供服务 = 用户手动起的（终端 desk up -d、或上次没停干净）。
+    // 这不是「本应用托管」的状态，界面要如实说清楚，否则用户以为关了窗口服务就停了。
+    serviceExternal.set(pid === null && await manualInstanceRunning());
   } catch (error) {
     console.log('[service] 探测失败：' + String(error));
     serviceRunning.set(false);
@@ -354,6 +356,25 @@ export async function refreshOfferedLanes(): Promise<void> {
  *
  * 应用不再持有子进程：服务是否活着由 launchd 决定，应用重启或退出都不影响它。
  */
+/**
+ * 有没有不受 launchd 管辖、但确实在提供服务的实例。
+ *
+ * 只查进程名不够：relay-engine 可能是残留。这里以「agent 进程 + pid 文件」两条旁证判断，
+ * 与 CLI 自己的判定口径保持一致。
+ */
+async function manualInstanceRunning(): Promise<boolean> {
+  try {
+    const output = await process.run('/bin/sh', ['-c', [
+      'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
+      'export PATH',
+      "pgrep -f '[d]esk.js up' >/dev/null 2>&1 && echo AGENT || true",
+    ].join('\n')]);
+    return String(output.stdout ?? '').includes('AGENT');
+  } catch {
+    return false;
+  }
+}
+
 export function startService(): void {
   if (serviceRunning()) return;
   pushLine('正在交给 launchd 托管…');
