@@ -33,6 +33,17 @@ func (s *stringList) Set(value string) error {
 	return nil
 }
 
+// splitList parses a comma-separated setting, ignoring empty entries.
+func splitList(raw string) []string {
+	var values []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			values = append(values, trimmed)
+		}
+	}
+	return values
+}
+
 func main() {
 	var (
 		enginePort = flag.Int("engine-port", 0, "loopback port of the screen-relay engine")
@@ -73,6 +84,9 @@ func main() {
 		// Software lanes are opt-in: a host without AV1 hardware would otherwise advertise
 		// a libsvtav1 lane that cannot hold a 4K stream.
 		AllowSoftwareCodecs: os.Getenv("DESK_RTC_ALLOW_SOFTWARE_CODECS") == "1",
+		// Per-codec override from the desk client's "手动" setting: force these lanes on
+		// even when the host has no hardware encoder for them.
+		ForcedCodecs: splitList(os.Getenv("DESK_RTC_FORCE_CODECS")),
 	})
 	httpServer := &http.Server{
 		Addr:              *listen,

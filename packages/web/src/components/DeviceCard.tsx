@@ -4,15 +4,28 @@ import { Button } from './Button';
 import { ArrowUpRightIcon, ClockIcon, PencilIcon, TrashIcon } from './Icons';
 import { StatusDot } from './StatusDot';
 
+/** 内核版本行：三块分开写，缺一块就写"未知"，不合并成一个数字。 */
+export function kernelLines(device: PublicDevice): string[] {
+  const kernel = device.kernel;
+  if (!kernel) return ['内核 未上报'];
+  return [
+    'agent ' + (kernel.agent || '未知'),
+    '桥 ' + (kernel.bridge || '未知'),
+    '引擎 ' + (kernel.engine ?? '未知'),
+  ];
+}
+
 export interface DeviceCardProps {
   device: PublicDevice;
+  /** 该设备的内核版本落后于最新上报版本时为 true。 */
+  outdated?: boolean;
   opening: boolean;
   onOpen: (device: PublicDevice) => void;
   onRename: (device: PublicDevice) => void;
   onDelete: (device: PublicDevice) => void;
 }
 
-export function DeviceCard({ device, opening, onOpen, onRename, onDelete }: DeviceCardProps) {
+export function DeviceCard({ device, outdated = false, opening, onOpen, onRename, onDelete }: DeviceCardProps) {
   const lastSeen =
     device.lastSeenAt === null ? '从未上线' : `最后在线 ${formatRelativeTime(device.lastSeenAt)}`;
 
@@ -42,6 +55,19 @@ export function DeviceCard({ device, opening, onOpen, onRename, onDelete }: Devi
         <p className="flex items-center gap-1.5 text-[12px] leading-5 text-fg-subtle">
           <ClockIcon size={12} className="shrink-0" />
           <span>{lastSeen}</span>
+        </p>
+        <p
+          className="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] leading-4 text-fg-subtle"
+          title={'内核版本：' + kernelLines(device).join(' · ')}
+        >
+          {kernelLines(device).map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+          {outdated ? (
+            <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[10px] font-medium text-amber-400">
+              旧内核
+            </span>
+          ) : null}
         </p>
       </div>
 

@@ -80,3 +80,37 @@ export async function copyText(value: string): Promise<void> {
     document.body.removeChild(textarea);
   }
 }
+/** 解析 x.y.z 版本；非数字部分忽略，便于容忍 0.1.1+abc 这类构建后缀。 */
+function versionParts(version: string): number[] {
+  return version
+    .split('+')[0]!
+    .split('.')
+    .map((part) => {
+      const match = part.match(/^\d+/);
+      return match ? Number(match[0]) : 0;
+    });
+}
+
+/** a 是否比 b 旧（比较 x.y.z 数值段）。无法解析时视为不旧，避免误报。 */
+export function isOlderVersion(a: string, b: string): boolean {
+  const left = versionParts(a);
+  const right = versionParts(b);
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const l = left[index] ?? 0;
+    const r = right[index] ?? 0;
+    if (l !== r) return l < r;
+  }
+  return false;
+}
+
+/** 设备里最新的内核版本（按 agent 版本），用于标出落后设备；没有设备上报时返回 null。 */
+export function newestKernel(devices: ReadonlyArray<{ kernel?: { agent: string } | null }>): string | null {
+  let newest: string | null = null;
+  for (const device of devices) {
+    const agent = device.kernel?.agent;
+    if (!agent) continue;
+    if (newest === null || isOlderVersion(newest, agent)) newest = agent;
+  }
+  return newest;
+}

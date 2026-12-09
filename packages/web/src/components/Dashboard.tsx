@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, getErrorMessage } from '../api';
+import { isOlderVersion, newestKernel } from '../lib/utils';
 import type { PublicDevice } from '../types';
 import { AddDeviceDialog } from './AddDeviceDialog';
 import { Button, IconButton } from './Button';
@@ -189,6 +190,9 @@ export function Dashboard({ onLogout }: DashboardProps) {
     }
   }, [loggingOut, onLogout]);
 
+  // 以"上报过的最新 agent 版本"为基准标记落后设备：控制台不需要知道发布版本，
+  // 也能一眼看出哪台机器还在跑旧内核。
+  const newest = devices ? newestKernel(devices) : null;
   const onlineCount = devices ? devices.filter((device) => device.online).length : 0;
   const totalCount = devices ? devices.length : 0;
 
@@ -283,6 +287,7 @@ export function Dashboard({ onLogout }: DashboardProps) {
                 <DeviceCard
                   key={device.id}
                   device={device}
+                  outdated={newest !== null && device.kernel !== null && isOlderVersion(device.kernel.agent, newest)}
                   opening={openingId === device.id}
                   onOpen={handleOpen}
                   onRename={(target) => setDialog({ kind: 'rename', device: target })}

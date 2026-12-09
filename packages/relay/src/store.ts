@@ -61,7 +61,7 @@ export class Store {
     return record;
   }
 
-  updateDevice(id: string, patch: Partial<Pick<DeviceRecord, 'name' | 'lastSeenAt' | 'tokenHash' | 'hostname' | 'platform' | 'arch'>>): DeviceRecord | undefined {
+  updateDevice(id: string, patch: Partial<Pick<DeviceRecord, 'name' | 'lastSeenAt' | 'tokenHash' | 'hostname' | 'platform' | 'arch' | 'kernel'>>): DeviceRecord | undefined {
     const device = this.findDeviceById(id);
     if (!device) return undefined;
     Object.assign(device, patch);

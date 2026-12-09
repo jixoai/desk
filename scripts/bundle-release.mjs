@@ -43,7 +43,18 @@ if (existsSync(join(webDist, 'index.html'))) {
 // 每次打包都重新编译：go/bin 里的旧文件会被原样打进包里，而 `go build ./...`
 // 只做类型检查、不产出二进制，靠它重建会静默发布旧代码。
 const rtcBin = join(root, 'go/bin/desk-rtc');
-const built = spawnSync('go', ['-C', join(root, 'go'), 'build', '-o', 'bin/desk-rtc', './cmd/desk-rtc'], { stdio: 'inherit' });
+// 构建期打版本戳：运行时才知道自己是不是旧内核。
+const pkgVersion = agentPkg.version ?? '0.0.0';
+const commit = (() => {
+  const out = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' });
+  return out.status === 0 ? out.stdout.trim() : 'unknown';
+})();
+const ldflags = [
+  '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildVersion=' + pkgVersion,
+  '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildCommit=' + commit,
+  '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildBuiltAt=' + new Date().toISOString(),
+].join(' ');
+const built = spawnSync('go', ['-C', join(root, 'go'), 'build', '-ldflags', ldflags, '-o', 'bin/desk-rtc', './cmd/desk-rtc'], { stdio: 'inherit' });
 if (built.status !== 0) throw new Error('desk-rtc 构建失败；未生成发布包');
 if (existsSync(rtcBin)) {
   mkdirSync(join(out, 'bin'), { recursive: true });

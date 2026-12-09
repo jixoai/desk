@@ -38,6 +38,8 @@ export class DeviceTunnel {
     readonly device: DeviceRecord,
     private readonly ws: WebSocket,
     private readonly log: Logger,
+    /** hello 到达时回调：设备自报的身份信息要落库，控制台才有版本可显示。 */
+    private readonly onHello?: (hello: Partial<AgentHello>) => void,
   ) {}
 
   start(): void {
@@ -46,7 +48,10 @@ export class DeviceTunnel {
       if (!isBinary) {
         try {
           const parsed = JSON.parse(data.toString()) as AgentHello;
-          if (parsed?.type === 'hello') this.hello = parsed;
+          if (parsed?.type === 'hello') {
+            this.hello = parsed;
+            this.onHello?.(parsed);
+          }
         } catch { /* ignore malformed hello */ }
         return;
       }

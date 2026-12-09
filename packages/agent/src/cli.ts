@@ -16,6 +16,7 @@ import { screenRelayStatus, screenRelayToken } from './screen-relay.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { TunnelClient } from './tunnel.js';
 import { packageVersion } from './version.js';
+import { kernelInfo } from './kernel.js';
 
 const log = createLogger('desk');
 
@@ -133,6 +134,9 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   if (rtc) log.info(`WebRTC 桥就绪: 127.0.0.1:${rtc.port}`);
 
   writePidFile(process.pid);
+  // 内核指纹要上报：客户端与控制台据此判断"是不是在跑旧内核"，而不是靠猜路径。
+  const kernel = await kernelInfo(rtc?.port, log);
+  log.info('内核版本 agent=' + kernel.agent + ' bridge=' + kernel.bridge + ' engine=' + (kernel.engine ?? 'unknown'));
   const hello: AgentHello = {
     type: 'hello',
     slug: config.slug,
@@ -141,6 +145,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     arch: arch(),
     hostname: hostname(),
     agentVersion: packageVersion(),
+    kernel,
   };
 
   let stopping = false;

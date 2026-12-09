@@ -95,10 +95,14 @@ type Options struct {
 	// SessionIdleTimeout is how long a session may go without a frame, an input record or an
 	// event before it is reaped. Zero uses the default; negative disables reaping.
 	SessionIdleTimeout time.Duration
-	// AllowSoftwareCodecs offers lanes that are not hardware accelerated. Off by default:
-	// a software AV1 lane cannot hold a 4K stream and would only produce a worse session
-	// than the H.26x lanes the host already accelerates.
+	// AllowSoftwareCodecs offers every lane that is not hardware accelerated. Off by default:
+	// software encoding trades CPU for bandwidth, which is only worth it when the operator
+	// asks for it on a host with spare capacity.
 	AllowSoftwareCodecs bool
+	// ForcedCodecs are offered even without a hardware encoder, which is the "手动" setting
+	// in the desk client: spend the host's spare CPU to give a weak client a lighter,
+	// higher-quality codec instead of forcing it onto H.264.
+	ForcedCodecs []string
 }
 
 // token returns the engine session token, preferring the file so an engine restart is picked up.
@@ -184,11 +188,26 @@ func (s *Server) Handler() http.Handler {
 	// /codecs lets the viewer report which lanes this host can actually serve, and lets a
 	// client ask for one explicitly (codec= query on /offer).
 	mux.HandleFunc("GET /codecs", func(w http.ResponseWriter, _ *http.Request) {
-		codecs := s.advertisedCodecs()
-		names := codecNames(codecs)
+		lanes := s.advertisedLanes()
+		names := make([]string, 0, len(lanes))
+		for _, lane := range lanes {
+			names = append(names, lane.Name)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"codecs": names})
+		// "codecs" stays a plain name list for the viewer; "lanes" carries the mechanism so a
+		// client can show whether a lane is free or spending CPU.
+		_ = json.NewEncoder(w).Encode(map[string]any{"codecs": names, "lanes": lanes})
+	})
+	// /version answers "which kernel is actually running here" without guessing from paths.
+	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version": BuildVersion,
+			"commit":  BuildCommit,
+			"builtAt": BuildBuiltAt,
+		})
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -469,6 +488,19 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	go session.wait()
 }
 
+// BuildVersion and BuildCommit are stamped at link time:
+//   go build -ldflags "-X github.com/jixoai/desk/go/internal/bridge.BuildVersion=0.2.0 \
+//                      -X github.com/jixoai/desk/go/internal/bridge.BuildCommit=$(git rev-parse --short HEAD)"
+//
+// They exist because a running bridge may be much older than the source tree: the desk app
+// launches the globally installed CLI, while development runs a repo build. Without a stamp
+// "it works on my machine" cannot be distinguished from "you are running an old kernel".
+var (
+	BuildVersion = "dev"
+	BuildCommit  = "unknown"
+	BuildBuiltAt = "unknown"
+)
+
 // codecRefreshInterval is how long the advertised codec set is reused. The engine's lane
 // list only changes when it restarts, so a few seconds of staleness is harmless.
 const codecRefreshInterval = 10 * time.Second
@@ -477,6 +509,31 @@ const codecRefreshInterval = 10 * time.Second
 // window. Only hardware lanes are advertised unless software codecs were explicitly allowed:
 // the engine happily builds a libsvtav1 lane on a host without AV1 hardware, but that lane
 // cannot carry a real 4K stream.
+// advertisedLane is one codec the host can serve and how it is encoded, which is what a
+// client needs to tell "free" from "spending CPU".
+type advertisedLane struct {
+	Codec    videoCodec `json:"-"`
+	Name     string     `json:"codec"`
+	Hardware bool       `json:"hardware"`
+}
+
+func (s *Server) advertisedLanes() []advertisedLane {
+	codecs := s.advertisedCodecs()
+	hardware := make(map[videoCodec]bool, len(codecs))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token()); err == nil {
+		for _, lane := range capabilities.Lanes {
+			hardware[videoCodec(lane.Codec)] = lane.Hardware
+		}
+	}
+	lanes := make([]advertisedLane, 0, len(codecs))
+	for _, codec := range codecs {
+		lanes = append(lanes, advertisedLane{Codec: codec, Name: string(codec), Hardware: hardware[codec] || s.forcesCodec(codec)})
+	}
+	return lanes
+}
+
 func (s *Server) advertisedCodecs() []videoCodec {
 	s.codecsMu.Lock()
 	defer s.codecsMu.Unlock()
@@ -495,9 +552,10 @@ func (s *Server) advertisedCodecs() []videoCodec {
 		}
 		return []videoCodec{codecH264, codecH265}
 	}
+	forced := s.forcedSet()
 	codecs := make([]videoCodec, 0, len(capabilities.Lanes))
 	for _, lane := range capabilities.Lanes {
-		if lane.Hardware || s.opts.AllowSoftwareCodecs {
+		if lane.Hardware || s.opts.AllowSoftwareCodecs || forced[strings.ToLower(lane.Codec)] {
 			codecs = append(codecs, videoCodec(lane.Codec))
 		}
 	}
@@ -511,6 +569,21 @@ func (s *Server) advertisedCodecs() []videoCodec {
 	s.codecsAt = time.Now()
 	s.codecsOnce = true
 	return codecs
+}
+
+// forcedSet indexes the explicitly forced codecs.
+func (s *Server) forcedSet() map[string]bool {
+	forced := make(map[string]bool, len(s.opts.ForcedCodecs))
+	for _, codec := range s.opts.ForcedCodecs {
+		if trimmed := strings.ToLower(strings.TrimSpace(codec)); trimmed != "" {
+			forced[trimmed] = true
+		}
+	}
+	return forced
+}
+
+func (s *Server) forcesCodec(codec videoCodec) bool {
+	return s.forcedSet()[strings.ToLower(string(codec))]
 }
 
 func sameCodecs(left, right []videoCodec) bool {

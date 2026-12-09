@@ -63,7 +63,16 @@ export function createRelay(ctx: RelayContext, log: Logger): Relay {
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
-      const tunnel = new DeviceTunnel(device, ws, log);
+      const tunnel = new DeviceTunnel(device, ws, log, (hello) => {
+        // 老 agent 只报 agentVersion，没有 kernel：保留已有值，不要用 undefined 覆盖。
+        const patch: Parameters<typeof ctx.store.updateDevice>[1] = {
+          hostname: hello.hostname,
+          platform: hello.platform,
+          arch: hello.arch,
+        };
+        if (hello.kernel) patch.kernel = hello.kernel;
+        ctx.store.updateDevice(device.id, patch);
+      });
       ctx.tunnels.register(tunnel);
       tunnel.start();
       ctx.store.updateDevice(device.id, { lastSeenAt: Date.now() });

@@ -65,6 +65,8 @@ export function publicDevice(ctx: RelayContext, deviceId: string): PublicDevice 
     lastSeenAt: device.lastSeenAt,
     createdAt: device.createdAt,
     viewerHost: viewerHost(ctx.config, device.slug),
+    // 设备从没上报过内核版本时为 null：控制台要显示"未知"，而不是编一个默认值。
+    kernel: device.kernel ?? null,
   };
 }
 

@@ -1,4 +1,4 @@
-import { mount, Text, View } from "nsh";
+import { effect, mount, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "nsh/base";
 import {
@@ -15,22 +15,32 @@ import type { PermissionId, StepState } from "./src/model";
 import { closeCoachWindow, openCoachWindow } from "./src/coach-window";
 import {
   bootstrap,
+  codecPolicy,
+  cycleCodec,
   device,
+  loadCodecPolicy,
+  offeredLanes,
+  runningKernel,
   openPane,
   probe,
   recheckAfterRestart,
+  refreshOfferedLanes,
   refreshProbe,
+  refreshServiceState,
   requestPermission,
   resetPermissions,
   restartApp,
   restoring,
   revealApp,
+  serviceExternal,
   serviceLines,
   serviceRunning,
   startService,
   stopService,
   submitted,
 } from "./src/shell";
+import { CodecChips } from "./src/CodecChips";
+import { laneStates } from "./src/codec-policy";
 
 // 状态要有颜色语义：一眼能分辨"已生效 / 等重启 / 还没做"。
 // 全灰的芯片等于没有信息。
@@ -227,6 +237,13 @@ function Ready() {
   const info = (): ReturnType<typeof device> => device();
   const running = (): boolean => serviceRunning();
   const lines = (): string[] => serviceLines();
+  // 内核版本来自桥的自报，而不是应用自己以为的版本：两者不一致时才是真问题。
+  const kernelLabel = (): string => {
+    const kernel = runningKernel();
+    if (kernel === null) return running() ? "未知" : "服务未启动";
+    const commit = kernel.commit === "unknown" ? "" : " · " + kernel.commit;
+    return kernel.version + commit;
+  };
   const viewerHost = (): string => {
     const current = info();
     return current !== null && current.viewerHost !== undefined ? current.viewerHost : "";
@@ -245,10 +262,28 @@ function Ready() {
           <Text class="text-sm text-foreground">{info() !== null && info()!.name !== undefined ? info()!.name! : "未注册"}</Text>
         </View>
         <View class="flex flex-row items-center justify-between">
+          <Text class="text-xs text-muted-foreground">内核</Text>
+          <Text class="text-sm text-foreground">{kernelLabel()}</Text>
+        </View>
+        <View class="flex flex-row items-center justify-between">
           <Text class="text-xs text-muted-foreground">控制地址</Text>
           <Text class="text-sm text-foreground">{viewerHost() === "" ? "注册后生成" : viewerHost()}</Text>
         </View>
       </View>
+
+      {serviceExternal() ? (
+        <View class="flex flex-row items-start gap-2 p-3 rounded-lg border border-amber-900 bg-amber-950/40">
+          <Text class="text-xs leading-5 text-amber-300">
+            检测到另一个实例在运行（终端或开机自启启动的）。设备现在是在线的，但不受本窗口控制；点「停止服务」会一并停掉它。
+          </Text>
+        </View>
+      ) : null}
+
+      <CodecChips
+        policy={codecPolicy}
+        states={() => laneStates(codecPolicy(), offeredLanes(), running())}
+        onCycle={(id) => { void cycleCodec(id); }}
+      />
 
       <View class="flex flex-row gap-2">
         {running() ? (
@@ -283,6 +318,19 @@ function Ready() {
 
 function App() {
   const ready = (): boolean => allGranted(probe());
+  // 服务状态以系统实况为准，所以定时重读：外部实例启停、桥重启都能反映出来。
+  effect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    void loadCodecPolicy().then(() => {
+      const tick = (): void => {
+        void refreshServiceState();
+        void refreshOfferedLanes();
+      };
+      tick();
+      timer = setInterval(tick, 4000);
+    });
+    return () => { if (timer !== undefined) clearInterval(timer); };
+  });
   return (
     <View class="flex-1 bg-background items-center justify-center p-8">
       <View class="flex flex-col gap-6 w-full" style={{ maxWidth: 720 }}>
