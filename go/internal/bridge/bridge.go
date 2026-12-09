@@ -42,6 +42,15 @@ const (
 	// rtpPayloadBudget keeps each packet under 1200 bytes. 1500 overflows the
 	// SRTP write path, and is above the safe MTU of most paths.
 	rtpPayloadBudget = 1200
+	// defaultSessionIdleTimeout bounds how long a zombie session can hold an engine dial. A
+	// viewer that crashes without DELETE leaves the peer connection parked in disconnected,
+	// which never reports failed, so nothing else would ever release the slot.
+	defaultSessionIdleTimeout = 120 * time.Second
+	// disconnectedGrace is how long a peer may stay disconnected before it is torn down.
+	disconnectedGrace = 20 * time.Second
+	// reapInterval is how often the reaper scans; it is far below the idle timeout, so a
+	// session is closed within one timeout plus one interval.
+	reapInterval = 15 * time.Second
 	// h264Fmtp matches what the engine's x264 encoder emits.
 	h264Fmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
 	// h264ClockRate is the fixed RTP clock rate for video.
@@ -78,6 +87,9 @@ type Options struct {
 	TokenFile  string
 	ICEServers []webrtc.ICEServer
 	Log        *slog.Logger
+	// SessionIdleTimeout is how long a session may go without a frame, an input record or an
+	// event before it is reaped. Zero uses the default; negative disables reaping.
+	SessionIdleTimeout time.Duration
 }
 
 // token returns the engine session token, preferring the file so an engine restart is picked up.
@@ -331,6 +343,13 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codec := videoCodecFromQuery(r.URL.Query().Get("codec"))
+	// A browser that cannot decode the engine lane codec must be told so explicitly: a 500
+	// from AddTrack reads like a bridge fault and makes the viewer retry a hopeless offer.
+	if !offerSupportsCodec(offer, codec) {
+		w.Header().Set("X-Desk-RTC-Reason", "codec_unsupported")
+		http.Error(w, "codec_unsupported: the offer has no "+string(codec)+" payload type", http.StatusUnsupportedMediaType)
+		return
+	}
 	track, err := webrtc.NewTrackLocalStaticRTP(codec.capability(), "video", "desk")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -342,9 +361,10 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session := &Session{
-		id:        newID(),
-		codec:     codec,
-		srv:       s,
+		id:           newID(),
+		codec:        codec,
+		srv:          s,
+		lastActivity: time.Now(),
 		pc:        pc,
 		video:     track,
 		sequencer: rtp.NewRandomSequencer(),
@@ -357,7 +377,17 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			s.opts.Log.Debug("peer connected", "session", session.id)
+			session.touch()
 			session.startStreams()
+		case webrtc.PeerConnectionStateDisconnected:
+			// Transient loss is normal on a flaky link, so allow a grace period before
+			// treating it as gone.
+			time.AfterFunc(disconnectedGrace, func() {
+				if session.pc != nil && session.pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+					s.opts.Log.Info("session disconnected past grace", "session", session.id)
+					session.cancel()
+				}
+			})
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			session.cancel()
 		}
@@ -403,6 +433,17 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(local.SDP))
 
 	go session.wait()
+}
+
+// offerSupportsCodec reports whether the viewer's offer advertises the codec the session
+// would carry. A browser without that decoder never puts it in the SDP, and AddTrack then
+// fails with a pion error that reads like a bridge bug.
+func offerSupportsCodec(offer []byte, codec videoCodec) bool {
+	pattern := h264RtpMap
+	if codec == codecH265 {
+		pattern = h265RtpMap
+	}
+	return pattern.Match(offer)
 }
 
 // negotiatePayloadType reads the PT the answer actually assigned to H.264.
@@ -489,6 +530,70 @@ type Session struct {
 	eventsDC     *webrtc.DataChannel
 	engineConn   *engine.Client
 	lastKeyframe time.Time
+	// lastActivity is the last proof of life from the viewer side; the reaper closes
+	// sessions that never show one.
+	lastActivity time.Time
+}
+
+// touch records viewer-side activity. Video frames count: a viewer that only watches still
+// receives them, so a passive session stays alive.
+func (s *Session) touch() {
+	s.mu.Lock()
+	s.lastActivity = time.Now()
+	s.mu.Unlock()
+}
+
+// idleFor reports how long the session has gone without activity.
+func (s *Session) idleFor(now time.Time) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastActivity.IsZero() {
+		return 0
+	}
+	return now.Sub(s.lastActivity)
+}
+
+// StartReaper closes sessions that stopped showing signs of life. A viewer that crashes or
+// loses its network without sending DELETE leaves a peer connection parked in a state that
+// never reports failed, and its engine dial would otherwise hold a viewer slot forever.
+func (s *Server) StartReaper(ctx context.Context) {
+	timeout := s.opts.SessionIdleTimeout
+	if timeout < 0 {
+		return
+	}
+	if timeout == 0 {
+		timeout = defaultSessionIdleTimeout
+	}
+	ticker := time.NewTicker(reapInterval)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				s.reapIdle(now, timeout)
+			}
+		}
+	}()
+}
+
+// reapIdle closes every session that has been idle past the timeout and reports how many.
+func (s *Server) reapIdle(now time.Time, timeout time.Duration) int {
+	s.mu.Lock()
+	stale := make([]*Session, 0, len(s.sessions))
+	for id, session := range s.sessions {
+		if session.idleFor(now) > timeout {
+			stale = append(stale, session)
+			delete(s.sessions, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, session := range stale {
+		s.opts.Log.Info("reaping idle session", "session", session.id, "idle", session.idleFor(now).Round(time.Second))
+		session.close()
+	}
+	return len(stale)
 }
 
 // handleCloseSession ends a session the viewer dropped, releasing its engine connection
@@ -570,6 +675,7 @@ func (s *Session) attachDataChannel(dc *webrtc.DataChannel) {
 			if len(message.Data) != nsli.InputRecordSize {
 				return
 			}
+			s.touch()
 			s.mu.Lock()
 			conn := s.engineConn
 			s.mu.Unlock()
@@ -736,6 +842,7 @@ func (s *Session) pump(conn *engine.Client) error {
 			if err != nil {
 				continue
 			}
+			s.touch()
 			payloads := payloader.Payload(rtpPayloadBudget, video.Data)
 			if len(payloads) == 0 {
 				continue

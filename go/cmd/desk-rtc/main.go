@@ -88,6 +88,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// A viewer that crashes without DELETE leaves a peer connection parked in a state that
+	// never reports failed; the reaper releases its engine dial and viewer slot.
+	server.StartReaper(ctx)
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
