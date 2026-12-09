@@ -1,5 +1,5 @@
 import { effect, mount, Text, View } from "nsh";
-import { Window } from "nsh/desktop";
+import { Application, Window, Tray } from "nsh/desktop";
 import { Button } from "nsh/base";
 import {
   MAIN_STEPS,
@@ -310,7 +310,7 @@ function Ready() {
       ) : null}
 
       <Text class="text-xs text-muted-foreground">
-        本机服务随应用一起退出；需要常驻后台与开机自启，在后续版本里提供。
+        服务交给系统托管：关闭窗口不会停止服务，崩溃会自动重启，登录后自动运行。
       </Text>
     </View>
   );
@@ -349,6 +349,48 @@ function App() {
 
 void bootstrap().then(() => {
   if (nextStepId(probe(), submitted()) !== null) openCoachWindow();
+});
+
+/**
+ * 常驻菜单栏：关掉窗口不等于关掉设备。
+ *
+ * 被控端要在浏览器随时能接管，窗口只是「查看与控制这台 Mac」的入口。窗口关闭时
+ * 结束进程会让设备掉线，所以退出方式是显式的：托盘常驻，用户主动选「退出」才结束。
+ * 服务的启停也不由这个进程的生死决定——它交给 launchd，应用退出服务照旧在跑。
+ */
+function trayTitle(): string {
+  if (serviceRunning()) return "在线";
+  if (serviceExternal()) return "无主实例";
+  return "未启动";
+}
+
+function showMainWindow(): void {
+  const ref = Window.get("main");
+  if (ref === null) return;
+  ref.show();
+  ref.focus();
+}
+
+function mainWindowVisible(): boolean {
+  const ref = Window.get("main");
+  if (ref === null) return false;
+  const state = ref.state();
+  return state !== null && state.visible === true;
+}
+
+effect(() => {
+  Application.setQuitMode("explicit");
+  Tray.set({
+    tooltip: "fde2e desk",
+    title: [{ text: trayTitle(), color: serviceRunning() ? "#2f9e44" : "#8a8f98" }],
+    menu: [
+      { label: serviceRunning() ? "服务运行中" : "服务未启动", disabled: true },
+      { label: "打开窗口", onSelect: showMainWindow },
+      { type: "separator" },
+      { label: "退出", role: "quit" },
+    ],
+    onClick: () => { if (!mainWindowVisible()) showMainWindow(); },
+  });
 });
 
 mount(() => (

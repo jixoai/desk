@@ -246,62 +246,70 @@ function startProbePolling(): void {
   }, 1500);
 }
 
-let service: { kill: () => void } | null = null;
+// 守护进程由 launchd 拥有：应用不再 spawn 前台子进程，只下命令、读状态。
+//
+// 为什么必须这样：把服务当应用子进程，就只能用 ps/kill 猜状态，而「停止」与「启动」
+// 之间天然存在竞态——上一次 down 还没走完就点启动，新起的进程会被同一次 down 顺手杀掉，
+// 表现为「点了停止后再也起不来」。launchd 成为唯一所有者后 KeepAlive 负责崩溃拉起，
+// 应用退出不影响服务，两个动作也由 launchd 串行执行。
+const SERVICE_LABEL = 'com.fde2e.desk';
 
-/**
- * 为什么绕一层 /bin/sh：GUI 应用拉起的子进程继承的是 launchd 的 PATH
- * （只有 /usr/bin:/bin:/usr/sbin:/sbin），而 nsh 的 spawn 不能覆盖子进程环境。
- * 后果有两层：装在家目录的 desk 不在 PATH 上；即使找到 desk，它作为 npm 脚本
- * 用的是 `#!/usr/bin/env node`，也会因为 PATH 里没有 node 而启动失败。
- * 所以先用 sh 把常见安装位补进 PATH，再 exec——这样 node 和 desk 都能解析，
- * 而 /bin/sh 是绝对路径，正好符合 nsh 「精确名或绝对路径」的授权约束。
- */
-function startScript(): string {
+/** 把常见安装位补进 PATH 再执行 desk（GUI 进程继承的 PATH 里没有 node / desk）。 */
+function deskScript(body: string): string {
   return [
     'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
-    "export PATH",
-    "if ! command -v desk >/dev/null 2>&1; then",
+    'export PATH',
+    'if ! command -v desk >/dev/null 2>&1; then',
     '  echo "找不到 desk 命令：请先在终端安装命令行（npm i -g @fde2e/desk）"',
-    "  exit 127",
-    "fi",
-    // 编码档位只能在这里注入：nsh 的 spawn 不覆盖子进程环境，而 sh 前缀是普通 shell 语法。
-    "exec " + codecEnvPrefix() + "desk up",
-  ].join("\n");
+    '  exit 127',
+    'fi',
+    'exec ' + codecEnvPrefix() + 'desk ' + body,
+  ].join('\n');
 }
 
-function spawnDeskUp(): ReturnType<typeof process.spawn> {
-  return process.spawn("/bin/sh", ["-c", startScript()], { lines: true, stdin: "null" });
+function pushLine(line: string): void {
+  serviceLines.set(serviceLines().slice(-60).concat([line]));
+}
+
+function reportRun(output: { stdout?: unknown; stderr?: unknown }): void {
+  const text = (String(output.stdout ?? '') + String(output.stderr ?? '')).trim();
+  for (const line of text.split('\n').filter(Boolean).slice(-6)) pushLine(line);
 }
 
 /**
- * 以系统实况刷新服务状态。
+ * 以 launchd 为准刷新服务状态。
  *
- * 只看「本应用有没有子进程」是不够的：终端里 desk up -d、LaunchAgent、或上一次没停干净
- * 的实例都会让设备仍然在线，而界面却显示未启动。这里同时看进程与 pid 文件，并把
- * 「有实例在跑但不是本应用拉起的」单独标出来，用户才知道该点停止还是去终端处理。
+ * 读 launchctl 而不是 ps：ps 只能说明「有个进程长得像」，launchd 才知道这个标签有没有
+ * 加载、pid 与上次退出码是多少——这才是服务状态的唯一真源。
  */
 export async function refreshServiceState(): Promise<void> {
-  const script = [
-    'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
-    "export PATH",
-    "pgrep -f '[d]esk.js up' >/dev/null 2>&1 && echo AGENT_RUNNING || echo AGENT_STOPPED",
-    'if [ -f "$HOME/.local/state/fde2e-desk/agent.pid" ]; then echo PID_FILE; fi',
-  ].join("\n");
-  let running = false;
-  let pidFile = false;
   try {
-    const output = await process.run("/bin/sh", ["-c", script]);
-    const stdout = String(output.stdout ?? "");
-    running = stdout.includes("AGENT_RUNNING");
-    pidFile = stdout.includes("PID_FILE");
+    // 为什么用 launchctl list 而不是 `launchctl print gui/<uid>/<label>`：
+    // LaunchAgent 建在 Aqua 会话里，print 的 gui 域会回「Domain does not support
+    // specified action」（125），看起来像没装，实际是查错了域。list <label> 只要标签
+    // 在 launchd 里就成功，是这里唯一可靠的判据；PID 列再区分「加载了」与「进程活着」。
+    const output = await process.run('/bin/sh', ['-c', [
+      'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
+      'export PATH',
+      'launchctl list ' + SERVICE_LABEL + ' 2>/dev/null || exit 0',
+    ].join('\n')]);
+    const stdout = String(output.stdout ?? '');
+    if (stdout.trim() === '') {
+      // 标签不在 launchd 里 = 没有受管实例。手动的 desk up -d 仍可能在线，但那是
+      // 用户自己起的，不该让应用声称「本应用在提供服务」。
+      serviceRunning.set(false);
+      serviceExternal.set(false);
+      return;
+    }
+    // 输出形如 { "PID" = 1234; ... }：没有 PID 键说明标签在、进程没起来。
+    const pid = /"PID"\s*=\s*(\d+)/.exec(stdout);
+    serviceRunning.set(pid !== null);
+    serviceExternal.set(pid === null);
   } catch (error) {
-    console.log("[service] 探测失败：" + String(error));
+    console.log('[service] 探测失败：' + String(error));
+    serviceRunning.set(false);
   }
-  const owned = service !== null;
-  serviceRunning.set(owned || running);
-  serviceExternal.set(!owned && running && pidFile);
 }
-
 /** 读服务实际对外提供的 lane（桥的 /codecs）；服务没跑就保持空。 */
 export async function refreshOfferedLanes(): Promise<void> {
   const script = [
@@ -341,54 +349,30 @@ export async function refreshOfferedLanes(): Promise<void> {
   }
 }
 
+/**
+ * 启动服务 = 交给 launchd 托管。
+ *
+ * 应用不再持有子进程：服务是否活着由 launchd 决定，应用重启或退出都不影响它。
+ */
 export function startService(): void {
-  if (service !== null) return;
-  serviceLines.set([]);
-  serviceRunning.set(true);
-  const push = (line: string): void => {
-    serviceLines.set(serviceLines().slice(-60).concat([line]));
-  };
-  try {
-    const child = spawnDeskUp();
-    service = { kill: () => child.kill() };
-    child.on("stdout", push);
-    child.on("stderr", push);
-    child.on("exit", (result) => {
-      service = null;
-      serviceRunning.set(false);
-      const reason = result.code === null || result.code === undefined ? String(result.signal) : String(result.code);
-      push("服务已退出（" + reason + "）");
-    });
-  } catch (error) {
-    service = null;
-    serviceRunning.set(false);
-    push("启动失败：" + String(error));
-    push("终端里安装命令行后重试：npm i -g @fde2e/desk");
-  }
+  if (serviceRunning()) return;
+  pushLine('正在交给 launchd 托管…');
+  void process.run('/bin/sh', ['-c', deskScript('service install')])
+    .then(async (output) => { reportRun(output); await refreshServiceState(); })
+    .catch(async (error) => { pushLine('启动失败：' + String(error)); await refreshServiceState(); });
 }
 
-/**
- * 停止服务。
- *
- * 先杀本应用持有的子进程，再执行 desk down：只杀子进程会留下 agent 拉起的 detach 形态
- * 与外部实例，那正是「界面显示已停止、设备却还在线」的来源。
- */
+/** 停止服务 = 让 launchd 卸载标签并移除自启（不会被自动拉起）。 */
 export function stopService(): void {
-  if (service !== null) {
-    service.kill();
-    service = null;
-  }
-  const script = [
-    'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
-    "export PATH",
-    "command -v desk >/dev/null 2>&1 && desk down >/dev/null 2>&1",
-    "exit 0",
-  ].join("\n");
-  void process.run("/bin/sh", ["-c", script]).catch(() => {});
-  serviceRunning.set(false);
-  serviceExternal.set(false);
-  offeredLanes.set([]);
-  runningKernel.set(null);
+  pushLine('正在停止…');
+  void process.run('/bin/sh', ['-c', deskScript('service uninstall')])
+    .then(async (output) => {
+      reportRun(output);
+      offeredLanes.set([]);
+      runningKernel.set(null);
+      await refreshServiceState();
+    })
+    .catch(async (error) => { pushLine('停止失败：' + String(error)); await refreshServiceState(); });
 }
 
 /**

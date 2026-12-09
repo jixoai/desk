@@ -11,7 +11,9 @@
     "process": {
       "execute": [
         "/usr/bin/open",
-        "/bin/sh"
+        "/bin/sh",
+        "/bin/launchctl",
+        "/bin/rm"
       ],
       "env": [
         "HOME",
@@ -23,7 +25,8 @@
     "fs": {
       "read": [
         "${homeDir}/.config/fde2e-desk",
-        "${dataDir}"
+        "${dataDir}",
+        "${homeDir}/Library/LaunchAgents"
       ],
       "write": [
         "${dataDir}"
