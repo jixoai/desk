@@ -18,8 +18,11 @@ type LaneCapabilities struct {
 	// It is NOT proof that frames are being produced: an idle lane still reports its mode.
 	State string `json:"state"`
 	// Encoded is the cumulative frame count this lane has produced. A delta between two
-	// samples is the only honest signal of "is this encoder working right now".
+	// samples is the only honest signal of "is this encoder producing frames right now".
 	Encoded uint64 `json:"encoded"`
+	// Subscribers is how many viewers currently decode this lane. It stays non-zero while the
+	// screen is static, so it answers "is this codec in use" even when no frames are emitted.
+	Subscribers *uint64 `json:"subscribers"`
 }
 
 // Capabilities is the subset of /capabilities the bridge needs to decide which

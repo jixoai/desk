@@ -522,34 +522,66 @@ type advertisedLane struct {
 	Codec    videoCodec `json:"-"`
 	Name     string     `json:"codec"`
 	Hardware bool       `json:"hardware"`
-	// Encoding reports whether this lane produced frames since the previous sample: the
-	// objective "a viewer is being served by this codec right now" light. It is false when
-	// nobody is connected even if the lane is configured and would work.
+	// Encoding reports whether this lane produced frames since the previous sample. It is false
+	// while the screen is static even if a viewer is connected.
 	Encoding bool `json:"encoding"`
+	// Subscribers is the number of viewers decoding this lane; nil when the engine is too old
+	// to report it, so clients can tell "nobody connected" from "not reported".
+	Subscribers *uint64 `json:"subscribers,omitempty"`
+	// InUse is the honest "this codec is working right now": someone is decoding it, or it is
+	// actively producing frames. Configured-but-unused lanes stay false.
+	InUse bool `json:"inUse"`
+}
+
+// laneInUse answers the one question the activity light exists for: is this codec doing work
+// right now?
+//
+// Two independent facts qualify: the lane is emitting frames, or a viewer is decoding it. The
+// second one matters because a connected viewer on a static desktop produces no frames, yet the
+// lane is plainly engaged. A nil count means the engine did not report it (older build); we do
+// not treat unknown as in-use, because claiming activity we never observed is the bug this
+// signal replaced.
+func laneInUse(encoding bool, subscribers *uint64) bool {
+	if encoding {
+		return true
+	}
+	return subscribers != nil && *subscribers > 0
 }
 
 func (s *Server) advertisedLanes() []advertisedLane {
 	codecs := s.advertisedCodecs()
 	hardware := make(map[videoCodec]bool, len(codecs))
 	encoded := make(map[videoCodec]uint64, len(codecs))
+	subscribers := make(map[videoCodec]uint64, len(codecs))
+	var subscribersKnown bool
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token()); err == nil {
 		for _, lane := range capabilities.Lanes {
 			hardware[videoCodec(lane.Codec)] = lane.Hardware
 			encoded[videoCodec(lane.Codec)] = lane.Encoded
+			if lane.Subscribers != nil {
+				subscribersKnown = true
+				subscribers[videoCodec(lane.Codec)] = *lane.Subscribers
+			}
 		}
 	}
 
 	writing := s.lanesWriting(encoded)
 	lanes := make([]advertisedLane, 0, len(codecs))
 	for _, codec := range codecs {
-		lanes = append(lanes, advertisedLane{
+		lane := advertisedLane{
 			Codec:    codec,
 			Name:     string(codec),
 			Hardware: hardware[codec] || s.forcesCodec(codec),
 			Encoding: writing[codec],
-		})
+		}
+		if subscribersKnown {
+			count := subscribers[codec]
+			lane.Subscribers = &count
+		}
+		lane.InUse = laneInUse(lane.Encoding, lane.Subscribers)
+		lanes = append(lanes, lane)
 	}
 	return lanes
 }

@@ -22,7 +22,7 @@ function test(name, fn) {
   }
 }
 
-const lane = (codec, hardware, encoding = false) => ({ codec, hardware, encoding });
+const lane = (codec, hardware, encoding = false, subscribers = null) => ({ codec, hardware, encoding, subscribers });
 const M1 = [lane("hevc", true), lane("h264", true)];
 
 test("默认只在免费资源上用，绝不动用 CPU", () => {
@@ -119,6 +119,33 @@ test("被关掉的编码无论桥报什么都算未启用", () => {
   assert.equal(off.av1.available, false);
   assert.equal(off.av1.encoding, false);
   assert.equal(off.av1.reason, "off");
+});
+
+test("有人连着但画面静止：算在用，灯要亮", () => {
+  // 这是用户明确要的那条：连接在，编码通道就被占用，不能显示成空闲。
+  const states = laneStates(DEFAULT_POLICY, [lane("hevc", true, false, 1), lane("h264", true, false, 0)], true);
+  assert.equal(states.hevc.inUse, true);
+  assert.equal(states.hevc.encoding, false);
+  assert.equal(states.hevc.viewers, 1);
+  assert.equal(states.h264.inUse, false);
+});
+
+test("没人连 = 空闲，即使 lane 配置完好", () => {
+  const states = laneStates(DEFAULT_POLICY, [lane("hevc", true, false, 0)], true);
+  assert.equal(states.hevc.available, true);
+  assert.equal(states.hevc.inUse, false);
+});
+
+test("引擎不报订阅者数时不猜在用", () => {
+  const states = laneStates(DEFAULT_POLICY, [lane("hevc", true, false, null)], true);
+  assert.equal(states.hevc.viewers, null);
+  assert.equal(states.hevc.inUse, false);
+});
+
+test("多个 viewer 时显示数量", () => {
+  const states = laneStates(DEFAULT_POLICY, [lane("hevc", true, false, 3)], true);
+  assert.equal(states.hevc.viewers, 3);
+  assert.equal(states.hevc.inUse, true);
 });
 
 test("旧档位会被迁移成新语义", () => {

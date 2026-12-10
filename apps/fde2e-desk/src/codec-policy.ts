@@ -48,8 +48,12 @@ export type Mechanism = "hardware" | "software" | "unknown" | null;
 export interface LaneState {
   /** 能力层：这条 lane 是否配置好、并对外提供。和"有没有在编码"是两件事。 */
   available: boolean;
-  /** 活动层：此刻是否真的在产出帧。没人连接时为 false——策略开着不等于编码器在工作。 */
+  /** 活动层：此刻是否真的在产出帧。画面静止时为 false，即使有人连接。 */
   encoding: boolean;
+  /** 在用的客观判据：有人在解码这条 lane，或者正在产帧。没人连就是 false。 */
+  inUse: boolean;
+  /** 当前解码这条 lane 的 viewer 数；引擎没报时为 null。 */
+  viewers: number | null;
   /** 靠什么承载；available 为 false 时为 null。 */
   mechanism: Mechanism;
   /** 未启用时的原因，用于告诉用户"为什么没有"，而不是只有一个灰点。 */
@@ -110,6 +114,8 @@ export interface LaneOffer {
   hardware: boolean | null;
   /** 此刻桥是否观察到在产帧；老版本桥不报，为 null，界面按"空闲"显示而不谎称在编。 */
   encoding: boolean | null;
+  /** 正在解码这条 lane 的 viewer 数；老版本引擎不报，为 null。 */
+  subscribers: number | null;
 }
 
 /**
@@ -127,17 +133,21 @@ export function laneStates(policy: Policy, offered: readonly LaneOffer[], runnin
     const admission = policy[meta.id];
     const offer = byCodec.get(meta.id);
     if (admission === "never") {
-      states[meta.id] = { available: false, encoding: false, mechanism: null, reason: "off" };
+      states[meta.id] = { available: false, encoding: false, inUse: false, viewers: null, mechanism: null, reason: "off" };
       continue;
     }
     if (offer === undefined) {
-      states[meta.id] = { available: false, encoding: false, mechanism: null, reason: running ? "no-encoder" : "not-running" };
+      states[meta.id] = { available: false, encoding: false, inUse: false, viewers: null, mechanism: null, reason: running ? "no-encoder" : "not-running" };
       continue;
     }
     // 服务没报承载方式（老版本桥）时标记 unknown，不猜它花不花 CPU。
     const mechanism: Mechanism = offer.hardware === null ? "unknown" : offer.hardware ? "hardware" : "software";
     // encoding 只认桥的客观观测：策略开着、lane 已提供，都不等于编码器此刻在工作。
-    states[meta.id] = { available: true, encoding: offer.encoding === true, mechanism, reason: null };
+    const encoding = offer.encoding === true;
+    const viewers = offer.subscribers;
+    // 在用 = 正在产帧，或有人在解码。后者覆盖"连着但画面静止"：通道确实被占用。
+    const inUse = encoding || (viewers !== null && viewers > 0);
+    states[meta.id] = { available: true, encoding, inUse, viewers, mechanism, reason: null };
   }
   return states;
 }

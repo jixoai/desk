@@ -36,15 +36,19 @@ const ADMISSION_STYLE: Record<Admission, { box: string; text: string }> = {
  */
 function describeState(state: LaneState): { text: string; tone: string; dot: string } {
   const mechanismWord = state.mechanism === "hardware" ? "硬编" : state.mechanism === "software" ? "软编" : "";
+  const suffix = mechanismWord === "" ? "" : " · " + mechanismWord;
+  const tone = state.mechanism === "software" ? "text-amber-300" : "text-emerald-300";
+  const dot = state.mechanism === "software" ? "bg-amber-400" : "bg-emerald-400";
   if (state.encoding) {
-    const suffix = mechanismWord === "" ? "" : " · " + mechanismWord;
-    const tone = state.mechanism === "software" ? "text-amber-300" : "text-emerald-300";
-    const dot = state.mechanism === "software" ? "bg-amber-400" : "bg-emerald-400";
     return { text: "正在编码" + suffix, tone, dot };
   }
+  if (state.inUse) {
+    // 有人连着但画面静止：通道确实被占用，灯要亮，只是不说"正在产帧"。
+    const count = state.viewers === null ? "" : " " + String(state.viewers);
+    return { text: "使用中" + count + suffix, tone, dot };
+  }
   if (state.available) {
-    // 可用但没在编码：客观上就是空闲，不能标成绿的。
-    const suffix = mechanismWord === "" ? "" : " · " + mechanismWord;
+    // 可用但没人用：客观上就是空闲，不能标成绿的。
     return { text: "已启用 · 空闲" + suffix, tone: "text-muted-foreground", dot: "bg-muted-foreground/30" };
   }
   switch (state.reason) {
