@@ -100,9 +100,13 @@ export async function cycleCodec(id: CodecId): Promise<void> {
  */
 function codecEnvExports(): string[] {
   const env = toEnv(codecPolicy());
+  // 不要 JSON.stringify：它编码的是 JS 字面量，会带上引号。这两条既要作为 shell 命令
+  // 执行，也要被写进 LaunchAgent 的 EnvironmentVariables——plist 里存的就是原样字符串，
+  // launchd 不会削引号，于是 DESK_CODEC 真实内容变成 "hevc,h264"（含引号），
+  // 引擎把它当 codec 名解析，直接报 Invalid codec。环境变量的值本来就不需要引号。
   return [
-    'export DESK_CODEC=' + JSON.stringify(env.DESK_CODEC),
-    'export DESK_RTC_FORCE_CODECS=' + JSON.stringify(env.DESK_RTC_FORCE_CODECS),
+    'export DESK_CODEC=' + env.DESK_CODEC,
+    'export DESK_RTC_FORCE_CODECS=' + env.DESK_RTC_FORCE_CODECS,
   ];
 }
 

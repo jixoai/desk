@@ -6,13 +6,13 @@ import { BRAND, PACKAGE_NAME, type AgentHello } from '@fde2e/desk-shared';
 import { loadConfig, requireConfig } from './config.js';
 import { daemonStatus, removePidFile, startDaemon, stopDaemon, writePidFile } from './daemon.js';
 import { runDoctor } from './doctor.js';
-import { ensureEngine } from './engine.js';
+import { engineLostAfter, ensureEngine } from './engine.js';
 import { enrollDevice } from './enroll.js';
 import { runLan } from './lan.js';
 import { bold, createLogger, dim, green, red, yellow } from './log.js';
 import { logPath } from './paths.js';
 import { startRtcBridge } from './rtc.js';
-import { screenRelayStatus, screenRelayToken } from './screen-relay.js';
+import { isLoopbackSession, screenRelayStatus, screenRelayToken } from './screen-relay.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { readPauseState, writePauseState } from './pause.js';
 import { TunnelClient } from './tunnel.js';
@@ -124,9 +124,9 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   }
   const config = requireConfig();
   const port = numberFlag(flags, 'port', 8080);
-  const engine = await ensureEngine({ port }, log);
+  let engine = await ensureEngine({ port }, log);
   log.info(`screen-relay 就绪: 127.0.0.1:${engine.port}${engine.token ? '（已生成 token）' : ''}`);
-  const rtc = await startRtcBridge({
+  let rtc = await startRtcBridge({
     enginePort: engine.port,
     token: engine.token,
     tokenFile: engine.status.tokenFile,
@@ -178,6 +178,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   function shutdown(code: number): void {
     if (stopping) return;
     stopping = true;
+    clearInterval(engineWatchdog);
     tunnel.stop();
     rtc?.stop();
     removePidFile();
@@ -188,6 +189,43 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   process.once('SIGTERM', () => { log.info('收到 SIGTERM，正在退出…'); shutdown(0); });
 
   tunnel.start();
+  // 引擎是 agent 通过 CLI 租用的独立守护进程，agent 并不持有它的句柄。它被外部清理
+  // （desk down、pkill、崩溃）时 agent 毫无察觉，界面会继续显示"运行中"，而 8080 已
+  // 无人监听——用户看到的就是"服务启动不起来"。这里定期探活，坏两次才重启以免抖动。
+  let engineMisses = 0;
+  let restarting = false;
+  const engineWatchdog = setInterval(() => {
+    if (stopping || restarting) return;
+    void (async () => {
+      try {
+        const status = await screenRelayStatus();
+        if (isLoopbackSession(status, engine.port)) {
+          engineMisses = 0;
+          engine.status = status as typeof engine.status;
+          return;
+        }
+        if (!engineLostAfter(++engineMisses)) return;
+        restarting = true;
+        log.warn(`screen-relay 已失联，正在重启（已连续 ${engineMisses} 次探测失败）…`);
+        rtc?.stop();
+        rtc = null;
+        engine = await ensureEngine({ port }, log);
+        rtc = await startRtcBridge({
+          enginePort: engine.port,
+          token: engine.token,
+          tokenFile: engine.status.tokenFile,
+          log,
+        });
+        engineMisses = 0;
+        log.info(`screen-relay 已恢复: 127.0.0.1:${engine.port}${rtc ? `，桥 :${rtc.port}` : ""}`);
+      } catch (error) {
+        log.error(`重启 screen-relay 失败：${String(error)}`);
+      } finally {
+        restarting = false;
+      }
+    })();
+  }, 5000);
+  engineWatchdog.unref();
   log.info(`设备: ${bold(config.name)} (${config.slug})`);
   log.info(`控制入口: ${config.viewerHost}`);
   if (process.env.DEVICES_DAEMON !== '1') {
