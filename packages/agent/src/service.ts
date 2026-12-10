@@ -22,6 +22,32 @@ function run(command: string, args: string[], allowFailure = false): string {
   return output;
 }
 
+/**
+ * 编码策略必须随服务定义一起落到 plist/systemd，而不是只存在于调用者的 shell 里。
+ *
+ * 守护进程由 launchd 拉起，它的环境来自这里的 EnvironmentVariables；如果只把
+ * DESK_CODEC 放在 `desk service install` 的父进程环境里，装完就丢了，策略等于没生效。
+ */
+const CODEC_ENV_KEYS = ["DESK_CODEC", "DESK_RTC_FORCE_CODECS", "DESK_RTC_ALLOW_SOFTWARE_CODECS"] as const;
+
+function codecEnvPairs(): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  for (const key of CODEC_ENV_KEYS) {
+    const value = process.env[key];
+    // 空字符串是有效值（表示"一个编码都不要"），所以只跳过 undefined。
+    if (value !== undefined) pairs.push([key, value]);
+  }
+  return pairs;
+}
+
+function macEnvDict(envPath: string): string {
+  const entries = ["<key>PATH</key><string>" + escapeXml(envPath) + "</string>"];
+  for (const [key, value] of codecEnvPairs()) {
+    entries.push("<key>" + key + "</key><string>" + escapeXml(value) + "</string>");
+  }
+  return entries.join("");
+}
+
 function macPlistPath(): string { return join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`); }
 function linuxUnitPath(): string { return join(homedir(), '.config', 'systemd', 'user', UNIT); }
 
@@ -42,7 +68,7 @@ function macPlist(): string {
     <string>--foreground</string>
   </array>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>${escapeXml(envPath)}</string></dict>
+  <dict>${macEnvDict(envPath)}</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Background</string>
@@ -64,7 +90,7 @@ Type=simple
 ExecStart=${process.execPath} ${cliPath()} up --foreground
 Restart=always
 RestartSec=5
-Environment=PATH=${envPath}
+Environment=PATH=${envPath}${codecEnvPairs().map(([key, value]) => "\nEnvironment=" + key + "=" + value).join("")}
 
 [Install]
 WantedBy=default.target

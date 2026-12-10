@@ -86,12 +86,24 @@ export async function cycleCodec(id: CodecId): Promise<void> {
   } catch (error) {
     console.log("[codecs] 保存失败：" + String(error));
   }
+  // 策略写在服务定义里（plist 的 EnvironmentVariables），所以改了就要同步一次；
+  // 服务在跑时这一步等于重启守护进程，否则下次安装时才生效。
+  if (serviceRunning()) applyServiceConfig();
 }
 
-/** 当前档位对应的环境变量，注入到 desk up 的 shell 前缀里。 */
-function codecEnvPrefix(): string {
+/**
+ * 编码策略作为环境变量交给 `desk service install`：由它写进 LaunchAgent 的
+ * EnvironmentVariables，守护进程启动时才读得到。
+ *
+ * 必须用 `export` 而不是把赋值拼在 `exec` 后面：`exec VAR=value cmd` 在 sh 里
+ * 会把 `VAR=value` 当成要执行的命令名，直接 "not found"，命令根本不会跑。
+ */
+function codecEnvExports(): string[] {
   const env = toEnv(codecPolicy());
-  return "DESK_CODEC=" + JSON.stringify(env.DESK_CODEC) + " DESK_RTC_FORCE_CODECS=" + JSON.stringify(env.DESK_RTC_FORCE_CODECS) + " ";
+  return [
+    'export DESK_CODEC=' + JSON.stringify(env.DESK_CODEC),
+    'export DESK_RTC_FORCE_CODECS=' + JSON.stringify(env.DESK_RTC_FORCE_CODECS),
+  ];
 }
 
 function stateFile(): string | null {
@@ -263,7 +275,8 @@ function deskScript(body: string): string {
     '  echo "找不到 desk 命令：请先在终端安装命令行（npm i -g @fde2e/desk）"',
     '  exit 127',
     'fi',
-    'exec ' + codecEnvPrefix() + 'desk ' + body,
+    ...codecEnvExports(),
+    'exec desk ' + body,
   ].join('\n');
 }
 
@@ -344,13 +357,15 @@ export async function refreshOfferedLanes(): Promise<void> {
           hardware: lane.hardware === true,
           // 老版本桥不报 encoding：给 null，界面按"空闲"显示，不谎称在编码。
           encoding: typeof lane.encoding === "boolean" ? lane.encoding : null,
+          // 引擎不报订阅者数（老版本）时给 null：不把"没上报"当成"没人用"。
+          subscribers: typeof lane.subscribers === "number" ? lane.subscribers : null,
         }));
       offeredLanes.set(lanes);
       return;
     }
     // 老版本桥只报 codecs 名字，没有承载方式：此时不猜，交给界面显示"未确认"。
     const list = Array.isArray(body.codecs) ? body.codecs.filter((codec): codec is string => typeof codec === "string") : [];
-    offeredLanes.set(list.map((codec) => ({ codec, hardware: null, encoding: null })));
+    offeredLanes.set(list.map((codec) => ({ codec, hardware: null, encoding: null, subscribers: null })));
   } catch {
     offeredLanes.set([]);
   }
@@ -383,9 +398,24 @@ async function manualInstanceRunning(): Promise<boolean> {
 export function startService(): void {
   if (serviceRunning()) return;
   pushLine('正在交给 launchd 托管…');
+  runServiceInstall('启动失败：');
+}
+
+/**
+ * 重新写入服务定义（等价于重启守护进程）。
+ *
+ * 编码策略是服务定义的一部分，所以策略变更也必须走这条路径，否则改了档位
+ * 只是改了一个没人读的 JSON 文件。
+ */
+export function applyServiceConfig(): void {
+  pushLine('正在应用配置…');
+  runServiceInstall('应用失败：');
+}
+
+function runServiceInstall(failureLabel: string): void {
   void process.run('/bin/sh', ['-c', deskScript('service install')])
     .then(async (output) => { reportRun(output); await refreshServiceState(); })
-    .catch(async (error) => { pushLine('启动失败：' + String(error)); await refreshServiceState(); });
+    .catch(async (error) => { pushLine(failureLabel + String(error)); await refreshServiceState(); });
 }
 
 /** 停止服务 = 让 launchd 卸载标签并移除自启（不会被自动拉起）。 */
