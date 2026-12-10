@@ -9,6 +9,8 @@ import type { Logger } from './log.js';
 export interface RtcBridge {
   port: number;
   stop: () => void;
+  /** 桥在做任何正常停止之外消失时的回调；隧道仍指向它的端口，调用方应结束本次运行。 */
+  onExit?: (code: number | null) => void;
 }
 
 const HEALTH_TIMEOUT_MS = 6000;
@@ -105,11 +107,7 @@ export async function startRtcBridge(options: {
   }
 
   let stopped = false;
-  child.once('exit', (code) => {
-    if (!stopped) options.log.warn(`desk-rtc 已退出 (code ${code})`);
-  });
-
-  return {
+  const bridge: RtcBridge = {
     port,
     stop: () => {
       if (stopped) return;
@@ -117,4 +115,11 @@ export async function startRtcBridge(options: {
       child.kill('SIGTERM');
     },
   };
+  child.once('exit', (code) => {
+    if (stopped) return;
+    options.log.warn(`desk-rtc 已退出 (code ${code})`);
+    bridge.onExit?.(code);
+  });
+
+  return bridge;
 }

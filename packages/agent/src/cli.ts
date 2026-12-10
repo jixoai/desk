@@ -6,7 +6,7 @@ import { BRAND, PACKAGE_NAME, type AgentHello } from '@fde2e/desk-shared';
 import { loadConfig, requireConfig } from './config.js';
 import { daemonStatus, removePidFile, startDaemon, stopDaemon, writePidFile } from './daemon.js';
 import { runDoctor } from './doctor.js';
-import { engineLostAfter, ensureEngine } from './engine.js';
+import { ensureEngine } from './engine.js';
 import { enrollDevice } from './enroll.js';
 import { runLan } from './lan.js';
 import { bold, createLogger, dim, green, red, yellow } from './log.js';
@@ -133,6 +133,17 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     log,
   });
   if (rtc) log.info(`WebRTC 桥就绪: 127.0.0.1:${rtc.port}`);
+  // 隧道的 rtcPort 在启动时就定死了。桥若中途退出，隧道仍把 /__rtc/* 转发到那个死端口，
+  // 浏览器探测永远失败、静默退回 WebSocket——用户只会看到「没有 WebRTC」而不知道原因。
+  // 不在这里就地重建桥：新桥端口不同，隧道与已建立的会话都绑定旧值，重建反而留下两个
+  // 半死的桥。让本次运行明确失败、由 launchd 重新拉起整个 agent，是唯一可预测的恢复路径。
+  if (rtc) {
+    rtc.onExit = () => {
+      if (stopping) return;
+      log.error('WebRTC 桥已退出，本次运行结束（交由 launchd 重启）');
+      shutdown(1);
+    };
+  }
 
   writePidFile(process.pid);
   // 内核指纹要上报：客户端与控制台据此判断"是不是在跑旧内核"，而不是靠猜路径。
@@ -178,7 +189,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   function shutdown(code: number): void {
     if (stopping) return;
     stopping = true;
-    clearInterval(engineWatchdog);
+    clearInterval(engineWatch);
     tunnel.stop();
     rtc?.stop();
     removePidFile();
@@ -189,43 +200,24 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   process.once('SIGTERM', () => { log.info('收到 SIGTERM，正在退出…'); shutdown(0); });
 
   tunnel.start();
-  // 引擎是 agent 通过 CLI 租用的独立守护进程，agent 并不持有它的句柄。它被外部清理
-  // （desk down、pkill、崩溃）时 agent 毫无察觉，界面会继续显示"运行中"，而 8080 已
-  // 无人监听——用户看到的就是"服务启动不起来"。这里定期探活，坏两次才重启以免抖动。
-  let engineMisses = 0;
-  let restarting = false;
-  const engineWatchdog = setInterval(() => {
-    if (stopping || restarting) return;
+  // 引擎是 agent 通过 CLI 租用的独立守护进程，agent 不持有它的句柄。它若在运行中消失，
+  // 界面会继续显示「运行中」而端口无人监听——那是静默的错误状态。
+  //
+  // 这里刻意不自动重启：重启引擎会轮换 token、改变桥端口，而桥和隧道都绑定在启动时的
+  // 那组值上，自愈需要把 token/端口/桥一起重建，变化面远大于收益（实测会把桥拖成多个
+  // 残留进程并让 RTC 探测端口漂移）。让这次运行明确失败、由 launchd 负责重新拉起整个
+  // agent，路径单一且可预测：失败看得见，恢复只有一个入口。
+  const engineWatch = setInterval(() => {
+    if (stopping) return;
     void (async () => {
-      try {
-        const status = await screenRelayStatus();
-        if (isLoopbackSession(status, engine.port)) {
-          engineMisses = 0;
-          engine.status = status as typeof engine.status;
-          return;
-        }
-        if (!engineLostAfter(++engineMisses)) return;
-        restarting = true;
-        log.warn(`screen-relay 已失联，正在重启（已连续 ${engineMisses} 次探测失败）…`);
-        rtc?.stop();
-        rtc = null;
-        engine = await ensureEngine({ port }, log);
-        rtc = await startRtcBridge({
-          enginePort: engine.port,
-          token: engine.token,
-          tokenFile: engine.status.tokenFile,
-          log,
-        });
-        engineMisses = 0;
-        log.info(`screen-relay 已恢复: 127.0.0.1:${engine.port}${rtc ? `，桥 :${rtc.port}` : ""}`);
-      } catch (error) {
-        log.error(`重启 screen-relay 失败：${String(error)}`);
-      } finally {
-        restarting = false;
-      }
+      const status = await screenRelayStatus();
+      if (isLoopbackSession(status, engine.port)) return;
+      log.error(`screen-relay 已停止响应 127.0.0.1:${engine.port}，本次运行结束（交由 launchd 重启）`);
+      shutdown(1);
     })();
-  }, 5000);
-  engineWatchdog.unref();
+  }, 15000);
+  engineWatch.unref();
+
   log.info(`设备: ${bold(config.name)} (${config.slug})`);
   log.info(`控制入口: ${config.viewerHost}`);
   if (process.env.DEVICES_DAEMON !== '1') {

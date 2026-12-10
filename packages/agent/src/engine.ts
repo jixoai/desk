@@ -21,18 +21,6 @@ export interface EngineHandle {
  * 以可信客户端身份重写请求（见 rewrite.ts），这样同一份 engine 配置既能服务
  * 公网 relay，也能服务局域网直连。
  */
-const ENGINE_RESTART_AFTER_MISSES = 2;
-
-/**
- * 引擎探活判定：要连续失败几次才值得重启。
- *
- * 单次失败就重启会在 CLI 短暂卡顿、系统繁忙时造成无谓的重启风暴——那比一次过度保守更糟。
- * 返回 true 表示这次失败已经达到重启门槛。
- */
-export function engineLostAfter(misses: number): boolean {
-  return misses >= ENGINE_RESTART_AFTER_MISSES;
-}
-
 export async function ensureEngine(desired: EngineMode, log: Logger): Promise<EngineHandle> {
   const current = await screenRelayStatus();
   if (isLoopbackSession(current, desired.port) && current) {
