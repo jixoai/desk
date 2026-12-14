@@ -27,7 +27,10 @@ async function github(path, options = {}) {
       ...options.headers,
     },
   });
-  if (!response.ok) throw new Error(`GitHub API ${response.status} for ${path}.`);
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`GitHub API ${response.status} for ${path}: ${detail}`);
+  }
   return response.status === 204 ? null : response.json();
 }
 
