@@ -68,7 +68,10 @@ for (const target of rtcTargets) {
     stdio: 'inherit',
     env: { ...process.env, GOOS: target.goos, GOARCH: target.goarch, CGO_ENABLED: '0' },
   });
-  if (built.status !== 0) throw new Error(`desk-rtc 构建失败：${target.platform}-${target.arch}`);
+  if (built.error || built.status !== 0) {
+    const detail = built.error?.message ?? (built.signal ? `signal ${built.signal}` : `exit code ${built.status}`);
+    throw new Error(`desk-rtc 构建失败：${target.platform}-${target.arch} (${detail})`);
+  }
   chmodSync(rtcBin, 0o755);
 }
 
