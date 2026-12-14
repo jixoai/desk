@@ -93,6 +93,8 @@ export async function startRtcBridge(options: {
   for (const server of stun.split(',')) {
     if (server.trim()) args.push('--ice-server', server.trim());
   }
+  const turn = process.env.DESK_TURN_SERVER?.trim();
+  if (turn) args.push('--ice-server', turn);
 
   // stdin stays an open pipe for the bridge's parent-death watchdog: closing it (or the
   // agent dying) makes the bridge exit instead of lingering as an orphan.

@@ -32,6 +32,8 @@
     background: #0b0c0e; z-index: 30; padding: 24px; }
   #fallback.on { display: grid; }
   #fallback a { color: var(--accent); }
+  #retry { margin: 0 8px 0 0; padding: 8px 12px; border: 1px solid rgba(255,255,255,.2);
+    border-radius: 6px; background: #202328; color: var(--ink); font: inherit; cursor: pointer; }
   #connect { position: fixed; inset: 0; display: grid; place-items: center; z-index: 25; background: #0b0c0e; }
   #connect .box { text-align: center; color: var(--muted); }
   #connect .spin { width: 26px; height: 26px; margin: 0 auto 14px; border-radius: 50%;
@@ -49,7 +51,8 @@
 <div id="toast"></div>
 <div id="connect"><div class="box"><div class="spin"></div><div>正在建立点对点连接…</div></div></div>
 <div id="fallback">
-  <div>点对点连接未建立。<br><br><a id="vs" href="/">改用标准串流画面</a></div>
+  <div><div id="fallback-message">点对点连接未建立，正在准备重试…</div><br>
+    <button id="retry" type="button">立即重试</button><a id="vs" href="/">改用标准串流画面</a></div>
 </div>
 <script type="module">
 const video = document.getElementById('v');
@@ -62,8 +65,13 @@ const hud = {
 };
 const connect = document.getElementById('connect');
 const fallback = document.getElementById('fallback');
+const fallbackMessage = document.getElementById('fallback-message');
+const retryButton = document.getElementById('retry');
 
-let pc = null, input = null, events = null, connectedAt = 0, framesDecoded = 0, decoder = null;
+let pc = null, input = null, events = null, connectedAt = 0, framesDecoded = 0;
+let sessionUrl = '', statsTimer = 0, firstFrameTimer = 0, disconnectTimer = 0, retryTimer = 0;
+let attemptId = 0, retryDelay = 1000;
+const ICE_GATHERING_TIMEOUT_MS = 15000;
 
 const HID = (() => {
   const map = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46,
@@ -252,9 +260,11 @@ function buf_payload(view) {
   return out;
 }
 
-async function stats() {
-  if (!pc) return;
-  const report = await pc.getStats();
+async function stats(peer) {
+  if (!peer || peer !== pc) return;
+  let report;
+  try { report = await peer.getStats(); } catch { return; }
+  if (peer !== pc) return;
   let inbound = null, pair = null;
   report.forEach((entry) => {
     if (entry.type === 'inbound-rtp' && entry.kind === 'video') inbound = entry;
@@ -271,55 +281,147 @@ async function stats() {
     const relayed = [local, remote].some((c) => c && /relay/i.test(c.candidateType || ''));
     hud.loss.textContent = relayed ? '中继' : '直连';
   }
-  if (framesDecoded > 0) connect.style.display = 'none';
+  if (framesDecoded > 0) {
+    clearTimeout(firstFrameTimer);
+    firstFrameTimer = 0;
+    retryDelay = 1000;
+    connect.style.display = 'none';
+    fallback.classList.remove('on');
+  }
+}
+
+function waitForIceGathering(peer) {
+  if (peer.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error('ICE 候选收集超时')), ICE_GATHERING_TIMEOUT_MS);
+    function finish(error) {
+      clearTimeout(timer);
+      peer.removeEventListener('icegatheringstatechange', check);
+      peer.removeEventListener('signalingstatechange', check);
+      if (error) reject(error);
+      else resolve();
+    }
+    function check() {
+      if (peer.iceGatheringState === 'complete') finish();
+      else if (peer.signalingState === 'closed') finish(new Error('ICE 收集期间连接已关闭'));
+    }
+    peer.addEventListener('icegatheringstatechange', check);
+    peer.addEventListener('signalingstatechange', check);
+    check();
+  });
 }
 
 async function boot() {
-  const config = await fetch('ice', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({ iceServers: [] }));
-  pc = new RTCPeerConnection(config);
-  pc.addTransceiver('video', { direction: 'recvonly' });
-  input = pc.createDataChannel('input', { ordered: true });
-  events = pc.createDataChannel('events', { ordered: true });
-  wireEvents();
+  clearTimeout(retryTimer);
+  retryTimer = 0;
+  fallback.classList.remove('on');
+  connect.style.display = 'grid';
+  framesDecoded = 0;
+  input = events = null;
+  const run = ++attemptId;
+  let peer = null;
+  try {
+    const config = await fetch('ice', { cache: 'no-store' }).then((r) => r.json());
+    if (run !== attemptId) return;
+    peer = new RTCPeerConnection(config);
+    pc = peer;
+    peer.addTransceiver('video', { direction: 'recvonly' });
+    input = peer.createDataChannel('input', { ordered: true });
+    events = peer.createDataChannel('events', { ordered: true });
+    wireEvents();
 
-  pc.ontrack = (event) => {
-    video.srcObject = event.streams[0] || new MediaStream([event.track]);
-    video.play().catch(() => {});
-  };
-  pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected') {
-      connectedAt = performance.now();
-      connect.style.display = 'none';
+    peer.ontrack = (event) => {
+      if (peer !== pc) return;
+      video.srcObject = event.streams[0] || new MediaStream([event.track]);
+      video.play().catch(() => {});
+    };
+    peer.onconnectionstatechange = () => {
+      if (peer !== pc || run !== attemptId) return;
+      if (peer.connectionState === 'connected') {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = 0;
+        connectedAt = performance.now();
+      } else if (peer.connectionState === 'disconnected') {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = setTimeout(() => {
+          if (peer === pc && peer.connectionState === 'disconnected') fail(run, peer, '连接中断');
+        }, 4000);
+      } else if (peer.connectionState === 'failed') {
+        fail(run, peer, 'ICE 协商失败');
+      }
+    };
+
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    await waitForIceGathering(peer);
+    if (run !== attemptId || peer !== pc) return;
+    const localDescription = peer.localDescription;
+    if (!localDescription?.sdp) throw new Error('ICE 收集完成但本地 SDP 为空');
+    const response = await fetch('offer', { method: 'POST', body: localDescription.sdp });
+    const answerSdp = await response.text();
+    if (!response.ok) throw new Error('offer ' + response.status + ': ' + answerSdp.slice(0, 200));
+    const sessionId = response.headers.get('x-desk-rtc-session');
+    const createdSessionUrl = sessionId
+      ? new URL('sessions/' + encodeURIComponent(sessionId), location.href).href
+      : '';
+    if (run !== attemptId || peer !== pc) {
+      if (createdSessionUrl) void fetch(createdSessionUrl, { method: 'DELETE', keepalive: true }).catch(() => {});
+      return;
     }
-    if (pc.connectionState === 'failed') fail();
-  };
+    sessionUrl = createdSessionUrl;
+    await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp });
 
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  const response = await fetch('offer', { method: 'POST', body: pc.localDescription.sdp });
-  const answerSdp = await response.text();
-  if (!response.ok) throw new Error('offer failed: ' + response.status + ' ' + answerSdp.slice(0, 400));
-  await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
-
-  window.__desk = {
-    get pc() { return pc; },
-    get frames() { return framesDecoded; },
-    get state() { return pc && pc.connectionState; },
-  };
-  setInterval(stats, 1000);
-  setInterval(() => document.body.classList.toggle('show-ui', false), 3000);
-  setTimeout(() => { if (!framesDecoded) fail(); }, 8000);
-  document.body.classList.add('show-ui');
+    window.__desk = {
+      get pc() { return pc; },
+      get frames() { return framesDecoded; },
+      get state() { return pc && pc.connectionState; },
+    };
+    statsTimer = setInterval(() => void stats(peer), 1000);
+    firstFrameTimer = setTimeout(() => {
+      if (peer === pc && framesDecoded === 0) fail(run, peer, '连接成功但没有收到视频帧');
+    }, 8000);
+    document.body.classList.add('show-ui');
+  } catch (error) {
+    fail(run, peer, error instanceof Error ? error.message : String(error));
+  }
 }
 
-function fail() {
+function closeSession() {
+  const url = sessionUrl;
+  sessionUrl = '';
+  if (url) void fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {});
+}
+
+function fail(run, peer, reason) {
+  if (run !== attemptId || (peer && peer !== pc)) return;
+  attemptId++;
+  clearInterval(statsTimer);
+  clearTimeout(firstFrameTimer);
+  clearTimeout(disconnectTimer);
+  statsTimer = firstFrameTimer = disconnectTimer = 0;
+  if (peer) peer.close();
+  if (pc === peer) pc = null;
+  video.srcObject = null;
+  input = events = null;
+  closeSession();
   connect.style.display = 'none';
   fallback.classList.add('on');
+  const delay = retryDelay;
+  retryDelay = Math.min(30_000, retryDelay * 2);
+  fallbackMessage.textContent = `${reason}。${Math.ceil(delay / 1000)} 秒后自动重试 WebRTC。`;
+  const next = attemptId;
+  retryTimer = setTimeout(() => {
+    if (attemptId === next) void boot();
+  }, delay);
 }
 
-boot().catch((error) => {
-  console.error(error);
-  fail();
+retryButton.addEventListener('click', () => {
+  clearTimeout(retryTimer);
+  retryTimer = 0;
+  retryDelay = 1000;
+  void boot();
 });
+setInterval(() => document.body.classList.toggle('show-ui', false), 3000);
+boot();
 </script>
 </html>

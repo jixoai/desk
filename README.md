@@ -6,7 +6,7 @@
 
 `npm i -g @fde2e/desk` → 得到 `desk`（设备端）与 `desk-relay`（服务端）两个命令。
 
-把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。串流由 [screen-relay](https://screen-relay.dev) 提供（H.264 over WebSocket，自带 viewer）；本仓库只负责设备注册、反向 WSS 隧道，以及把 engine 以「每设备独立 HTTPS 源站」的形式鉴权后暴露出来。
+把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。画面采集与编码由 [screen-relay](https://screen-relay.dev) 提供；控制入口使用仓库内的 WebRTC bridge 做 P2P 视频传输，原始 screen-relay viewer 保留为标准串流回退。本仓库同时负责设备注册、反向 WSS 隧道与每设备独立 HTTPS 源站鉴权。
 
 ## 自建（通用，不绑定任何域名）
 
@@ -26,33 +26,31 @@
 ## 架构
 
 ```
-browser ── https ──► edge nginx（TLS：*.fde2e.com）
-                     │  desk.fde2e.com   -> 控制面（SPA + /api/*）
-                     │  <slug>.fde2e.com    -> viewer（Host 原样透传）
-                     ▼
-                   relay（Node，Docker，127.0.0.1:18080）
-                     │  按 Host 分流；viewer cookie 鉴权；把浏览器 TCP 字节流转成 tunnel stream
-                     │
-                     └── wss /agent（设备主动连出，单连接多路复用）──► agent（设备端 CLI）
-                                                                       │ 改写 Host / 删除 Origin / 注入 engine token
-                                                                       ▼
-                                                                 screen-relay engine 127.0.0.1:8080
+browser ── HTTPS 信令/控制 ──► edge nginx ──► relay（Node，127.0.0.1:18080）
+                                                 │ viewer cookie 鉴权
+                                                 └── WSS /agent ──► agent（设备端 CLI）
+                                                                       ├── /__rtc/* ──► desk-rtc（loopback）
+                                                                       │                  ▲
+browser ◄════════════ ICE / DTLS / SRTP 媒体（P2P 或 TURN）════════════╝
+                                                                       │ NSL1 / WebSocket
+                                                                       └──────────────► screen-relay engine 127.0.0.1:8080
 ```
 
+- relay 将 HTTPS 信令与标准 viewer 请求经 WSS 隧道转给设备；协商后视频媒体走 ICE 建立的 WebRTC 路径，不经过 relay 的 TCP 隧道。
 - 隧道帧：`[1B type][4B streamId BE][4B payloadLength BE][payload]`，type 为 `1 OPEN / 2 DATA / 3 END / 4 CLOSE / 5 ERROR`；一条 stream 对应一条浏览器 TCP 连接，因此 HTTP keep-alive 天然可用。
 - 设备与注册码持久化在 `DATA_DIR/state.json`（tmp+rename 原子写）；在线状态只在 relay 内存。
 
 ## 为什么这样设计
 
-1. **每设备独立 origin**。screen-relay engine 校验 `Host` / `Origin`，且 viewer 页面禁止 iframe。给每个设备一个 `<slug>.fde2e.com` 后，Host 与 Origin 天然匹配、浏览器同源，engine 自带的 `/stream`、`/capabilities`、`/clipboard`、`/viewer.js` 全部原样工作，不需要自研视频前端。
+1. **每设备独立 origin**。screen-relay engine 校验 `Host` / `Origin`，且 viewer 页面禁止 iframe。生产部署给每个设备一个 `<slug>.desk.fde2e.com` 后，Host 与 Origin 天然匹配、浏览器同源；授权后的控制入口进入 `/__rtc/viewer`，而 `/` 保留为 screen-relay 标准串流 viewer。
 2. **鉴权集中在 relay，凭据分级**。管理员只有一个密码（scrypt 比对 + HMAC 签名 cookie）；设备用一次性注册码换长期 token（relay 只存 sha256，token 不离开设备）；浏览器用 60 秒一次性 ticket 换 12 小时 viewer cookie。engine 不暴露公网，relay 是唯一校验点。
-3. **agent 把 engine 当「回环可信客户端」**。engine 永远只绑 `127.0.0.1`（不传 `--public` / `--bind`）；agent 和局域网代理负责把请求 Host 改写成 `127.0.0.1:<port>`、删除 Origin、注入 engine token。同一份 engine 配置既能服务公网 relay，也能服务同网段直连。
+3. **媒体 P2P，控制面经 relay**。agent 把 engine 与 desk-rtc 都限制在回环；信令经 relay 隧道，视频通过 ICE 尝试直连，必要时可配置 TURN 中继。screen-relay engine 仍只接受带 token 的本地请求。
 
 ## 快速开始
 
 ### 1. 服务端
 
-前置：本机 Node.js ≥ 22 + pnpm（构建与组装在本地完成）；服务器 Linux + Docker（compose）、edge nginx、`desk.fde2e.com` 与 `*.fde2e.com` 的 DNS、覆盖 `*.fde2e.com` 的证书。服务器上需先有 `/opt/fde2e-desk/.env`：compose 强制要求 `ADMIN_PASSWORD`，缺失会直接报错。
+前置：本机 Node.js ≥ 22 + pnpm（构建与组装在本地完成）；服务器 Linux + Docker（compose）、edge nginx、`desk.fde2e.com` 与 `*.desk.fde2e.com` 的 DNS，以及包含 `desk.fde2e.com` 和 `*.desk.fde2e.com` 的证书。服务器上需先有 `/opt/fde2e-desk/.env`：compose 强制要求 `ADMIN_PASSWORD`，缺失会直接报错。
 
 ```bash
 # 本地仓库根：本地构建 -> 组装运行时 -> 同步 -> 服务器构建镜像 -> 启动 -> reload nginx -> 健康检查
@@ -96,7 +94,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 
 ### 5. 控制
 
-控制台里设备在线时点「控制」，会新开 `https://<slug>.fde2e.com` 的 viewer 标签页；之后的访问由该 origin 下的 12 小时 cookie 维持。
+控制台里设备在线时点「控制」，会新开 `https://<slug>.desk.fde2e.com` 的 viewer 标签页；之后的访问由该 origin 下的 12 小时 cookie 维持。
 
 ## CLI
 
@@ -120,7 +118,15 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 | --- | --- | --- |
 | `SCREEN_RELAY_BIN` | 空 | 显式指定 screen-relay 可执行文件；否则依次找本包依赖、`PATH` |
 | `DEVICES_DEBUG` | 空 | 设为任意值时输出 debug 日志 |
+| `DESK_STUN_SERVERS` | `stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302` | 逗号分隔的 ICE/STUN 地址；设为空可禁用默认 STUN |
+| `DESK_TURN_SERVER` | 空 | 可选 TURN/TURNS 地址；用于对称 NAT 或 UDP 受限网络 |
+| `DESK_TURN_USERNAME` | 空 | TURN 用户名；配置 TURN 地址时必填 |
+| `DESK_TURN_CREDENTIAL` | 空 | TURN 密码；配置 TURN 地址时必填。`desk service install` 会将这些配置以仅当前用户可读的权限保存到服务定义 |
+| `DESK_CODEC` | 引擎默认 | 逗号分隔的编码器偏好覆盖 |
+| `DESK_RTC_FORCE_CODECS` / `DESK_RTC_ALLOW_SOFTWARE_CODECS` | 空 | WebRTC 编码器覆盖；服务安装时一并保存，详见排障手册 |
 | `XDG_CONFIG_HOME` / `XDG_STATE_HOME` | `~/.config` / `~/.local/state` | 配置与运行态目录 |
+
+设置 ICE 环境变量后运行 `desk service install`（已安装过则重新运行）以更新常驻服务配置；直接运行 `desk up` 时使用当前 shell 环境。
 
 文件位置：配置 `~/.config/fde2e-desk/config.json`（0600）；pid、日志、`lan.key` 在 `~/.local/state/fde2e-desk/`。
 
@@ -132,7 +138,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 | `HOST` | `0.0.0.0` | 监听地址；生产用 compose 只映射到 `127.0.0.1` |
 | `DATA_DIR` | `./data` | `state.json`、`cookie-secret`、`initial-password.txt` 所在目录 |
 | `APP_ORIGIN` | `http://localhost:<PORT>` | 控制面 origin，如 `https://desk.fde2e.com`；**生产必须显式设置** |
-| `VIEWER_DOMAIN` | 从 `APP_ORIGIN` 去掉第一段标签 | viewer 父域，如 `fde2e.com` → `<slug>.fde2e.com`；`localhost` 场景推导为 `localhost` |
+| `VIEWER_DOMAIN` | 从 `APP_ORIGIN` 去掉第一段标签 | viewer 父域；生产部署显式设为 `desk.fde2e.com`，生成 `<slug>.desk.fde2e.com`；通用场景按 `APP_ORIGIN` 推导 |
 | `NGINX_SERVER_NAMES` | 空 | 设置后 relay 把 viewer 的精确 `server_name` 列表写到该路径（compose 固定为 `/data/nginx/server_names.conf`）；不设置则宿主机 nginx 无法匹配 viewer 子域 |
 | `ADMIN_PASSWORD` | 空 | 未设置则首次启动生成随机初始密码到 `DATA_DIR/initial-password.txt` 并打印到 stderr |
 | `COOKIE_SECRET` | 空 | cookie/ticket 的 HMAC 密钥；未设置（或不足 16 字符）时改用 `DATA_DIR/cookie-secret`，不存在则生成 |
@@ -186,7 +192,7 @@ engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未�
 ## 已知限制
 
 - 单管理员：没有多用户、角色或审计；日志只到进程 stdout（容器按 json-file 轮转）。
-- viewer 域名受证书约束：单层通配 `*.fde2e.com` 只能承载 `<slug>.fde2e.com`；换层级需要自备覆盖该层级的证书并设置 `VIEWER_DOMAIN`。
+- viewer 域名受证书约束：本项目使用 `<slug>.desk.fde2e.com`，证书需覆盖 `*.desk.fde2e.com` 并包含 `desk.fde2e.com`；自建其他域名时也需按 `VIEWER_DOMAIN` 的层级签发证书。
 - viewer 子域依赖 relay 生成的精确 `server_name` 列表与宿主机同步服务；edge 上存在通配 `*.fde2e.com` 主站时通配优先于正则，列表未同步前 viewer 地址会落到主站。
 - Clipboard API 需要安全上下文：`https://<slug>...` 可用；`http://<lan-ip>` 下不可用（`localhost` 例外）。
 - 在线状态只在内存：relay 重启后要等 agent 重连（退避上限 30 秒）才恢复在线显示。

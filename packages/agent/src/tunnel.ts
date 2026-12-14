@@ -276,7 +276,7 @@ export class TunnelClient {
     const state = this.streams.get(streamId);
     if (!state || state.closed) return;
     const socket = state.socket;
-    if (!socket || !socket.writable) { state.pending.push(payload); return; }
+    if (!socket || socket.connecting || !socket.writable) { state.pending.push(payload); return; }
     if (!socket.write(payload) && this.ws) {
       const ws = this.ws;
       try { ws.pause(); } catch { /* older ws */ }

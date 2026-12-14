@@ -67,7 +67,7 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
       return;
     }
     const cookie = buildCookie(VIEW_COOKIE, viewerCookieValue(ctx.config.cookieSecret, device.id), cookieOptions(ctx));
-    res.writeHead(302, { location: '/', 'set-cookie': cookie, 'cache-control': 'no-store' });
+    res.writeHead(302, { location: '/__rtc/viewer', 'set-cookie': cookie, 'cache-control': 'no-store' });
     res.end();
     return;
   }

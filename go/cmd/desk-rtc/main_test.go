@@ -1,0 +1,53 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/pion/webrtc/v4"
+)
+
+func TestBuildICEServersAddsTURNCredentials(t *testing.T) {
+	servers, err := buildICEServers(
+		[]string{"stun:stun.example.test:3478", "turns:turn.example.test:5349"},
+		"desk-user", "desk-secret",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("got %d ICE servers, want 2", len(servers))
+	}
+	if servers[0].Username != "" || servers[0].Credential != nil {
+		t.Fatalf("STUN server unexpectedly received credentials: %+v", servers[0])
+	}
+	if servers[1].Username != "desk-user" || servers[1].Credential != "desk-secret" {
+		t.Fatalf("TURN credentials not applied: %+v", servers[1])
+	}
+	if servers[1].CredentialType != webrtc.ICECredentialTypePassword {
+		t.Fatalf("credential type = %v, want password", servers[1].CredentialType)
+	}
+}
+
+func TestBuildICEServersRejectsIncompleteTURNCredentials(t *testing.T) {
+	for _, test := range []struct {
+		username   string
+		credential string
+	}{
+		{username: "desk-user"},
+		{credential: "desk-secret"},
+	} {
+		if _, err := buildICEServers([]string{"turn:turn.example.test:3478"}, test.username, test.credential); err == nil {
+			t.Fatalf("buildICEServers(%q, %q) unexpectedly accepted incomplete credentials", test.username, test.credential)
+		}
+	}
+}
+
+func TestBuildICEServersAllowsSTUNWithoutCredentials(t *testing.T) {
+	servers, err := buildICEServers([]string{"stun:stun.example.test:3478"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].URLs[0] != "stun:stun.example.test:3478" {
+		t.Fatalf("unexpected STUN configuration: %+v", servers)
+	}
+}

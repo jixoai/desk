@@ -1,6 +1,15 @@
 package engine
 
-import "testing"
+import (
+	"context"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
 
 // The engine rejects any /stream target whose flags are not strictly ascending, so the
 // exact order of this string is part of the protocol, not a formatting preference.
@@ -62,4 +71,66 @@ func splitFlags(query string) []string {
 		}
 	}
 	return flags
+}
+
+func TestDialRetriesLegacyEngineWithoutDefaultH264Flag(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan string, 2)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.RawQuery
+		if strings.Contains(r.URL.RawQuery, "codec=") {
+			http.Error(w, "unsupported stream flag", http.StatusBadRequest)
+			return
+		}
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"nsl1"}})
+		if err != nil {
+			return
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "test complete")
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, err := Dial(ctx, Options{Port: port, View: true, Codec: "h264"})
+	if err != nil {
+		t.Fatalf("Dial() legacy fallback: %v", err)
+	}
+	client.Close()
+
+	if got := <-requests; got != "view=1&codec=h264" {
+		t.Fatalf("first query = %q, want explicit H.264", got)
+	}
+	if got := <-requests; got != "view=1" {
+		t.Fatalf("retry query = %q, want legacy default H.264", got)
+	}
+}
+
+func TestDialDoesNotDropNonDefaultCodecOnBadRequest(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan string, 2)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.RawQuery
+		http.Error(w, "unsupported stream flag", http.StatusBadRequest)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := Dial(ctx, Options{Port: port, View: true, Codec: "hevc"}); err == nil {
+		t.Fatal("Dial() unexpectedly accepted a non-default codec")
+	}
+	if got := <-requests; got != "view=1&codec=hevc" {
+		t.Fatalf("query = %q, want HEVC to remain explicit", got)
+	}
 }
