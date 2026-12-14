@@ -224,6 +224,16 @@ pnpm bundle                                    # 合成发布包 release/（2 �
 pnpm test:package                              # 打 tarball、隔离安装、跑两个 bin
 ```
 
+### PR 预览包
+
+PR 的 CI 全部通过后会用 pkg.pr.new 发布该 commit 对应的 `@fde2e/desk` 预览，并在 PR 中更新安装评论。需要在 GitHub 仓库安装 [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new)。预览不发布到 npm，也不会移动正式版本标签。
+
+仓库协作者可在 PR 对话中单独评论 `/pkg-pr-new` 重新构建当前 head；也可以从 Actions 手动运行 `pkg-pr-new preview` 并填写 PR 编号。评论命令只接受新建、内容完全匹配的评论；构建固定到解析时的 PR head SHA，PR 代码只获得只读权限。
+
+PR 评论会附上可直接复制执行的全局安装命令；安装后可使用 `desk` 与 `desk-relay` 两个 CLI。每个 PR commit 对应独立预览，不会覆盖 npm 正式版本。
+
+`issue_comment` workflow 由默认分支上的定义触发，因此本功能的 slash command 要在包含 workflow 的 PR 合并后生效；当前 PR 的自动 CI 预览不受此限制。
+
 relay 构建时若 `packages/web/dist` 不存在，`sync-web` 会跳过（relay 仍能启动，但控制台返回 503）。`deploy/deploy.sh` 会按上面顺序构建，随后运行 `deploy/runtime.mjs` 组装部署运行时。
 
 ### 本地联调
