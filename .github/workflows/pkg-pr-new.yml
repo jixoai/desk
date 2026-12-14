@@ -1,0 +1,142 @@
+name: pkg-pr-new preview
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Open PR number to rebuild
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  request-preview:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      github.event.comment.body == '/pkg-pr-new' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch preview for this PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: gh workflow run pkg-pr-new.yml --ref "$DEFAULT_BRANCH" --field pull_request="$PR_NUMBER"
+
+  resolve:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      pr_number: ${{ steps.target.outputs.pr_number }}
+      head_repo: ${{ steps.target.outputs.head_repo }}
+      head_sha: ${{ steps.target.outputs.head_sha }}
+    steps:
+      - name: Resolve the current PR head
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull_request }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'pull_request must be a positive PR number' >&2; exit 1; }
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          [[ "$(jq -r .state <<<"$pr")" == open ]] || { echo "PR #$PR_NUMBER is not open" >&2; exit 1; }
+          [[ "$(jq -r .base.repo.full_name <<<"$pr")" == "$GITHUB_REPOSITORY" ]] || { echo 'PR targets a different repository' >&2; exit 1; }
+          head_repo="$(jq -r '.head.repo.full_name // empty' <<<"$pr")"
+          head_sha="$(jq -r .head.sha <<<"$pr")"
+          [[ -n "$head_repo" && "$head_sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'PR head repository or SHA is unavailable' >&2; exit 1; }
+          printf 'pr_number=%s\nhead_repo=%s\nhead_sha=%s\n' "$PR_NUMBER" "$head_repo" "$head_sha" >> "$GITHUB_OUTPUT"
+
+  preview:
+    needs: resolve
+    if: needs.resolve.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: pkg-pr-new-${{ needs.resolve.outputs.pr_number }}
+      cancel-in-progress: true
+    outputs:
+      url: ${{ steps.preview.outputs.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.resolve.outputs.head_repo }}
+          ref: ${{ needs.resolve.outputs.head_sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm bundle
+      - run: bash scripts/test-package.sh
+      - name: Publish commit preview
+        run: pnpm exec pkg-pr-new publish ./release --compact --comment=off --commentWithSha --json .pkg-pr-new.json
+      - name: Validate preview URL
+        id: preview
+        env:
+          EXPECTED_SHA: ${{ needs.resolve.outputs.head_sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const result = JSON.parse(readFileSync('.pkg-pr-new.json', 'utf8'));
+          const packages = result.packages;
+          if (!Array.isArray(packages) || packages.length !== 1 || packages[0].name !== '@fde2e/desk') {
+            throw new Error('pkg-pr-new did not return exactly one package URL');
+          }
+          const url = packages[0].url;
+          const expectedUrl = `https://pkg.pr.new/@fde2e/desk@${process.env.EXPECTED_SHA.slice(0, 7)}`;
+          if (url !== expectedUrl) throw new Error('Unexpected pkg-pr-new URL');
+          appendFileSync(process.env.GITHUB_OUTPUT, `url=${url}\n`);
+          NODE
+
+  report:
+    needs: [resolve, preview]
+    if: >-
+      always() &&
+      needs.resolve.result == 'success' &&
+      (needs.preview.result == 'success' || needs.preview.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Comment preview result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+          PREVIEW_SHA: ${{ needs.resolve.outputs.head_sha }}
+          PREVIEW_URL: ${{ needs.preview.outputs.url }}
+          PREVIEW_RESULT: ${{ needs.preview.result }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/pkg-pr-new-report.mjs

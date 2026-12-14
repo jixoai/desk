@@ -16,6 +16,7 @@
     "agent": "pnpm --filter @fde2e/desk-agent exec tsx src/cli.ts"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "pkg-pr-new": "0.0.95"
   }
 }
