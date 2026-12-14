@@ -49,6 +49,7 @@ export function startDaemon(log: Logger): DaemonStatus {
     const child = spawn(process.execPath, [cliPath, 'up', '--foreground'], {
       detached: true,
       stdio: ['ignore', out, out],
+      windowsHide: true,
       env: { ...process.env, DEVICES_DAEMON: '1' },
     });
     child.unref();

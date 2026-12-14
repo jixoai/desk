@@ -12,7 +12,7 @@ import { runLan } from './lan.js';
 import { bold, createLogger, dim, green, red, yellow } from './log.js';
 import { logPath } from './paths.js';
 import { startRtcBridge } from './rtc.js';
-import { isLoopbackSession, screenRelayStatus, screenRelayToken } from './screen-relay.js';
+import { isLoopbackSession, screenRelayHealthy, screenRelayStatus, screenRelayToken } from './screen-relay.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { readPauseState, writePauseState } from './pause.js';
 import { TunnelClient } from './tunnel.js';
@@ -210,6 +210,9 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   const engineWatch = setInterval(() => {
     if (stopping) return;
     void (async () => {
+      // Avoid invoking the screen-relay CLI every 15 seconds on Windows: its status
+      // command performs ACL inspection through PowerShell, which can flash a console.
+      if (await screenRelayHealthy(engine.status)) return;
       const status = await screenRelayStatus();
       if (isLoopbackSession(status, engine.port)) return;
       log.error(`screen-relay 已停止响应 127.0.0.1:${engine.port}，本次运行结束（交由 launchd 重启）`);

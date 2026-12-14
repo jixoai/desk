@@ -99,7 +99,7 @@ export async function startRtcBridge(options: {
 
   // stdin stays an open pipe for the bridge's parent-death watchdog: closing it (or the
   // agent dying) makes the bridge exit instead of lingering as an orphan.
-  const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   child.stderr?.on('data', (chunk: Buffer) => options.log.debug(`desk-rtc: ${chunk.toString().trim()}`));
   child.stdout?.on('data', (chunk: Buffer) => options.log.debug(`desk-rtc: ${chunk.toString().trim()}`));
 
