@@ -5,13 +5,19 @@ import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const release = join(root, 'release');
 const temp = mkdtempSync(join(tmpdir(), 'desk-package-test-'));
+const npmCommand = process.platform === 'win32'
+  ? {
+      command: process.execPath,
+      prefix: [join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')],
+    }
+  : { command: 'npm', prefix: [] };
 let relay;
 let relayError = '';
 let relayExited;
@@ -71,10 +77,10 @@ async function stopRelay() {
 try {
   assert.ok(existsSync(join(release, 'dist/desk.js')), 'missing release; run pnpm bundle first');
 
-  const packName = run('npm', ['pack', '--silent', '--pack-destination', temp], { cwd: release }).split('\n').at(-1);
+  const packName = run(npmCommand.command, [...npmCommand.prefix, 'pack', '--silent', '--pack-destination', temp], { cwd: release }).split('\n').at(-1);
   const tarball = join(temp, packName);
   console.log(`tarball: ${packName}`);
-  run('npm', ['install', '--prefix', temp, '--no-audit', '--no-fund', tarball], { cwd: root });
+  run(npmCommand.command, [...npmCommand.prefix, 'install', '--prefix', temp, '--no-audit', '--no-fund', tarball], { cwd: root });
 
   const packageRoot = join(temp, 'node_modules', '@fde2e', 'desk');
   const supportedTargets = [
