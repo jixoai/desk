@@ -15,22 +15,23 @@ export interface RtcBridge {
 
 const HEALTH_TIMEOUT_MS = 6000;
 
-/** 依次尝试：DESK_RTC_BIN -> 仓库 go/bin -> PATH。 */
+/** 依次尝试：DESK_RTC_BIN -> 仓库 go/bin -> 当前平台包内二进制 -> PATH。 */
 function resolveBridgeBinary(): string | null {
   const here = fileURLToPath(new URL('.', import.meta.url));
   const candidates: string[] = [];
+  const executable = process.platform === 'win32' ? 'desk-rtc.exe' : 'desk-rtc';
   if (process.env.DESK_RTC_BIN) candidates.push(process.env.DESK_RTC_BIN);
   // 源码布局（packages/agent/src）与打包布局（release/dist）距仓库根的层数不同，
   // 两种深度都要试，否则打包后永远找不到 go/bin/desk-rtc，只能退回 WebSocket。
-  candidates.push(resolve(here, '../../../go/bin/desk-rtc'));
-  candidates.push(resolve(here, '../../go/bin/desk-rtc'));
-  candidates.push(resolve(here, '../bin/desk-rtc'));
+  candidates.push(resolve(here, `../../../go/bin/${executable}`));
+  candidates.push(resolve(here, `../../go/bin/${executable}`));
+  candidates.push(resolve(here, `../bin/${process.platform}-${process.arch}/${executable}`));
   for (const dir of (process.env.PATH || '').split(delimiter)) {
-    if (dir) candidates.push(join(dir, 'desk-rtc'));
+    if (dir) candidates.push(join(dir, executable));
   }
   for (const candidate of candidates) {
     try {
-      accessSync(candidate, constants.X_OK);
+      accessSync(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
       return candidate;
     } catch { /* keep looking */ }
   }

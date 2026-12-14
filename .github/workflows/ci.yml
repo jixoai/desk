@@ -14,7 +14,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # 版本由 package.json 的 packageManager 决定，不要在这里重复指定
@@ -30,7 +34,7 @@ jobs:
       - run: pnpm test
       - run: pnpm bundle
       # 打包后隔离安装并运行两个 bin，防止「本地能跑、装成包失效」
-      - run: bash scripts/test-package.sh
+      - run: pnpm test:package
       - name: Publish PR preview
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
         run: pnpm exec pkg-pr-new publish ./release --compact --commentWithSha
