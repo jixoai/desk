@@ -117,6 +117,25 @@ function escapeXml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/**
+ * 装入 LaunchAgent，并容忍 launchd 拆除旧实例时的竞态。
+ *
+ * `bootout` 只是发出卸载请求，旧进程可能还在退出；此时立刻 `bootstrap` 会被拒绝并报
+ * 一个毫无指向性的 `Bootstrap failed: 5: Input/output error`。重装服务是常见操作，
+ * 不该要求调用者自己先 bootout 再等一会儿，所以这里短暂重试。
+ */
+function bootstrapService(uid: number, path: string): void {
+  const domain = 'gui/' + uid;
+  let last = '';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const result = spawnSync('launchctl', ['bootstrap', domain, path], { encoding: 'utf8' });
+    if (result.status === 0) return;
+    last = (result.stderr || result.stdout || '').trim() || String(result.status);
+    spawnSync('sleep', ['0.25']);
+  }
+  throw new Error('launchctl bootstrap 失败: ' + last);
+}
+
 export function serviceInstall(log: Logger): void {
   if (isMac) {
     const path = macPlistPath();
@@ -125,7 +144,7 @@ export function serviceInstall(log: Logger): void {
     chmodSync(path, 0o600);
     const uid = process.getuid?.() ?? 501;
     run('launchctl', ['bootout', `gui/${uid}/${LABEL}`], true);
-    run('launchctl', ['bootstrap', `gui/${uid}`, path]);
+    bootstrapService(uid, path);
     run('launchctl', ['kickstart', '-k', `gui/${uid}/${LABEL}`], true);
     log.info(`已安装 LaunchAgent: ${path}`);
     log.info('开机自启 + 崩溃自动重启已生效。用 desk status / desk logs 查看状态。');

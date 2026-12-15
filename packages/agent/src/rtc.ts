@@ -114,11 +114,20 @@ export async function startRtcBridge(options: {
   }
 
   let stopped = false;
+  // 进程退出时兜底关桥：正常路径会显式 stop()，但未捕获异常、别处提前 process.exit()
+  // 这类退出不会走到那里，留下的桥就成了孤儿。SIGKILL 拦不住，那种情况由桥侧的
+  // stdin EOF 兜底（已实测有效）。
+  const killOnExit = () => {
+    if (!stopped) child.kill('SIGTERM');
+  };
+  process.once('exit', killOnExit);
+
   const bridge: RtcBridge = {
     port,
     stop: () => {
       if (stopped) return;
       stopped = true;
+      process.off('exit', killOnExit);
       child.kill('SIGTERM');
     },
   };

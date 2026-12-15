@@ -15,6 +15,21 @@ export interface LocalProxyOptions {
   log: Logger;
 }
 
+export interface LocalProxy {
+  /** 实际监听的端口。 */
+  readonly port: number;
+  /** 停止接受新连接并释放端口。 */
+  close: () => void;
+  /**
+   * 监听成功时 resolve，端口被占用等绑定失败时 reject。
+   *
+   * 绑定错误是异步事件。以前这里只打一行日志就把 server 返回给调用方，调用方以为代理
+   * 已经可用，继续打印访问地址、然后永远等下去：进程不退出，还握着已经启动的 WebRTC 桥。
+   * 从外面看就是「桥泄漏成孤儿」，实际是父进程卡死不退。
+   */
+  readonly listening: Promise<void>;
+}
+
 const HEAD_LIMIT = 64 * 1024;
 const COOKIE_NAME = 'gd_lan';
 
@@ -59,7 +74,7 @@ function redirectWithCookie(key: string): Buffer {
  * engine 只认回环 Host，因此不能直接 --bind 0.0.0.0 给别的机器用（会 403）。
  * 这个代理监听局域网地址，做三件事：cookie 鉴权、Host 改写成回环、注入 engine token。
  */
-export function startLocalProxy(options: LocalProxyOptions): net.Server {
+export function startLocalProxy(options: LocalProxyOptions): LocalProxy {
   const { log } = options;
   const server = net.createServer((client) => {
     let head = Buffer.alloc(0);
@@ -116,7 +131,14 @@ export function startLocalProxy(options: LocalProxyOptions): net.Server {
     client.on('data', onData);
     client.on('error', () => {});
   });
-  server.on('error', (error) => log.error(`局域网代理启动失败: ${error.message}`));
+  const listening = new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  // 开始服务之后的运行时错误不应该让进程崩溃，也不再走上面那个一次性 reject。
+  void listening
+    .then(() => server.on('error', (error) => log.error(`局域网代理错误: ${error.message}`)))
+    .catch(() => {});
   server.listen(options.listenPort, options.listenHost);
-  return server;
+  return { port: options.listenPort, close: () => server.close(), listening };
 }

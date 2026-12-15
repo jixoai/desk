@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomToken } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { ensureEngine } from './engine.js';
+import { screenRelayToken } from './screen-relay.js';
 import { startLocalProxy } from './local-proxy.js';
 import { startRtcBridge } from './rtc.js';
 import { isMac, stateDir } from './paths.js';
@@ -53,7 +54,15 @@ function localHostName(): string | null {
 
 export async function runLan(options: LanOptions, log: Logger): Promise<void> {
   const engine = await ensureEngine({ port: options.port }, log);
-  const rtc = await startRtcBridge({ enginePort: engine.port, token: engine.token, log });
+  // 必须把 tokenFile 交给桥：引擎重启会轮换 token，而桥是长期存活的。只传启动那一刻的
+  // token，引擎一重启桥就会被拒（日志里是 User code denied connection），表现为画面还能
+  // 走 WebSocket、但永远建立不了 WebRTC。桥会优先读这个文件，从而跟着轮换走。
+  const rtc = await startRtcBridge({
+    enginePort: engine.port,
+    token: engine.token,
+    tokenFile: engine.status.tokenFile,
+    log,
+  });
   if (options.proxyPort === options.port) throw new Error('--proxy-port 不能与 --port 相同');
   const key = lanKey();
   const ips = ipv4Addresses();
@@ -67,10 +76,23 @@ export async function runLan(options: LanOptions, log: Logger): Promise<void> {
     listenPort: options.proxyPort,
     enginePort: engine.port,
     rtcPort: rtc?.port,
-    getEngineToken: () => engine.token,
+    // 每次都重读 token 文件，而不是复用启动时的快照：引擎一旦重启就会轮换 token，
+    // 代理若继续注入旧值，每个请求都会被引擎拒绝——现象是画面停在 ws-connecting，
+    // 连 WebSocket 流都拿不到，看起来像服务坏了。
+    getEngineToken: () => screenRelayToken(engine.status) ?? engine.token,
     key,
     log,
   });
+
+  // 代理绑定可能失败（端口被占用）。必须先确认它真的在监听，再对外宣布访问地址：
+  // 否则命令会打印一组打不开的 URL，然后卡在最后那个等待 SIGINT 的 Promise 里永不退出，
+  // 期间一直握着已经启动的 WebRTC 桥——外部看到的就是一个来历不明的孤儿桥。
+  try {
+    await proxy.listening;
+  } catch (error) {
+    rtc?.stop();
+    throw new Error('局域网代理无法监听 ' + options.bind + ':' + options.proxyPort + '：' + (error as Error).message);
+  }
 
   if (options.json) {
     process.stdout.write(JSON.stringify({ port: engine.port, proxyPort: options.proxyPort, token: engine.token, key, urls }, null, 2) + '\n');
