@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -132,5 +133,48 @@ func TestDialDoesNotDropNonDefaultCodecOnBadRequest(t *testing.T) {
 	}
 	if got := <-requests; got != "view=1&codec=hevc" {
 		t.Fatalf("query = %q, want HEVC to remain explicit", got)
+	}
+}
+
+func TestClipboardHTTPUsesEngineAPIAndBearerToken(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
+			t.Errorf("authorization = %q, want bearer token", got)
+		}
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"remote text"}`))
+		case http.MethodPost:
+			if got := r.Header.Get("Content-Type"); got != "application/octet-stream" {
+				t.Errorf("content type = %q", got)
+			}
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != "local text" {
+				t.Errorf("clipboard body = %q", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"length":10}`))
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	text, err := Clipboard(ctx, Options{Port: port, Token: "secret"})
+	if err != nil || text != "remote text" {
+		t.Fatalf("Clipboard() = %q, %v", text, err)
+	}
+	if err := SetClipboard(ctx, Options{Port: port, Token: "secret"}, "local text"); err != nil {
+		t.Fatalf("SetClipboard() = %v", err)
 	}
 }

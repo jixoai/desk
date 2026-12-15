@@ -56,7 +56,8 @@ NAT 打洞结果依赖浏览器当时已收集到的候选，表现为连接时�
 | label | 方向 | 内容 |
 | --- | --- | --- |
 | input | 浏览器 → 桥 | 16 字节输入记录，原样转成 NSL1 type 3 |
-| events | 桥 → 浏览器 | NSL1 原始消息（type 6 光标图、type 7 剪贴板通知） |
+| events | 桥 → 浏览器 | NSL1 原始消息（type 6 光标图、type 7 剪贴板变化通知） |
+| clipboard | 双向 | JSON 请求/响应；文本通过 engine 的 `GET/POST /clipboard` 读取或写入 |
 
 输入记录格式沿用引擎协议（大端）：
 
@@ -67,6 +68,19 @@ NAT 打洞结果依赖浏览器当时已收集到的候选，表现为连接时�
 坐标 0..65535 按「可见画面」归一化（viewer 会扣掉 letterbox 区域）；
 具体事件语义见 screen-relay 的 PROTOCOL.md。
 
+剪贴板文本不放进 NSL1 type 7：type 7 只有空 payload 的“发生变化”通知。桥收到通知后读取
+engine 的 `/clipboard`，去重后通过 `clipboard` DataChannel 发送给 viewer；viewer 也通过该通道
+把本机文本写入远端，再发送一次远端平台对应的 `Ctrl/Cmd+V`。粘贴事件会阻止浏览器默认行为，
+避免浏览器本地粘贴、远端按键和额外的 `v` 同时发生。
+
+viewer 从 `/version` 读取被控端平台，用于跨平台主修饰键转换：macOS 的 `Cmd` 到 Windows/Linux
+变成 `Ctrl`，Windows/Linux 的 `Ctrl` 到 macOS 变成 `Cmd`；显式按下另一种修饰键时保持其语义。
+
+键盘按 `KeyboardEvent.code` 映射到 USB HID usage，覆盖字母、数字、主键盘符号、F1-F24、
+方向/编辑键、数字小键盘、锁定键、音量键、菜单键以及常见国际/中日韩输入法键。浏览器和操作系统
+保留的快捷键（例如 `Cmd/Ctrl+L`、`Cmd/Ctrl+Tab`、`Cmd/Ctrl+W`）可能在页面收到事件前被拦截，
+这属于浏览器安全边界；要做到无条件捕获这些键，需要原生 viewer，而不是网页 viewer。
+
 ## 回退
 
 桥未启动、协商失败或 8 秒内没有解出首帧时，viewer 提供重试与「改用标准串流画面」，
@@ -74,7 +88,7 @@ NAT 打洞结果依赖浏览器当时已收集到的候选，表现为连接时�
 
 ## 现状与下一步
 
-- 已实现：媒体、PLI 关键帧、输入、光标/剪贴板转发、ICE 配置透传、回退。
+- 已实现：媒体、PLI 关键帧、输入、光标/剪贴板转发、跨平台 Cmd/Ctrl、ICE 配置透传、回退。
 - 已知待补：音频（NSL1 type 8–11）、多显示器切换、fps 统计
   （当前读 inbound-rtp.framePerSecond，空闲时会显示 0）。
 - 测试夹具：go run ./cmd/fake-engine --file sample.h264 回放 NSL1，无需屏幕录制权限。

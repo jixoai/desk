@@ -1,10 +1,12 @@
 // Package bridge terminates WebRTC for viewers and relays the engine's NSL1
 // stream over it.
 //
-// A viewer posts an SDP offer, gets an answer, and receives one H.264 media
+// A viewer posts an SDP offer, gets an answer, and receives one video media
 // track. Input travels on the "input" data channel; cursor images and
-// clipboard notices travel on "events". The engine connection is re-opened to
-// satisfy PLI (its first frame after a connection is always a keyframe).
+// clipboard notifications travel on "events", while clipboard text uses the
+// "clipboard" data channel and the engine's HTTP clipboard API. The engine
+// connection is re-opened to satisfy PLI (its first frame after a connection
+// is always a keyframe).
 package bridge
 
 import (
@@ -92,6 +94,9 @@ var (
 type Options struct {
 	EnginePort int
 	Token      string
+	// Platform is the platform of the controlled desktop (darwin, win32, linux).
+	// The viewer uses it to translate Cmd/Ctrl shortcuts in both directions.
+	Platform string
 	// TokenFile is re-read for every engine connection. The engine rotates this file when it
 	// restarts, so a token captured at bridge start would be silently rejected afterwards.
 	TokenFile  string
@@ -228,9 +233,10 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"version": BuildVersion,
-			"commit":  BuildCommit,
-			"builtAt": BuildBuiltAt,
+			"version":  BuildVersion,
+			"commit":   BuildCommit,
+			"builtAt":  BuildBuiltAt,
+			"platform": s.opts.Platform,
 		})
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -842,11 +848,15 @@ type Session struct {
 
 	mu sync.Mutex
 	// wantInput is set once the viewer cut over and released its WebSocket stream.
-	wantInput    bool
-	inputDC      *webrtc.DataChannel
-	eventsDC     *webrtc.DataChannel
-	engineConn   *engine.Client
-	lastKeyframe time.Time
+	wantInput     bool
+	inputDC       *webrtc.DataChannel
+	eventsDC      *webrtc.DataChannel
+	clipboardDC   *webrtc.DataChannel
+	engineConn    *engine.Client
+	clipboardMu   sync.Mutex
+	lastClipboard string
+	hasClipboard  bool
+	lastKeyframe  time.Time
 	// lastActivity is the last proof of life from the viewer side; the reaper closes
 	// sessions that never show one.
 	lastActivity time.Time
@@ -1046,6 +1056,75 @@ func (s *Session) attachDataChannel(dc *webrtc.DataChannel) {
 		s.mu.Lock()
 		s.eventsDC = dc
 		s.mu.Unlock()
+	case "clipboard":
+		dc.OnMessage(func(message webrtc.DataChannelMessage) {
+			s.handleClipboardMessage(message.Data)
+		})
+		s.mu.Lock()
+		s.clipboardDC = dc
+		s.mu.Unlock()
+	}
+}
+
+type clipboardRequest struct {
+	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
+type clipboardResponse struct {
+	Type  string `json:"type"`
+	ID    string `json:"id,omitempty"`
+	Text  string `json:"text,omitempty"`
+	OK    bool   `json:"ok,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// handleClipboardMessage is deliberately separate from the 16-byte input
+// channel. Clipboard writes can take a few hundred milliseconds on Windows;
+// serializing them here gives the viewer an acknowledgement before it sends
+// the remote Ctrl/Cmd+V key chord.
+func (s *Session) handleClipboardMessage(raw []byte) {
+	var request clipboardRequest
+	if err := json.Unmarshal(raw, &request); err != nil || request.ID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+		defer cancel()
+		opts := engine.Options{Port: s.srv.opts.EnginePort, Token: s.srv.opts.token()}
+		response := clipboardResponse{Type: request.Type + "Result", ID: request.ID}
+		switch request.Type {
+		case "set":
+			response.OK = engine.SetClipboard(ctx, opts, request.Text) == nil
+			if !response.OK {
+				response.Error = "无法写入远端剪贴板"
+			}
+		case "get":
+			text, err := engine.Clipboard(ctx, opts)
+			if err != nil {
+				response.Error = "无法读取远端剪贴板"
+			} else {
+				response.OK = true
+				response.Text = text
+			}
+		default:
+			return
+		}
+		s.sendClipboardJSON(response)
+	}()
+}
+
+func (s *Session) sendClipboardJSON(value clipboardResponse) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	dc := s.clipboardDC
+	s.mu.Unlock()
+	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+		_ = dc.Send(raw)
 	}
 }
 
@@ -1228,6 +1307,9 @@ func (s *Session) pump(conn *engine.Client) error {
 		case nsli.TypeCursor, nsli.TypeClipboard:
 			events++
 			s.sendEvent(message)
+			if message.Type == nsli.TypeClipboard {
+				go s.forwardClipboard()
+			}
 		}
 	}
 }
@@ -1242,6 +1324,36 @@ func (s *Session) sendEvent(message nsli.Message) {
 	}
 	raw := nsli.New(message.Type, message.Flags, message.Generation, message.Sequence, message.Payload)
 	_ = dc.Send(raw)
+}
+
+// forwardClipboard resolves the type-7 notification into the actual text.
+// screen-relay deliberately keeps type 7 empty, so a viewer must not mistake
+// the notification itself for clipboard contents. Notifications may be
+// coalesced or repeated; serialize reads and suppress identical text locally.
+func (s *Session) forwardClipboard() {
+	s.clipboardMu.Lock()
+	defer s.clipboardMu.Unlock()
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	text, err := engine.Clipboard(ctx, engine.Options{
+		Port:  s.srv.opts.EnginePort,
+		Token: s.srv.opts.token(),
+	})
+	if err != nil {
+		s.srv.opts.Log.Debug("读取远端剪贴板失败", "session", s.id, "err", err)
+		return
+	}
+	s.mu.Lock()
+	unchanged := s.hasClipboard && s.lastClipboard == text
+	if !unchanged {
+		s.lastClipboard = text
+		s.hasClipboard = true
+	}
+	s.mu.Unlock()
+	if unchanged {
+		return
+	}
+	s.sendClipboardJSON(clipboardResponse{Type: "remote", Text: text, OK: true})
 }
 
 func newID() string {

@@ -8,8 +8,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -44,6 +46,70 @@ type Options struct {
 	// engine's default lane; set it whenever the viewer decodes a specific codec, since
 	// each lane carries exactly one and the payload cannot be relabelled downstream.
 	Codec string
+}
+
+// Clipboard reads the desktop clipboard through the engine's HTTP API.
+// Clipboard is intentionally separate from the NSL1 stream: type 7 is only a
+// change notification, while the text lives behind GET /clipboard.
+func Clipboard(ctx context.Context, opts Options) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("http://127.0.0.1:%d/clipboard", opts.Port), nil)
+	if err != nil {
+		return "", err
+	}
+	setEngineAuth(request, opts.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("engine clipboard get: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", engineHTTPError(response)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 256<<10)).Decode(&payload); err != nil {
+		return "", fmt.Errorf("engine clipboard get: decode response: %w", err)
+	}
+	return payload.Text, nil
+}
+
+// SetClipboard writes UTF-8 text through POST /clipboard. The engine expects
+// the body as application/octet-stream and does not emit a type-7 notice for
+// writes made through this endpoint.
+func SetClipboard(ctx context.Context, opts Options, text string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("http://127.0.0.1:%d/clipboard", opts.Port), strings.NewReader(text))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/octet-stream")
+	setEngineAuth(request, opts.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("engine clipboard set: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return engineHTTPError(response)
+	}
+	return nil
+}
+
+func setEngineAuth(request *http.Request, token string) {
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+
+func engineHTTPError(response *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+	detail := strings.TrimSpace(string(body))
+	if detail == "" {
+		detail = response.Status
+	}
+	return fmt.Errorf("engine clipboard: %s: %s", response.Status, detail)
 }
 
 // streamQuery builds the /stream query string in the one order the engine accepts.
