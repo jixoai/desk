@@ -15,8 +15,8 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -80,7 +80,12 @@ var (
 	h264RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H264/90000`)
 	h265RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H265/90000`)
 	// Browsers spell AV1 as AV1/90000 in the SDP (the RTP payload is AV1 RTP).
-	av1RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) AV1/90000`)
+	av1RtpMap         = regexp.MustCompile(`a=rtpmap:([0-9]+) AV1/90000`)
+	videoRTCPFeedback = []webrtc.RTCPFeedback{
+		{Type: "ccm", Parameter: "fir"},
+		{Type: "nack"},
+		{Type: "nack", Parameter: "pli"},
+	}
 )
 
 // Options configures the bridge server.
@@ -154,9 +159,10 @@ func New(opts Options) *Server {
 	// is actually written into RTP headers.
 	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:    webrtc.MimeTypeH264,
-			ClockRate:   h264ClockRate,
-			SDPFmtpLine: h264Fmtp,
+			MimeType:     webrtc.MimeTypeH264,
+			ClockRate:    h264ClockRate,
+			SDPFmtpLine:  h264Fmtp,
+			RTCPFeedback: videoRTCPFeedback,
 		},
 		PayloadType: 102,
 	}, webrtc.RTPCodecTypeVideo); err != nil {
@@ -164,13 +170,24 @@ func New(opts Options) *Server {
 	}
 	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:    webrtc.MimeTypeH265,
-			ClockRate:   h265ClockRate,
-			SDPFmtpLine: h265Fmtp,
+			MimeType:     webrtc.MimeTypeH265,
+			ClockRate:    h265ClockRate,
+			SDPFmtpLine:  h265Fmtp,
+			RTCPFeedback: videoRTCPFeedback,
 		},
 		PayloadType: 103,
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		panic(fmt.Sprintf("bridge: register H265: %v", err))
+	}
+	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:     webrtc.MimeTypeAV1,
+			ClockRate:    av1ClockRate,
+			RTCPFeedback: videoRTCPFeedback,
+		},
+		PayloadType: 104,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		panic(fmt.Sprintf("bridge: register AV1: %v", err))
 	}
 	return &Server{
 		opts:     opts,
@@ -422,10 +439,10 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		codec:        codec,
 		srv:          s,
 		lastActivity: time.Now(),
-		pc:        pc,
-		video:     track,
-		sequencer: rtp.NewRandomSequencer(),
-		ssrc:      randomSSRC(),
+		pc:           pc,
+		video:        track,
+		sequencer:    rtp.NewRandomSequencer(),
+		ssrc:         randomSSRC(),
 	}
 	session.ctx, session.cancel = context.WithCancel(context.Background())
 
@@ -496,8 +513,9 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 }
 
 // BuildVersion and BuildCommit are stamped at link time:
-//   go build -ldflags "-X github.com/jixoai/desk/go/internal/bridge.BuildVersion=0.2.0 \
-//                      -X github.com/jixoai/desk/go/internal/bridge.BuildCommit=$(git rev-parse --short HEAD)"
+//
+//	go build -ldflags "-X github.com/jixoai/desk/go/internal/bridge.BuildVersion=0.2.0 \
+//	                   -X github.com/jixoai/desk/go/internal/bridge.BuildCommit=$(git rev-parse --short HEAD)"
 //
 // They exist because a running bridge may be much older than the source tree: the desk app
 // launches the globally installed CLI, while development runs a repo build. Without a stamp
@@ -624,7 +642,10 @@ func (s *Server) advertisedCodecs() []videoCodec {
 		if s.codecsOnce {
 			return s.codecs
 		}
-		return []videoCodec{codecH264, codecH265}
+		// Legacy engines have no lane query and default to H.264. Advertising HEVC here
+		// selects a non-default stream the old parser cannot open, leaving RTC connected
+		// with no frames.
+		return []videoCodec{codecH264}
 	}
 	forced := s.forcedSet()
 	codecs := make([]videoCodec, 0, len(capabilities.Lanes))
@@ -634,7 +655,7 @@ func (s *Server) advertisedCodecs() []videoCodec {
 		}
 	}
 	if len(codecs) == 0 {
-		codecs = []videoCodec{codecH264, codecH265}
+		codecs = []videoCodec{codecH264}
 	}
 	if !s.codecsOnce || !sameCodecs(codecs, s.codecs) {
 		s.opts.Log.Info("advertised codecs", "codecs", codecNames(codecs))
@@ -797,6 +818,9 @@ func (c videoCodec) payloader() rtp.Payloader {
 	if c == codecH265 {
 		return &codecs.H265Payloader{}
 	}
+	if c == codecAV1 {
+		return &codecs.AV1Payloader{}
+	}
 	return &codecs.H264Payloader{}
 }
 
@@ -826,6 +850,31 @@ type Session struct {
 	// lastActivity is the last proof of life from the viewer side; the reaper closes
 	// sessions that never show one.
 	lastActivity time.Time
+	timeline     rtpTimeline
+}
+
+// rtpTimeline survives engine stream reconnects within a peer session. Starting a
+// new capture-time base for each stream makes RTP timestamps jump backwards at the
+// exact moment a viewer claims control or the bridge requests a keyframe.
+type rtpTimeline struct {
+	lastCaptureUS uint64
+	lastTimestamp uint32
+}
+
+func (t *rtpTimeline) next(captureUS uint64, clockRate uint32) uint32 {
+	step := clockRate / 30
+	if step == 0 {
+		step = 1
+	}
+	if captureUS > 0 && t.lastCaptureUS > 0 && captureUS > t.lastCaptureUS {
+		delta := (captureUS - t.lastCaptureUS) * uint64(clockRate) / 1_000_000
+		if delta > 0 {
+			step = uint32(delta)
+		}
+	}
+	t.lastTimestamp += step
+	t.lastCaptureUS = captureUS
+	return t.lastTimestamp
 }
 
 // touch records viewer-side activity. Video frames count: a viewer that only watches still
@@ -944,6 +993,19 @@ func (s *Session) startStreams() {
 		go s.watchRTCP()
 		go s.streamLoop()
 	})
+}
+
+// installEngineConn rejects a dial made for an input mode that changed while the
+// handshake was in flight. Otherwise a claim/release arriving during Dial can be
+// lost because there was no connection yet for claimInput/releaseInput to close.
+func (s *Session) installEngineConn(conn *engine.Client, dialingInput bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wantInput != dialingInput {
+		return false
+	}
+	s.engineConn = conn
+	return true
 }
 
 // wait tears the session down once its peer connection ends.
@@ -1086,9 +1148,10 @@ func (s *Session) streamLoop() {
 			continue
 		}
 		backoff = 200 * time.Millisecond
-		s.mu.Lock()
-		s.engineConn = conn
-		s.mu.Unlock()
+		if !s.installEngineConn(conn, wantInput) {
+			conn.Close()
+			continue
+		}
 
 		err = s.pump(conn)
 
@@ -1116,11 +1179,6 @@ func (s *Session) streamLoop() {
 // pump forwards engine messages until the stream ends.
 func (s *Session) pump(conn *engine.Client) error {
 	payloader := s.codec.payloader()
-	var lastTimestamp uint32
-	// The engine stamps frames with a microsecond monotonic clock (time since boot, so
-	// far beyond 32 bits once scaled to 90 kHz). Timestamps are carried relative to the
-	// first frame of this stream, which keeps them inside a uint32 and still monotonic.
-	var baseCaptureUS uint64
 	var frames, events int
 	s.srv.opts.Log.Info("rtc stream open", "session", s.id)
 	defer func() {
@@ -1142,15 +1200,7 @@ func (s *Session) pump(conn *engine.Client) error {
 			if len(payloads) == 0 {
 				continue
 			}
-			timestamp := lastTimestamp + s.codec.clockRate()/30
-			if video.CaptureUS > 0 {
-				if baseCaptureUS == 0 {
-					baseCaptureUS = video.CaptureUS
-				}
-				elapsed := video.CaptureUS - baseCaptureUS
-				timestamp = uint32(elapsed * uint64(s.codec.clockRate()) / 1_000_000)
-			}
-			lastTimestamp = timestamp
+			timestamp := s.timeline.next(video.CaptureUS, s.codec.clockRate())
 			for index, payload := range payloads {
 				packet := &rtp.Packet{
 					Header: rtp.Header{

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -80,22 +81,19 @@ type Client struct {
 
 // Dial opens the engine stream.
 func Dial(ctx context.Context, opts Options) (*Client, error) {
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/stream?%s", opts.Port, streamQuery(opts))
-
-	subprotocols := []string{"nsl1"}
-	credential := opts.Token
-	if opts.Grant != "" {
-		credential = opts.Grant
-	}
-	if credential != "" {
-		subprotocols = append(subprotocols, "bearer."+credential)
-	}
-
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{
-		Subprotocols: subprotocols,
-	})
+	conn, resp, err := dialStream(dialCtx, opts)
+	if err != nil && opts.Codec == "h264" && resp != nil && resp.StatusCode == http.StatusBadRequest {
+		// Older engines reject the codec query flag. H.264 is their default lane, so retry
+		// without the flag; non-default codecs must fail rather than silently relabel frames.
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		legacy := opts
+		legacy.Codec = ""
+		conn, resp, err = dialStream(dialCtx, legacy)
+	}
 	if err != nil {
 		if resp != nil {
 			return nil, fmt.Errorf("engine dial: %w (HTTP %s)", err, resp.Status)
@@ -104,6 +102,19 @@ func Dial(ctx context.Context, opts Options) (*Client, error) {
 	}
 	conn.SetReadLimit(ReadLimit)
 	return &Client{conn: conn}, nil
+}
+
+func dialStream(ctx context.Context, opts Options) (*websocket.Conn, *http.Response, error) {
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/stream?%s", opts.Port, streamQuery(opts))
+	subprotocols := []string{"nsl1"}
+	credential := opts.Token
+	if opts.Grant != "" {
+		credential = opts.Grant
+	}
+	if credential != "" {
+		subprotocols = append(subprotocols, "bearer."+credential)
+	}
+	return websocket.Dial(ctx, endpoint, &websocket.DialOptions{Subprotocols: subprotocols})
 }
 
 // Read returns the next engine message. The payload aliases an internal buffer

@@ -39,10 +39,15 @@ if (existsSync(join(webDist, 'index.html'))) {
   console.warn('警告: packages/web/dist 不存在，控制台将不可用（先 pnpm build）');
 }
 
-// WebRTC 桥是 Go 二进制，随包发布；agent 会优先在 ../bin 下查找它。
-// 每次打包都重新编译：go/bin 里的旧文件会被原样打进包里，而 `go build ./...`
-// 只做类型检查、不产出二进制，靠它重建会静默发布旧代码。
-const rtcBin = join(root, 'go/bin/desk-rtc');
+// Publish native bridge binaries for the Node platforms supported by the CLI.
+const rtcTargets = [
+  { platform: 'darwin', arch: 'arm64', goos: 'darwin', goarch: 'arm64' },
+  { platform: 'darwin', arch: 'x64', goos: 'darwin', goarch: 'amd64' },
+  { platform: 'linux', arch: 'arm64', goos: 'linux', goarch: 'arm64' },
+  { platform: 'linux', arch: 'x64', goos: 'linux', goarch: 'amd64' },
+  { platform: 'win32', arch: 'arm64', goos: 'windows', goarch: 'arm64', ext: '.exe' },
+  { platform: 'win32', arch: 'x64', goos: 'windows', goarch: 'amd64', ext: '.exe' },
+];
 // 构建期打版本戳：运行时才知道自己是不是旧内核。
 const pkgVersion = agentPkg.version ?? '0.0.0';
 const commit = (() => {
@@ -50,18 +55,24 @@ const commit = (() => {
   return out.status === 0 ? out.stdout.trim() : 'unknown';
 })();
 const ldflags = [
+  '-s', '-w',
   '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildVersion=' + pkgVersion,
   '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildCommit=' + commit,
   '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildBuiltAt=' + new Date().toISOString(),
 ].join(' ');
-const built = spawnSync('go', ['-C', join(root, 'go'), 'build', '-ldflags', ldflags, '-o', 'bin/desk-rtc', './cmd/desk-rtc'], { stdio: 'inherit' });
-if (built.status !== 0) throw new Error('desk-rtc 构建失败；未生成发布包');
-if (existsSync(rtcBin)) {
-  mkdirSync(join(out, 'bin'), { recursive: true });
-  cpSync(rtcBin, join(out, 'bin/desk-rtc'));
-  chmodSync(join(out, 'bin/desk-rtc'), 0o755);
-} else {
-  console.warn('警告: go/bin/desk-rtc 不存在，发布包将只能使用 WebSocket 模式');
+for (const target of rtcTargets) {
+  const targetDir = join(out, 'bin', `${target.platform}-${target.arch}`);
+  mkdirSync(targetDir, { recursive: true });
+  const rtcBin = join(targetDir, `desk-rtc${target.ext ?? ''}`);
+  const built = spawnSync('go', ['-C', join(root, 'go'), 'build', '-ldflags', ldflags, '-o', rtcBin, './cmd/desk-rtc'], {
+    stdio: 'inherit',
+    env: { ...process.env, GOOS: target.goos, GOARCH: target.goarch, CGO_ENABLED: '0' },
+  });
+  if (built.error || built.status !== 0) {
+    const detail = built.error?.message ?? (built.signal ? `signal ${built.signal}` : `exit code ${built.status}`);
+    throw new Error(`desk-rtc 构建失败：${target.platform}-${target.arch} (${detail})`);
+  }
+  chmodSync(rtcBin, 0o755);
 }
 
 const pkg = {
@@ -89,4 +100,4 @@ for (const file of ['README.md', 'LICENSE']) {
 }
 for (const file of ['desk.js', 'desk-relay.js']) chmodSync(join(dist, file), 0o755);
 
-console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 bin，依赖仅 ws）`);
+console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${rtcTargets.length} 个平台桥接二进制，依赖仅 ws）`);

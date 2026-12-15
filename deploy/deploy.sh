@@ -8,7 +8,7 @@
 #   SERVER(默认 fde2e-cloud)  REMOTE_DIR(默认 /opt/fde2e-desk)
 #   EDGE_CONTAINER(默认 1Panel-openresty-uerE)
 #   EDGE_CONF_DIR(默认 /opt/1panel/apps/openresty/openresty/conf/conf.d)
-#   APP_ORIGIN(默认 https://desk.fde2e.com)  VIEWER_DOMAIN(默认 fde2e.com)
+#   APP_ORIGIN(默认 https://desk.fde2e.com)  VIEWER_DOMAIN(默认 desk.fde2e.com)
 #   BASE_IMAGE(默认 node:22-alpine)
 set -euo pipefail
 
@@ -17,7 +17,7 @@ REMOTE_DIR="${REMOTE_DIR:-/opt/fde2e-desk}"
 EDGE_CONTAINER="${EDGE_CONTAINER:-1Panel-openresty-uerE}"
 EDGE_CONF_DIR="${EDGE_CONF_DIR:-/opt/1panel/apps/openresty/openresty/conf/conf.d}"
 APP_HOST="${APP_HOST:-desk.fde2e.com}"
-VIEWER_DOMAIN="${VIEWER_DOMAIN:-fde2e.com}"
+VIEWER_DOMAIN="${VIEWER_DOMAIN:-desk.fde2e.com}"
 BASE_IMAGE="${BASE_IMAGE:-node:22-alpine}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VIEWER_DIR="$EDGE_CONF_DIR/desk-viewers"

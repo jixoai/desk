@@ -20,6 +20,7 @@
 - 不新增端口、不新增域名：复用引擎现有 origin、cookie 与鉴权。
 - agent 按路径前缀分流，/__rtc/* 之外的请求行为完全不变。
 - 桥只监听回环，由 agent 在引擎就绪后拉起、随 agent 退出回收。
+- viewer ticket 验证成功后默认进入 `/__rtc/viewer`；`/` 保留为 screen-relay 标准串流回退。
 
 ## 桥的 HTTP 契约
 
@@ -27,11 +28,15 @@
 | --- | --- |
 | GET /__rtc/viewer | 内置 viewer 页面（video + 输入映射） |
 | GET /__rtc/ice | {"iceServers":[...]}，与桥的 --ice-server 一致 |
-| POST /__rtc/offer | body 为 SDP offer，返回 201 + SDP answer |
+| POST /__rtc/offer | body 为包含完整 ICE candidates 的 SDP offer，返回 201 + 完整 SDP answer |
 | GET /__rtc/healthz | {"ok":true}，供 agent 判定就绪 |
 
 页面里的相对路径（offer、ice）在 /__rtc/ 前缀下自然解析；桥内部统一剥离前缀，
 所以直接访问回环地址也走同一张路由表。
+
+信令使用完整 SDP（非 trickle ICE）：viewer 必须等 `iceGatheringState=complete` 后才提交
+offer，桥也在 gathering 完成后才返回 answer。提前提交会漏掉之后异步收集到的候选，导致
+NAT 打洞结果依赖浏览器当时已收集到的候选，表现为连接时好时坏。
 
 ## 媒体
 
@@ -64,8 +69,8 @@
 
 ## 回退
 
-桥未启动、协商失败或 8 秒内没有解出首帧时，viewer 显示「改用标准串流画面」，
-链接到 /（引擎自带 WebSocket viewer）。**WebRTC 是增强，不是依赖。**
+桥未启动、协商失败或 8 秒内没有解出首帧时，viewer 提供重试与「改用标准串流画面」，
+链接到 /（引擎自带 viewer）。当前 RTC viewer 只传视频与控制数据，暂不传系统音频；需要音频时可使用该标准 viewer。
 
 ## 现状与下一步
 

@@ -1,6 +1,19 @@
 package bridge
 
-import "testing"
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/pion/rtp/codecs"
+	"github.com/pion/webrtc/v4"
+)
 
 const hevcOffer = "v=0\r\n" +
 	"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n" +
@@ -37,14 +50,14 @@ func TestOfferSupportsCodec(t *testing.T) {
 // because the engine lane decides the payload it packetizes.
 func TestVideoCodecFromQuery(t *testing.T) {
 	cases := map[string]videoCodec{
-		"hevc":  codecH265,
-		"HEVC":  codecH265,
-		"h265":  codecH265,
+		"hevc":   codecH265,
+		"HEVC":   codecH265,
+		"h265":   codecH265,
 		" h265 ": codecH265,
-		"h264":  codecH264,
-		"":      codecH264,
-		"av1":   codecAV1,
-		"AV1":   codecAV1,
+		"h264":   codecH264,
+		"":       codecH264,
+		"av1":    codecAV1,
+		"AV1":    codecAV1,
 	}
 	for raw, want := range cases {
 		if got := videoCodecFromQuery(raw); got != want {
@@ -52,6 +65,7 @@ func TestVideoCodecFromQuery(t *testing.T) {
 		}
 	}
 }
+
 // The engine runs one lane per codec, so the bridge must pick a lane the browser can
 // actually decode instead of relabelling a payload it cannot use.
 func TestChooseSessionCodec(t *testing.T) {
@@ -77,6 +91,7 @@ func TestChooseSessionCodec(t *testing.T) {
 		})
 	}
 }
+
 const av1Offer = "v=0\r\n" +
 	"m=video 9 UDP/TLS/RTP/SAVPF 45\r\n" +
 	"a=rtpmap:45 AV1/90000\r\n"
@@ -129,5 +144,94 @@ func TestAV1RtpMapAndCapability(t *testing.T) {
 	capability := codecAV1.capability()
 	if capability.MimeType != "video/AV1" {
 		t.Errorf("AV1 capability mime = %q", capability.MimeType)
+	}
+}
+
+func TestAV1CodecRegistersAndUsesAV1Packetizer(t *testing.T) {
+	if _, ok := codecAV1.payloader().(*codecs.AV1Payloader); !ok {
+		t.Fatalf("AV1 payloader = %T, want *codecs.AV1Payloader", codecAV1.payloader())
+	}
+
+	viewer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if _, err := viewer.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := viewer.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := viewer.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	if !offerSupportsCodec([]byte(offer.SDP), codecAV1) {
+		t.Fatal("test viewer offer does not include AV1")
+	}
+
+	server := New(Options{EnginePort: 1})
+	peer, err := server.api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	track, err := webrtc.NewTrackLocalStaticRTP(codecAV1.capability(), "video", "desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AddTrack(track); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetRemoteDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := peer.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(answer.SDP, "AV1/90000") {
+		t.Fatal("AV1-capable bridge answer omitted AV1")
+	}
+}
+
+func TestLegacyEngineFallbackAdvertisesOnlyH264(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		status  int
+		payload string
+	}{
+		{name: "missing capabilities endpoint", status: http.StatusNotFound},
+		{name: "empty modern capability list", status: http.StatusOK, payload: `{"lanes":[]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.payload)
+			}))
+			defer upstream.Close()
+
+			u, err := url.Parse(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, portText, err := net.SplitHostPort(u.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var port int
+			if _, err := fmt.Sscan(portText, &port); err != nil {
+				t.Fatal(err)
+			}
+
+			server := New(Options{EnginePort: port, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			got := server.advertisedCodecs()
+			if len(got) != 1 || got[0] != codecH264 {
+				t.Fatalf("advertisedCodecs() = %v, want only h264", got)
+			}
+		})
 	}
 }

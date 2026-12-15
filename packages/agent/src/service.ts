@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,16 +23,25 @@ function run(command: string, args: string[], allowFailure = false): string {
 }
 
 /**
- * 编码策略必须随服务定义一起落到 plist/systemd，而不是只存在于调用者的 shell 里。
+ * RTC/ICE 与编码策略必须随服务定义一起落到 plist/systemd，而不是只存在于安装者的 shell 里。
  *
  * 守护进程由 launchd 拉起，它的环境来自这里的 EnvironmentVariables；如果只把
  * DESK_CODEC 放在 `desk service install` 的父进程环境里，装完就丢了，策略等于没生效。
  */
-const CODEC_ENV_KEYS = ["DESK_CODEC", "DESK_RTC_FORCE_CODECS", "DESK_RTC_ALLOW_SOFTWARE_CODECS"] as const;
+const SERVICE_ENV_KEYS = [
+  'SCREEN_RELAY_AUDIO_OUTPUT',
+  'DESK_CODEC',
+  'DESK_RTC_FORCE_CODECS',
+  'DESK_RTC_ALLOW_SOFTWARE_CODECS',
+  'DESK_STUN_SERVERS',
+  'DESK_TURN_SERVER',
+  'DESK_TURN_USERNAME',
+  'DESK_TURN_CREDENTIAL',
+] as const;
 
-function codecEnvPairs(): Array<[string, string]> {
+function serviceEnvPairs(): Array<[string, string]> {
   const pairs: Array<[string, string]> = [];
-  for (const key of CODEC_ENV_KEYS) {
+  for (const key of SERVICE_ENV_KEYS) {
     const value = process.env[key];
     // 空字符串是有效值（表示"一个编码都不要"），所以只跳过 undefined。
     if (value !== undefined) pairs.push([key, value]);
@@ -42,7 +51,7 @@ function codecEnvPairs(): Array<[string, string]> {
 
 function macEnvDict(envPath: string): string {
   const entries = ["<key>PATH</key><string>" + escapeXml(envPath) + "</string>"];
-  for (const [key, value] of codecEnvPairs()) {
+  for (const [key, value] of serviceEnvPairs()) {
     entries.push("<key>" + key + "</key><string>" + escapeXml(value) + "</string>");
   }
   return entries.join("");
@@ -81,6 +90,9 @@ function macPlist(): string {
 
 function linuxUnit(): string {
   const envPath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
+  const environment = serviceEnvPairs()
+    .map(([key, value]) => `\nEnvironment=${escapeSystemdValue(`${key}=${value}`)}`)
+    .join('');
   return `[Unit]
 Description=Devices agent (fde2e-desk)
 After=network-online.target
@@ -90,11 +102,15 @@ Type=simple
 ExecStart=${process.execPath} ${cliPath()} up --foreground
 Restart=always
 RestartSec=5
-Environment=PATH=${envPath}${codecEnvPairs().map(([key, value]) => "\nEnvironment=" + key + "=" + value).join("")}
+Environment=${escapeSystemdValue(`PATH=${envPath}`)}${environment}
 
 [Install]
 WantedBy=default.target
 `;
+}
+
+function escapeSystemdValue(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
 }
 
 function escapeXml(value: string): string {
@@ -105,7 +121,8 @@ export function serviceInstall(log: Logger): void {
   if (isMac) {
     const path = macPlistPath();
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, macPlist());
+    writeFileSync(path, macPlist(), { mode: 0o600 });
+    chmodSync(path, 0o600);
     const uid = process.getuid?.() ?? 501;
     run('launchctl', ['bootout', `gui/${uid}/${LABEL}`], true);
     run('launchctl', ['bootstrap', `gui/${uid}`, path]);
@@ -117,7 +134,8 @@ export function serviceInstall(log: Logger): void {
   if (isLinux) {
     const path = linuxUnitPath();
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, linuxUnit());
+    writeFileSync(path, linuxUnit(), { mode: 0o600 });
+    chmodSync(path, 0o600);
     run('systemctl', ['--user', 'daemon-reload']);
     run('systemctl', ['--user', 'enable', '--now', UNIT]);
     log.info(`已安装 systemd 用户服务: ${path}`);

@@ -4,14 +4,14 @@
 控制面 `https://desk.fde2e.com`，viewer `https://<slug>.desk.fde2e.com`。构建在本机完成，镜像构建与运行在服务器。
 
 > 当前生产实例：阿里云 ECS `fde2e-cloud`（`47.117.152.3`），部署目录 `/opt/fde2e-desk`。
-> 泛证书 `*.fde2e.com` 由 acme.sh DNS-01 签发，容器内路径 `/www/alpha/_ssl/`。
+> viewer 证书需覆盖 `*.desk.fde2e.com`，并将 `desk.fde2e.com` 加入 SAN；证书由 acme.sh DNS-01 签发。
 > 备案恢复前，**不要依赖明文 HTTP 做任何校验**：阿里云可能直接拒绝 80 端口，一律走 HTTPS。
 
 ## 0. 前置条件
 
 - 本机（构建机）：Node.js ≥ 22、pnpm、到服务器的 `ssh` + `rsync`。
 - 服务器：Linux + Docker（命令需 `sudo`）、1Panel OpenResty 边缘容器（host 网络）。
-- DNS：`desk.fde2e.com` 与泛解析 `*.fde2e.com` 指向该服务器；证书覆盖 `*.fde2e.com`（单层通配，覆盖 `desk` 与所有 `<slug>`）。
+- DNS：`desk.fde2e.com` 与泛解析 `*.desk.fde2e.com` 指向该服务器；证书覆盖 `desk.fde2e.com` 和 `*.desk.fde2e.com`。设备域名是 `<slug>.desk.fde2e.com`，单独的 `*.fde2e.com` 不覆盖这一层级。
 - 服务器目录 `/opt/fde2e-desk`，其中 `data/` 挂载为容器 `/data`。
 
 为什么在本地构建：`deploy/runtime.mjs` 把 relay 的 `dist`（含 web）与生产依赖组装成 `deploy/.runtime/app`，并生成只做 `COPY` 的 Dockerfile，服务器 `docker build` 无需联网装依赖。
@@ -71,7 +71,7 @@
 | `REMOTE_DIR` | `/opt/fde2e-desk` | 服务器部署目录 |
 | `EDGE_CONTAINER` | `1Panel-openresty-uerE` | OpenResty 容器名 |
 | `EDGE_CONF_DIR` | `/opt/1panel/apps/openresty/openresty/conf/conf.d` | 宿主机 conf.d |
-| `APP_HOST` / `VIEWER_DOMAIN` | `desk.fde2e.com` / `fde2e.com` | 域名 |
+| `APP_HOST` / `VIEWER_DOMAIN` | `desk.fde2e.com` / `desk.fde2e.com` | 控制面与 viewer 父域 |
 | `BASE_IMAGE` | `node:22-alpine` | 镜像基础（服务器上需已有或可拉取） |
 
 `--no-build`：只同步文件并重装 vhost/同步服务、不重建镜像（仍会 `up -d` 保证容器存在）。
@@ -111,7 +111,7 @@ sudo cat /opt/1panel/apps/openresty/openresty/conf/conf.d/desk-viewers/server_na
 | 变量 | 生产值 | 说明 |
 | --- | --- | --- |
 | `APP_ORIGIN` | `https://desk.fde2e.com` | 必须与浏览器地址完全一致，否则写请求被 CSRF 拒绝 |
-| `VIEWER_DOMAIN` | `fde2e.com` | 决定 viewer host，必须被证书覆盖 |
+| `VIEWER_DOMAIN` | `desk.fde2e.com` | 设备 viewer 为 `<slug>.desk.fde2e.com`，必须被证书覆盖 |
 | `ADMIN_PASSWORD` | 首次部署随机生成 | compose 强制要求，缺失直接报错 |
 | `COOKIE_SECRET` | 首次部署随机生成 | **必须随 `data/` 备份** |
 | `NGINX_SERVER_NAMES` | `/data/nginx/server_names.conf` | compose 已固定；不设置则 relay 不写域名列表，viewer 无法被匹配 |

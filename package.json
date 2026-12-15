@@ -10,7 +10,7 @@
     "typecheck": "pnpm --filter @fde2e/desk-shared build && pnpm -r typecheck",
     "test": "pnpm -r --if-present test",
     "bundle": "node scripts/bundle-release.mjs",
-    "test:package": "bash scripts/test-package.sh",
+    "test:package": "node scripts/test-package.mjs",
     "dev:web": "pnpm --filter @fde2e/desk-web dev",
     "relay": "pnpm --filter @fde2e/desk-relay start",
     "agent": "pnpm --filter @fde2e/desk-agent exec tsx src/cli.ts"

@@ -87,6 +87,10 @@ function startFakeAgent(token, upstreamPort) {
         // closes early must be replayed after the head is actually written.
         const socket = connect({ host: '127.0.0.1', port: upstreamPort }, () => {
           socket.write(frame.payload);
+          if (socket.__pending?.length) {
+            socket.write(socket.__pending);
+            socket.__pending = Buffer.alloc(0);
+          }
           if (socket.__endAfterFlush) socket.end();
         });
         socket.on('data', (chunk) => ws.send(encodeFrame(2, frame.id, chunk)));
@@ -189,6 +193,7 @@ test('viewer traffic crosses the tunnel for GET and for a body without content-l
   const ticket = new URL(url);
   const auth = await rawRequest({ host: viewerHostHeader, path: ticket.pathname + ticket.search });
   assert.equal(auth.status, 302, 'viewer ticket accepted');
+  assert.equal(auth.headers.location, '/__rtc/viewer', 'authorized control opens the WebRTC viewer');
   const viewerCookie = (auth.headers['set-cookie'] ?? [''])[0].split(';')[0];
   assert.match(viewerCookie, /^gd_view=/, 'viewer cookie issued');
 

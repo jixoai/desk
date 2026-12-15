@@ -1,39 +1,74 @@
 # Desk — 设计说明（冻结契约 v1）
 
 > 目标：把局域网/公网中的个人设备注册到一个控制面，在浏览器中远程接管桌面。
-> 底层串流与输入由 [screen-relay](https://screen-relay.dev) 提供；本项目负责设备注册、反向隧道、
-> 鉴权、以及把 screen-relay 自带 viewer 以每设备独立 HTTPS 源站的形式暴露出来。
+> 底层采集、编码与输入由 [screen-relay](https://screen-relay.dev) 提供；本项目负责设备注册、反向隧道、
+> 鉴权，并通过 desk-rtc 提供 WebRTC viewer；screen-relay 自带 viewer 保留作标准串流回退。
 
 状态：v1 契约（2025-12-07 起）。改动需同步更新本文件与 `packages/shared/src/types.ts`。
 
-## 1. 为什么是「每设备子域 + 反向隧道 + 原版 viewer」
+## 1. 为什么是「每设备子域 + 反向隧道 + 独立 WebRTC viewer」
 
 - screen-relay engine 绑 127.0.0.1，所有数据端点要 `Authorization: Bearer <token>`；
   viewer 页面 `X-Frame-Options: DENY` / `frame-ancestors 'none'`，不能被 iframe 嵌入。
-- engine 校验 `Host` 必须等于 `--public` 的 authority，并校验 `Origin`；因此每个设备给一个
-  **独立 HTTPS origin**（`<slug>.desk.fde2e.com`）最省事：Host/Origin 天然匹配，浏览器同源，
-  viewer 的 `/stream`、`/capabilities`、`/clipboard`、`/viewer.js` 全部原样工作，无需自研视频前端。
+- engine 校验 `Host` / `Origin`，viewer 页面也不能被 iframe 嵌入；因此每个设备给一个
+  **独立 HTTPS origin**（`https://<slug>.desk.fde2e.com`），使 viewer 同源且按设备隔离；授权后的
+  控制入口进入 `/__rtc/viewer`，screen-relay 自带 viewer 仍可从 `/` 访问。
 - 设备在 NAT 后：设备端 agent 主动连出 WSS 到 relay，relay 把浏览器 TCP 字节流复用进这条隧道。
   agent 本地把自己伪装成「带 token 的客户端」——token 永远不离开设备。
 
 ## 2. 拓扑
 
-```
-浏览器 ──https──> edge nginx (118.26.39.57:443, 通配证书 *.fde2e.com)
-                    │  desk.fde2e.com            -> relay:18080（控制面 SPA + API）
-                    │  <slug>.desk.fde2e.com             -> relay:18080（viewer 代理，Host 透传）
-                    ▼
-                  relay (Node, Docker)  ──wss /agent──>  agent (设备端, Node CLI)
-                    │                                      │ 读取本地 engine token
-                    │                                      ▼
-                    │                              screen-relay engine 127.0.0.1:8080
-                    └── 每条浏览器连接 = 一个 tunnel stream（原始 TCP 字节管道）
+**HTTPS 请求与设备隧道**
+
+```mermaid
+flowchart LR
+  subgraph Browser[浏览器]
+    Console[控制台<br/>desk.fde2e.com<br/>SPA / API]
+    Viewer[设备 Viewer<br/>&lt;slug&gt;.desk.fde2e.com<br/>RTC 页面或标准 viewer]
+  end
+
+  subgraph Server[公网入口与服务器]
+    Nginx[Edge nginx<br/>TLS :443<br/>desk.fde2e.com + 精确 viewer Host]
+    Relay[Relay<br/>Node / Docker<br/>127.0.0.1:18080]
+    Nginx -->|HTTP，保留 Host| Relay
+  end
+
+  subgraph Device[设备，位于 NAT 后]
+    Agent[Agent CLI<br/>主动连接 WSS /agent]
+    RTC[desk-rtc<br/>loopback HTTP]
+    Engine[screen-relay engine<br/>127.0.0.1:8080]
+    Agent -->|/__rtc/*| RTC
+    Agent -->|其他 HTTP / WS<br/>/、/viewer.js、/stream 等| Engine
+    RTC <-->|NSL1 / WebSocket| Engine
+  end
+
+  Console -->|HTTPS：desk.fde2e.com| Nginx
+  Viewer -->|HTTPS：&lt;slug&gt;.desk.fde2e.com| Nginx
+  Relay <-->|持久 WSS 隧道<br/>按请求复用 streams| Agent
 ```
 
-- 域名：`APP_ORIGIN=https://desk.fde2e.com`，`VIEWER_DOMAIN=fde2e.com`（可配置；
-  若将来签发 `*.desk.fde2e.com` 通配证书，改成 `desk.fde2e.com` 即可，无需改代码）。
-- 为什么 viewer 不放在 `<slug>.desk.fde2e.com`：现有证书是 `*.fde2e.com`（单层通配），
-  TLS 不覆盖多一层；DNS 通配是覆盖的。单层 slug 立即可用，零证书维护。
+**WebRTC 媒体与控制数据**
+
+```mermaid
+flowchart LR
+  Browser[浏览器中的 RTC viewer]
+  Bridge[设备上的 desk-rtc]
+  Engine[screen-relay engine]
+  Turn[可选 TURN server]
+
+  Browser <-->|ICE 建连<br/>DTLS-SRTP 视频<br/>DataChannel 输入 / 事件| Bridge
+  Bridge <-->|NSL1 / WebSocket| Engine
+  Browser -.直连受限时经 TURN 中继媒体.-> Turn
+  Turn -.-> Bridge
+```
+
+- **打开设备**：控制台调用 `POST /api/devices/:id/open` 获取带一次性 ticket 的 viewer URL；浏览器访问 `/__auth?t=...` 后，relay 设置 viewer cookie 并跳转到 `/__rtc/viewer`。
+- **信令与回退**：`/__rtc/*` 的 HTTPS 信令，以及标准 viewer 的页面资源、`/stream` 视频和相关 WebSocket 请求，都经过 nginx → relay → agent 隧道。relay 按 viewer Host 找到设备；每个 HTTP 请求或 WebSocket upgrade 使用独立 tunnel stream。agent 把 `/__rtc/*` 转给 desk-rtc，其余路径转给 screen-relay engine。RTC viewer 不可用时，`/` 仍可打开 screen-relay 自带 viewer。
+- **媒体与输入**：SDP/ICE 信令经过 HTTPS 隧道；协商完成后，视频和 DataChannel 在浏览器与 desk-rtc 间经 ICE 尝试直连，受限网络可配置 TURN。输入和事件经 DataChannel 到 desk-rtc，再由 NSL1/WS 交给 screen-relay engine，不经过 relay 的 HTTP 隧道。
+- **本项目域名**：控制面为 `https://desk.fde2e.com`，设备 viewer 为
+  `https://<slug>.desk.fde2e.com`（`APP_ORIGIN=https://desk.fde2e.com`、
+  `VIEWER_DOMAIN=desk.fde2e.com`）。DNS 需解析控制面和 `*.desk.fde2e.com`；证书需包含
+  `desk.fde2e.com` 及 `*.desk.fde2e.com`。`*.fde2e.com` 只覆盖一层子域，不能覆盖设备 viewer。
 
 ## 3. 隧道协议（relay <-> agent）
 
@@ -48,7 +83,7 @@
 | 5 | ERROR | 双向 | UTF-8 错误文本（仅日志用） |
 
 - streamId 由 relay 单调分配（uint32，非 0）。
-- 一个 stream 承载一条浏览器 TCP 连接；HTTP keep-alive 天然工作（同 origin 连接复用）。
+- 一个 stream 承载一条 HTTP 请求或 WebSocket upgrade 连接；浏览器侧的 HTTP keep-alive 由 relay 处理，同一 TCP 连接上的后续请求各自转成 tunnel stream。
 - 背压：relay 侧 socket `write()===false` 时 `ws.pause()`，`drain` 时 resume；
   agent 侧同理。单条 stream 缓冲上限 16 MiB，超限即关闭（防止内存爆炸）。
 - agent 收到 OPEN 后：解析并重写请求头 →
@@ -65,8 +100,8 @@
 - 设备：注册码 `code`（10 字符 Crockford Base32，TTL 10 分钟，一次性，服务端只存 sha256）→
   换取 `deviceToken`（32B base64url，服务端只存 sha256）。agent 用 `Authorization: Bearer` 连 `/agent`。
 - viewer：控制面 `POST /api/devices/:id/open` 返回一次性 `viewerTicket`（HMAC，60s，含 deviceId）→
-  浏览器跳转 `https://<slug>.<viewerDomain>/__auth?t=...` → relay 校验后设置
-  `gd_view_<slug>` cookie（HttpOnly; Secure; SameSite=Lax; 12h）→ 302 `/`。
+  浏览器跳转 `https://<slug>.desk.fde2e.com/__auth?t=...` → relay 校验后设置
+  `gd_view_<slug>` cookie（HttpOnly; Secure; SameSite=Lax; 12h）→ 302 `/__rtc/viewer`。
   viewer 域下除 `/__auth` 外全部要求该 cookie；WS 握手若有 `Origin` 必须是同源。
 - 所有改状态的 `/api/*` 请求校验 `Origin === APP_ORIGIN`（CSRF）。
 
@@ -145,7 +180,5 @@ desk version
 - 一键部署：`./deploy/deploy.sh`（本地构建 → rsync → 服务器 docker build → compose up →
   安装/重启同步服务 → reload nginx → 健康检查）。
 - 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://desk.fde2e.com
-  VIEWER_DOMAIN=fde2e.com ADMIN_PASSWORD=... COOKIE_SECRET=...
+  VIEWER_DOMAIN=desk.fde2e.com ADMIN_PASSWORD=... COOKIE_SECRET=...
   NGINX_SERVER_NAMES=/data/nginx/server_names.conf`
-
-- 环境变量：`PORT=18080 DATA_DIR=/data APP_ORIGIN=https://desk.fde2e.com VIEWER_DOMAIN=fde2e.com ADMIN_PASSWORD=...`

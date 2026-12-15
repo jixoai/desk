@@ -44,6 +44,27 @@ func splitList(raw string) []string {
 	return values
 }
 
+func buildICEServers(urls []string, username, credential string) ([]webrtc.ICEServer, error) {
+	servers := make([]webrtc.ICEServer, 0, len(urls))
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		server := webrtc.ICEServer{URLs: []string{raw}}
+		lower := strings.ToLower(raw)
+		if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
+			if username == "" || credential == "" {
+				return nil, fmt.Errorf("TURN server %q requires DESK_TURN_USERNAME and DESK_TURN_CREDENTIAL", raw)
+			}
+			server.Username = username
+			server.Credential = credential
+			server.CredentialType = webrtc.ICECredentialTypePassword
+		}
+		servers = append(servers, server)
+	}
+	return servers, nil
+}
+
 func main() {
 	var (
 		enginePort = flag.Int("engine-port", 0, "loopback port of the screen-relay engine")
@@ -67,12 +88,10 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
-	servers := make([]webrtc.ICEServer, 0, len(iceServers))
-	for _, raw := range iceServers {
-		if raw == "" {
-			continue
-		}
-		servers = append(servers, webrtc.ICEServer{URLs: []string{raw}})
+	servers, err := buildICEServers(iceServers, os.Getenv("DESK_TURN_USERNAME"), os.Getenv("DESK_TURN_CREDENTIAL"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "desk-rtc:", err)
+		os.Exit(2)
 	}
 
 	server := bridge.New(bridge.Options{
