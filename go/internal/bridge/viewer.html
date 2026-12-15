@@ -156,6 +156,10 @@ function isPasteShortcut(event) {
   return (event.metaKey || event.ctrlKey) && !event.altKey && event.code === 'KeyV';
 }
 
+function isModifierCode(code) {
+  return /^(?:Shift|Control|Alt|Meta)(?:Left|Right)$/.test(code);
+}
+
 function sendRemotePasteShortcut(event) {
   const modifierPhysical = primaryModifierPhysicalCode(event);
   const modifierRemote = primaryModifierRemoteCode(event);
@@ -299,14 +303,28 @@ stage.addEventListener('keydown', (event) => {
   }
   const code = remoteCode(event);
   if (code) {
-    // Browser key repeat is not a second physical key press. Keeping one
-    // down/up pair per physical key prevents stuck modifiers and duplicates.
-    if (event.repeat || heldKeys.has(event.code)) return;
+    // screen-relay keeps a set of pressed keys and therefore does not repeat
+    // a key when it receives another key-down for the same HID usage. Turn a
+    // browser repeat into an ordered release/press cycle so Backspace, Delete,
+    // arrows and ordinary held characters repeat on the remote desktop.
+    if (event.repeat) {
+      if (isModifierCode(event.code)) return;
+      if (heldKeys.has(event.code)) {
+        send(record(2, code));
+        send(record(1, code, 0, pointer.x, pointer.y, 0, 0));
+      } else {
+        heldKeys.set(event.code, code);
+        send(record(1, code, 0, pointer.x, pointer.y, 0, 0));
+      }
+      event.preventDefault();
+      return;
+    }
+    if (heldKeys.has(event.code)) return;
     heldKeys.set(event.code, code);
     send(record(1, code, 0, pointer.x, pointer.y, 0, 0));
     event.preventDefault();
   } else if (event.key && event.key.length === 1) {
-    if (!event.repeat) send(record(8, 0, event.key.codePointAt(0), 0, 0, 0, 0));
+    send(record(8, 0, event.key.codePointAt(0), 0, 0, 0, 0));
     event.preventDefault();
   }
 });
