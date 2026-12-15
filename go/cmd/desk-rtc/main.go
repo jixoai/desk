@@ -70,6 +70,7 @@ func main() {
 		enginePort = flag.Int("engine-port", 0, "loopback port of the screen-relay engine")
 		token      = flag.String("token", "", "engine session token (optional for loopback sessions)")
 		tokenFile  = flag.String("token-file", "", "file the engine rewrites when it restarts; re-read for every connection")
+		platform   = flag.String("platform", "", "controlled desktop platform (darwin, win32, linux)")
 		listen     = flag.String("listen", "127.0.0.1:18082", "signaling listen address")
 		debug      = flag.Bool("debug", false, "enable debug logging")
 	)
@@ -98,6 +99,7 @@ func main() {
 		EnginePort: *enginePort,
 		Token:      *token,
 		TokenFile:  *tokenFile,
+		Platform:   *platform,
 		ICEServers: servers,
 		Log:        logger,
 		// Software lanes are opt-in: a host without AV1 hardware would otherwise advertise

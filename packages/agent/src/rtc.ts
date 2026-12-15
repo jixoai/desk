@@ -83,7 +83,11 @@ export async function startRtcBridge(options: {
   }
 
   const port = await freePort();
-  const args = ['--engine-port', String(options.enginePort), '--listen', `127.0.0.1:${port}`];
+  const args = [
+    '--engine-port', String(options.enginePort),
+    '--listen', `127.0.0.1:${port}`,
+    '--platform', process.platform,
+  ];
   if (options.token) args.push('--token', options.token);
   if (options.tokenFile) args.push('--token-file', options.tokenFile);
   // Without STUN the bridge only gathers host candidates on private addresses, which a
