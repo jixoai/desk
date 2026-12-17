@@ -1,5 +1,5 @@
 {
-  "reportAt": "2026-12-17T15:46:45.635Z",
+  "reportAt": "2026-12-17T16:50:16.659Z",
   "scope": {
     "repository": "desk",
     "screenRelayForkTouched": false
@@ -27,8 +27,8 @@
         "enginePids": [
           71067
         ],
-        "samples": 3713,
-        "elapsedSeconds": 18838,
+        "samples": 4454,
+        "elapsedSeconds": 22601,
         "healthFailures": 0,
         "issueSamples": 0
       },
