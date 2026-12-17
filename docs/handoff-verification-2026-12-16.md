@@ -1,12 +1,12 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-17 12:00（Asia/Shanghai）
+更新时间为 2026-12-17 18:33（Asia/Shanghai）
 
 ## 范围与结论
 
 本报告只覆盖 desk 项目。未读取、修改或运行用户本地的 screen-relay fork。被测版本为 `/tmp` 隔离安装的 desk 发布包，engine 使用 npm 上游 screen-relay 0.2.0。
 
-代码、候选发布包、回归脚本和本机浏览器证据已更新。当前候选 SHA-256 为 `8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca`，包含 Relay loopback viewer 域名修复和 viewer 恢复自动重连修复。24 小时窗口仍在运行，但观察包的 `desk-rtc` 早于最近的 viewer HTML 改动。生产公网只读检查成功，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
+代码、候选发布包、回归脚本和本机浏览器证据已更新。当前最终候选来自提交 `5553d82`，tarball SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`，桥构建指纹为 `5553d82`。最终包的 24 小时观察从 2026-12-17 10:30:11 UTC 开始，预计不早于 2026-12-18 10:30:11 UTC 完成。生产公网只读检查成功，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
 
 ## 发布包与自动化测试
 
@@ -16,24 +16,36 @@
 
 ## 当前发布包和回归补充
 
-- 最新构建的安装包为 `/tmp/desk-resume-e2e/fde2e-desk-0.1.1.tgz`，SHA-256 为 `8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca`。包内 smoke 检查通过。输出位于 `verification/package-smoke-pause-resume-2026-12-17.log`。最新 typecheck、全套 Node 测试、Go race 测试和 OpenSpec 校验输出位于 `verification/final-validation-pause-resume-2026-12-17.log`。
+- 候选安装包为 `/tmp/desk-committed-package/fde2e-desk-0.1.1.tgz`，SHA-256 为 `96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5`，桥构建指纹为 `0aa49eb`。包 smoke 见 `verification/package-smoke-committed-2026-12-17.txt`。typecheck、全套 Node 测试、Go race 测试和 OpenSpec 校验见 `verification/final-validation-committed-2026-12-17.txt`。
+- 按 `0aa49eb` 重建后的最终候选包为 `/tmp/desk-committed-package/fde2e-desk-0.1.1.tgz`，SHA-256 为 `96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5`。桥版本上报 `0.1.1+0aa49eb`。该包的 smoke 通过。
 - 修复 viewer 的暂停恢复行为。viewer 等待暂停解除期间会轮询设备状态，在控制台恢复后自动发起新 peer 协商。暂停状态下人工强制重连仍然可用。
 - 用隔离发布包、Relay 和上游 screen-relay 0.2.0 做 Chrome 158 实测。连接清单显示两个独立 H.264 WebRTC viewer。控制台暂停后两边都出现强制重连提示，点击控制台恢复后两个 viewer 均自动连回 3840×2160 RTC。trace 分别是 180/180 和 73/73 个 live、connected 样本，候选对均为 `host->host`。摘要和原始 trace 见 `verification/desk-two-viewer-resume.json` 与同前缀的两个 JSONL 文件。
 - 单 viewer 暂停解除和暂停期间的强制重连也以 Chrome 实测。单 viewer trace 为 49/49 live，证据见 `verification/desk-pause-resume-auto-reconnect.json` 与 JSONL。双 viewer UI 清单截图见 `verification/desk-two-viewer-roster.png`。
 - 最新发布包隔离 agent 上做了引擎重启回归。screen-relay PID 从 `47745` 换为 `85012`，引擎端口 `18993` 不变。agent PID `51249`、bridge PID `51265`、bridge 端口 `50371` 保持不变，token 文件轮换。打开的 Chrome viewer 继续接收 3840×2160 画面，trace 为 180/180 live、connected，零 stalled、零 stale，尾部 8 个样本均正常。证据见 `verification/desk-engine-same-bridge-viewer.json` 与 trace JSONL。
+- 基于 `0aa49eb` 的提交包也重跑了同桥引擎重启，规避先前隔离 engine 在 60 fps 时失去采集尺寸的情况后验证成功。screen-relay PID 从 `11721` 换为 `24933`，引擎端口 `18993` 不变。agent PID `12448`、bridge PID `12462`、bridge 端口 `49611` 保持不变，token 文件与 bridge 启动 token 不同。Chrome viewer 持续显示 3840×2160，trace 为 180/180 live、connected，零 stalled、零 stale。证据见 `verification/desk-engine-same-bridge-viewer-committed.json` 与 trace JSONL。
+- 该隔离 engine 的初次 60 fps 回归也发生了采集失败，日志为 `Unsupported display size 0x0 for H.264 level 5.2 at 60 fps`。查询到的系统显示器仍为在线 3840×2160。以 30 fps 重启隔离 engine 后，health 正常，浏览器恢复测试通过。此为该临时上游 engine 会话的采集问题，正式 soak engine 未受影响。
 - 生产只读探测中，`https://desk.fde2e.com/api/health` 返回 HTTP 200，浏览器能打开控制台但停在管理员登录页。本轮没有使用管理员凭据，也没有连接生产设备。因此公网 WebRTC 和公网 NAT 路径仍无证据。
+- 最终候选包 `/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz` 的 SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。隔离安装、CLI smoke、全平台 bridge 打包和 Chrome 158 viewer 连接均通过。完整输出见 `verification/package-smoke-5553d82-2026-12-17.txt`、`verification/final-validation-5553d82-2026-12-17.txt`。最终包的全套构建、OpenSpec、Node、Go race 和 48 项 agent 测试均通过。
 
 ## 原三项验收标准
 
 | 标准 | 当前结果 | 证据和缺口 |
 |---|---|---|
-| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 已观测 13 小时 54 分，尚未满 24 小时 | 观察始于 2026-12-16 13:57:34 UTC。最新样本时间为 2026-12-17 03:51:53 UTC，共 9,793 个样本，最大间隔 5.827 秒。agent PID `83367`、bridge PID `83875`、端口 `53294` 全程未变，每个样本恰好一个 bridge，health 失败为零。当前候选的 agent CLI 与观察包字节一致，六个平台的 bridge 已重建，嵌入 viewer 自动恢复补丁。当前观察不能代表当前 tarball 的完整 24 小时运行。包内容比较见 `verification/package-candidates-2026-12-17.json`。统计见 `verification/soak-final-package-current.json`。 |
-| viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机 H.264、合成 HEVC/AV1 trace 通过，公网未验证 | 历史双 viewer trace 为 16/16 live。最新 Chrome 158 双 viewer trace 为 180/180 和 73/73 live、connected，3840×2160，候选对均为 `host->host`。另从同一 soak agent PID `83367`、bridge PID `83875` 导出了 180/180 live trace。HEVC 与 AV1 bridge/browser trace 各为 6/6 live。均含非空 pairs。本机候选对不能证明公网 NAT 穿透。 |
-| 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 尚未通过 | 截至 2026-12-17 03:51:53 UTC 的观察时长为 13 小时 54 分。agent、supervisor、engine 日志中的两类消息计数均为零。需要等观察达到 24 小时后再统计。观察期间没有拼接其他 agent 窗口。 |
+| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 最终包窗口刚开始，未满 24 小时 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。基线始于 2026-12-17 10:30:11 UTC，agent PID `80049`、bridge PID `80072`、bridge 端口 `64180`、engine PID `71067`、engine 端口 `18994`。watcher 每 5 秒采样，当前仅有早期样本。原始记录为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`，基线为 `/tmp/desk-engine-recovery-e2e/soak-baseline-5553d82.json`。 |
+| viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机 H.264、合成 HEVC/AV1 trace 通过，公网未验证 | 最终包在 agent 重启后稳定窗口的 Chrome 158 trace 为 180/180 live、connected，3840×2160，候选对 `host->host`，零 stale/stalled。摘要和原始 trace 为 `verification/desk-final-5553d82-stable-browser.json` 与同前缀 JSONL。刚重启后的另一份 trace 保留了 4 个重新协商样本，未被用于稳定窗口结论。历史双 viewer、HEVC 与 AV1 bridge/browser trace 也均含非空 pairs。本机候选对不能证明公网 NAT 穿透。 |
+| 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 尚未通过 | 最终包窗口尚未满 24 小时。watcher 会检测 agent/engine 日志文件轮转、采样断档、PID/端口变化及两类目标字符串。旧包窗口已停止并单独标记为过期，不能替代最终包证据。 |
+
+### 两个 24 小时观察窗口需要分别解释
+
+- 早期窗口始于 2026-12-16 13:57:34 UTC，使用 tarball `8e70ddea...`，agent PID `83367`、bridge PID `83875`、端口 `53294`。2026-12-17 05:50 UTC 时已持续约 15 小时 53 分，样本间最大间隔约 5.827 秒。进程、端口和 health 样本稳定，匹配 `engine not ready` / `已失联` 的可见日志为零。
+- 早期窗口 2026-12-17 02:34 UTC 有一次计划内 Relay 包替换，agent 记录 WebSocket 1006，Relay 日志约一秒后记录设备上线。这个事件不匹配目标字符串 `已失联`，但仍是人工维护中断，已披露。
+- 早期窗口 2026-12-17 02:37 UTC 经历了桌面分辨率变化，engine 尝试同端口恢复。engine 日志文件随后被重建，旧文件没有留档。因此只能确认保留日志文件及 agent 日志中的匹配计数为零，不能证明轮转前 engine log 的整个窗口没有目标事件。这条证据不能通过原标准第 3 项。
+- 最终候选 `5553d82` 的观察始于 2026-12-17 10:30:11 UTC，专用 watcher 每 5 秒记录一个样本，并按文件身份和字节偏移统计 agent 与 engine 日志。预计不早于 2026-12-18 10:30:11 UTC 满 24 小时。达标前可靠性验收保持未通过。到点后还需核对 watcher PID、采样覆盖、日志轮转计数及 `engine not ready` / `已失联` 字符串计数，再更新证据和结论。
+- 截至 2026-12-17 10:41:52 UTC，最终包窗口已连续采样约 10 分钟，120 个样本，最大间隔 5.096 秒，agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 均未变，health 失败、日志轮转、`engine not ready` 和 `已失联` 增量均为零。当前统计见 `verification/soak-5553d82-package-current.json`，不足 24 小时所以仍未通过。
 
 观察窗口中曾按计划替换隔离 Relay 包。agent 记录了一次 `与 relay 的连接断开 (1006)`，Relay 日志在同一秒记录设备重新上线。这条日志不匹配验收要求中的 `已失联`，但它属于有意进行的 Relay 重启，统计和结论均予以披露。
 
-原可靠性验收保持未通过。当前统计见 `verification/soak-final-package-current.json`，包差异与观察范围见 `verification/package-candidates-2026-12-17.json`。逐样本原始记录暂存于 `/tmp/desk-current-final-e2e/final-package-8e70-after-agent-restart.jsonl`。满 24 小时后将复制完整记录到 `verification/` 并更新结论。即便计时结束，因最新 viewer 补丁不在观察包内，也不会将这段窗口表述为当前完整 tarball 的 24 小时验收。
+原可靠性验收保持未通过。最终包观察达到 24 小时前，不宣称三项标准完成。旧 fcdb2d0 和 14adf73 观察均已标为过期或被后续包取代，避免把旧包窗口拼接成最终包证据。
 
 ## Relay loopback viewer 域名修复
 
@@ -57,6 +69,12 @@
 viewer 保持打开时重启 engine，token 更新，bridge 端口维持 `53294`，Chrome 随后恢复 RTC 帧。该次真实重启没有越过 supervisor 的 30 秒 `engine not ready` 门槛。因此它验证快速重启路径和 bridge 端口稳定性，没有实测启动超时后的浏览器恢复。超时分支目前由策略单测覆盖。
 
 trace 位于 `verification/desk-current-final-package-engine-restart.jsonl`，复现脚本为 `.agents/e2e/desk-engine-restart.mjs`。
+
+### 最终包真实 engine 进程退出恢复
+
+- 在隔离端口 `18994` 对真实 `relay-engine` 子进程发送 `SIGTERM`，没有使用状态 shim。提交 `14adf73` 的最终前一包测试中，engine PID 从 `23069` 换为 `32237`，agent PID `22980`、bridge PID `23092`、bridge 端口 `61476` 均保持，Chrome trace 尾部 8 个样本为 live、connected、新鲜画面。提交 `8a91641` 的同类测试恢复约 2.9 秒，engine PID 从 `57674` 换为 `65296`，agent PID `63429`、bridge PID `63452`、端口 `59761` 保持。详细结果见 `/tmp/desk-engine-recovery-e2e/real-engine-restart-8a91641.json`。
+- 另一轮带失败状态快照的同类测试在约 7.1 秒恢复，确认 `component_failed` / `engine exited` 状态会进入同端口恢复逻辑。新增的最终日志分类回归测试随提交 `5553d82` 保留。
+- 该测试证实同端口 bridge 和 token 轮换路径。故障窗口内的 stale/stalled 样本会保留在 trace 中，不能从整段 trace 宣称零停帧。
 
 ## 连接管理与 H.264 本机浏览器
 
@@ -93,7 +111,7 @@ trace 位于 `verification/desk-current-final-package-controls.jsonl`，脚本�
 
 同一 24 小时观察期间，agent 记录到桌面尺寸从 3840×2160 变为 1920×1080，按 30 fps 在原引擎端口恢复。随后 engine 日志记录 VideoToolbox 最近 30 帧中有 24 帧超过预算，并切换到 x264。观察器没有发现 agent PID、bridge PID 或 bridge 端口变化，health 检查持续成功。这确认了当前构建实际走过引擎恢复和编码器回退分支，也说明宿主采集／编码压力是需要继续排查的路径。事件记录见 `verification/soak-final-package-current.json`。此事件不是历史 342 ms 尖峰的因果证明。
 
-没有重现历史 342 ms 尖峰。上游没有提供单向 `networkMs`、`latencyMs`、采集或编码耗时，因此这些字段为 null。RTT 是往返时间，不等同单向延迟。现有证据无法定位历史尖峰根因。
+没有重现历史 342 ms 尖峰。显示尺寸变化回归中观察到一次 279 ms RTT 峰值，同一秒 hostFps 和 fps 为 0，随后从 3840×2160 切换至 1920×1080，符合宿主采集停顿的特征。稳定窗口的 RTT p95 为 1 ms，hostFps p95 约 30 fps。上游没有提供单向 `networkMs`、`latencyMs`、采集或编码耗时，因此这些字段为 null。RTT 是往返时间，不等同单向延迟。现有证据仍无法定位历史尖峰根因。证据见 `verification/desk-engine-process-recovery-14adf73.json` 及同前缀 trace。
 
 ## Safari、其他平台与剩余 HEVC/AV1 任务
 
@@ -103,7 +121,7 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 
 ## 工作区和环境状态
 
-- 源码、回归脚本和当前证据已提交为 `8b9033b feat(desk): 完成连接管理与 RTC 恢复回归`。`main` 当前比 `origin/main` 超前一个提交，尚未推送。24 小时观察结束后的最终报告会单独更新提交。
+- 源码修复提交为 `14adf73`、`8a91641`、`5553d82`，`main` 当前比 `origin/main` 超前七个提交，尚未推送。最终包和观察数据均存放在 `/tmp`，报告中的旧候选窗口已明确标记为过期。
 - `pnpm-lock.yaml` 改动随本次工作提交保留。
 - 更早隔离安装上游 engine 曾增加／升级 Homebrew 依赖，状态没有回滚。
 - 初次夹具曾把 Relay 数据目录误设到仓库忽略目录 `data/`。该次单个测试 state 文件已移动到 `/tmp/desk-current-final-e2e/first-attempt-repo-data/`。后续 Relay、agent、engine 数据均位于 `/tmp`。

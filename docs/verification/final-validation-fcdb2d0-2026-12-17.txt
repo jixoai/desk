@@ -1,0 +1,127 @@
+$ pnpm --filter @fde2e/desk-shared build && pnpm -r typecheck
+$ tsc -p tsconfig.json
+packages/shared typecheck$ tsc -p tsconfig.json --noEmit
+packages/web typecheck$ tsc --noEmit -p tsconfig.json
+packages/shared typecheck: Done
+packages/agent typecheck$ tsc -p tsconfig.json --noEmit
+packages/relay typecheck$ tsc -p tsconfig.json --noEmit
+packages/web typecheck: Done
+packages/relay typecheck: Done
+packages/agent typecheck: Done
+$ pnpm build && pnpm -r --if-present test && node --test packages/relay/test/*.test.mjs
+$ pnpm --filter @fde2e/desk-shared build && pnpm --filter @fde2e/desk-web build && pnpm --filter @fde2e/desk-agent build && pnpm --filter @fde2e/desk-relay build
+$ tsc -p tsconfig.json
+$ vite build
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 46 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.84 kB │ gzip:  0.49 kB
+dist/assets/index-h853L1BS.css   25.53 kB │ gzip:  5.88 kB
+dist/assets/index-kJ8GNhCM.js   259.67 kB │ gzip: 80.75 kB
+✓ built in 455ms
+$ tsc -p tsconfig.json
+$ tsc -p tsconfig.json && node scripts/sync-web.mjs
+[sync-web] 已复制 web 构建产物 -> /Users/kingsword09/Documents/code/ai/desk/packages/relay/dist/web
+Scope: 4 of 5 workspace projects
+$ node --test dist/*.test.js
+✔ control parser accepts bounded roster and command messages only (0.88425ms)
+✔ 帧头是 9 字节：type / streamId / length 均为大端 (0.503333ms)
+✔ streamId 按无符号处理 (0.4465ms)
+✔ 字符串 payload 按 UTF-8 编码 (0.096125ms)
+✔ 解码器还原一个消息里的多帧 (0.51825ms)
+✔ 解码器跨分片累积，未收齐时不产出 (0.107458ms)
+✔ 逐字节投递也能正确重组 (0.117708ms)
+✔ 超长 length 字段触发复位，不抛异常 (0.093291ms)
+✔ 请求头上限为 64 KiB (0.045084ms)
+✔ 注册码归一化：忽略分隔符、转大写、易混字符映射 (0.539542ms)
+✔ 注册码展示为 5-5 分组 (0.08825ms)
+✔ slugify 产出 DNS 安全标签 (0.253416ms)
+✔ makeSlug 形如 <base>-<4 hex> 且合法 (0.252291ms)
+✔ makeSlug 避开已占用与保留名 (0.117875ms)
+✔ isValidSlug 边界 (0.495ms)
+✔ 密码摘要可验证且不含明文 (90.952958ms)
+✔ 密码摘要每次加盐不同 (58.984042ms)
+✔ 非法摘要格式直接拒绝 (0.197834ms)
+✔ Host 头解析：小写化并去端口 (0.228042ms)
+✔ Origin 解析出 host (0.135458ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 204.098292
+$ node --test test/*.test.mjs
+✔ a healthy engine needs one probe and no CLI calls (0.900125ms)
+✔ a restart between health checks keeps the agent and bridge running (0.116417ms)
+✔ an unhealthy engine fails after bounded retries (0.083ms)
+✔ a stale ready marker cannot mask a listener that never becomes healthy (0.46375ms)
+✔ retry a timed out same-port startup once, retaining the bridge and reading the new token (1.313834ms)
+✔ after a second explicit startup timeout retries once with a 30 fps ceiling (0.574917ms)
+✔ a transient macOS 0x0 capture size retries the same engine port once at 30 fps (0.135417ms)
+✔ a second 0x0 capture failure ends the bounded recovery attempt (0.148084ms)
+✔ a temporarily stopped screen capture retries at 30 fps on the original port (1.032417ms)
+✔ a missing matching loopback engine is not adopted after session failure (0.165791ms)
+✔ a reported desktop dimension change retries at its concrete new resolution (0.108834ms)
+✔ a 30 fps recovery that detects a new display size retries with the new dimensions (0.483041ms)
+✔ watchdog ignores stopped, unrelated, public or unconfirmed failures (0.13975ms)
+✔ detects unsupported codec option with colon syntax (0.492208ms)
+✔ detects unsupported codec option with quoted syntax (0.113083ms)
+✔ does not mistake unrelated option errors for codec incompatibility (0.107542ms)
+✔ recognizes the Windows missing playback device error (0.08175ms)
+✔ a keep-alive client can alternate between bridge and engine across engine restarts (64.084917ms)
+✔ WebSocket upgrades retain the original upgrade handshake (0.277667ms)
+✔ a proxy that cannot bind rejects instead of reporting success (8.732583ms)
+✔ a proxy on a free port resolves only once it is accepting (8.33925ms)
+✔ one foreground owner per state directory (5.137417ms)
+✔ concurrent foreground starters elect exactly one PID owner (275.522959ms)
+✔ concurrent desk up -d publishes the child PID before releasing the reservation (1703.714459ms)
+✔ down with a stale PID does not stop an engine owned outside this agent (58.704375ms)
+✔ commands serialize, persist, and report cleanup errors before the next command (54.204833ms)
+✔ 默认未暂停 (0.707375ms)
+✔ 写入暂停后能读回，并记录时间 (3.051208ms)
+✔ 恢复后回到未暂停 (0.548458ms)
+✔ 坏文件按未暂停处理——不能把设备锁死在暂停里 (0.291209ms)
+✔ paused 不是布尔 true 时也按未暂停 (0.38675ms)
+✔ 清理临时目录 (0.38875ms)
+✔ force=1 被识别为人工重连 (0.457875ms)
+✔ 没有 force=1 的不是人工重连 (0.08425ms)
+✔ force 只认完整键值对，不被前缀/后缀骗过 (0.061583ms)
+✔ 连接分类：视频流、RTC 会话、普通请求 (0.08025ms)
+✔ routing parameters are removed without sorting the engine flags (0.244917ms)
+✔ the packaged platform binary wins over a stale repo go/bin build (3.526083ms)
+✔ source layout still falls back to the repo go/bin build (2.466916ms)
+✔ no binary anywhere resolves to null instead of a bogus path (3.603375ms)
+✔ Windows global npm prefix resolves the package JS bin, not its shell shim (1.932875ms)
+✔ Windows global package lookup skips invalid prefixes (0.317875ms)
+✔ Windows global package lookup accepts a string bin entry (2.55225ms)
+✔ request body arriving before TCP connect is written after the request head (14.729458ms)
+✔ viewer uses elapsed time and keeps unknown counters separate from zero (1.465125ms)
+✔ trace summary reports percentile samples and continuous frame stalls (0.63725ms)
+ℹ tests 46
+ℹ suites 0
+ℹ pass 46
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2199.619416
+✔ loopback IP origins with ports use localhost viewer hosts (70.740209ms)
+✔ localhost origins keep the localhost viewer domain with non-default ports (31.573584ms)
+✔ public domains drop the console subdomain and preserve explicit overrides (64.287ms)
+✔ viewer traffic crosses the tunnel for GET and for a body without content-length (621.834541ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 689.237666
+ok  	github.com/jixoai/desk/go/internal/bridge	(cached)
+ok  	github.com/jixoai/desk/go/cmd/desk-rtc	(cached)
+Change 'add-connection-roster-and-reconnect-pause' is valid
+Change 'add-hevc-av1-media-plane' is valid

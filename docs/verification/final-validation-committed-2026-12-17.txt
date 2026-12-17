@@ -1,0 +1,123 @@
+$ pnpm --filter @fde2e/desk-shared build && pnpm -r typecheck
+$ tsc -p tsconfig.json
+packages/web typecheck$ tsc --noEmit -p tsconfig.json
+packages/shared typecheck$ tsc -p tsconfig.json --noEmit
+packages/shared typecheck: Done
+packages/relay typecheck$ tsc -p tsconfig.json --noEmit
+packages/agent typecheck$ tsc -p tsconfig.json --noEmit
+packages/web typecheck: Done
+packages/relay typecheck: Done
+packages/agent typecheck: Done
+$ pnpm build && pnpm -r --if-present test && node --test packages/relay/test/*.test.mjs
+$ pnpm --filter @fde2e/desk-shared build && pnpm --filter @fde2e/desk-web build && pnpm --filter @fde2e/desk-agent build && pnpm --filter @fde2e/desk-relay build
+$ tsc -p tsconfig.json
+$ vite build
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 46 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.84 kB │ gzip:  0.49 kB
+dist/assets/index-h853L1BS.css   25.53 kB │ gzip:  5.88 kB
+dist/assets/index-kJ8GNhCM.js   259.67 kB │ gzip: 80.75 kB
+✓ built in 546ms
+$ tsc -p tsconfig.json
+$ tsc -p tsconfig.json && node scripts/sync-web.mjs
+[sync-web] 已复制 web 构建产物 -> /Users/kingsword09/Documents/code/ai/desk/packages/relay/dist/web
+Scope: 4 of 5 workspace projects
+$ node --test dist/*.test.js
+✔ control parser accepts bounded roster and command messages only (2.333ms)
+✔ 帧头是 9 字节：type / streamId / length 均为大端 (0.572042ms)
+✔ streamId 按无符号处理 (0.537542ms)
+✔ 字符串 payload 按 UTF-8 编码 (0.074625ms)
+✔ 解码器还原一个消息里的多帧 (0.610125ms)
+✔ 解码器跨分片累积，未收齐时不产出 (0.288875ms)
+✔ 逐字节投递也能正确重组 (0.150625ms)
+✔ 超长 length 字段触发复位，不抛异常 (0.267917ms)
+✔ 请求头上限为 64 KiB (0.178792ms)
+✔ 注册码归一化：忽略分隔符、转大写、易混字符映射 (0.858625ms)
+✔ 注册码展示为 5-5 分组 (0.244583ms)
+✔ slugify 产出 DNS 安全标签 (1.20475ms)
+✔ makeSlug 形如 <base>-<4 hex> 且合法 (0.352125ms)
+✔ makeSlug 避开已占用与保留名 (0.198834ms)
+✔ isValidSlug 边界 (0.651792ms)
+✔ 密码摘要可验证且不含明文 (101.228791ms)
+✔ 密码摘要每次加盐不同 (67.166458ms)
+✔ 非法摘要格式直接拒绝 (0.168291ms)
+✔ Host 头解析：小写化并去端口 (0.182208ms)
+✔ Origin 解析出 host (0.112208ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 236.802916
+$ node --test test/*.test.mjs
+✔ a healthy engine needs one probe and no CLI calls (1.782709ms)
+✔ a restart between health checks keeps the agent and bridge running (0.125875ms)
+✔ an unhealthy engine fails after bounded retries (0.107375ms)
+✔ a stale ready marker cannot mask a listener that never becomes healthy (0.076833ms)
+✔ retry a timed out same-port startup once, retaining the bridge and reading the new token (0.601625ms)
+✔ after a second explicit startup timeout retries once with a 30 fps ceiling (0.670417ms)
+✔ a reported desktop dimension change retries at its concrete new resolution (0.376875ms)
+✔ a 30 fps recovery that detects a new display size retries with the new dimensions (0.3695ms)
+✔ watchdog ignores stopped, unrelated, public or unconfirmed failures (0.807ms)
+✔ detects unsupported codec option with colon syntax (2.498041ms)
+✔ detects unsupported codec option with quoted syntax (0.449459ms)
+✔ does not mistake unrelated option errors for codec incompatibility (0.184125ms)
+✔ recognizes the Windows missing playback device error (0.2885ms)
+✔ a keep-alive client can alternate between bridge and engine across engine restarts (83.129458ms)
+✔ WebSocket upgrades retain the original upgrade handshake (0.330875ms)
+✔ a proxy that cannot bind rejects instead of reporting success (19.604708ms)
+✔ a proxy on a free port resolves only once it is accepting (5.164375ms)
+✔ one foreground owner per state directory (6.488917ms)
+✔ concurrent foreground starters elect exactly one PID owner (310.579292ms)
+✔ concurrent desk up -d publishes the child PID before releasing the reservation (1732.729333ms)
+✔ down with a stale PID does not stop an engine owned outside this agent (57.505125ms)
+✔ commands serialize, persist, and report cleanup errors before the next command (53.300583ms)
+✔ 默认未暂停 (0.581375ms)
+✔ 写入暂停后能读回，并记录时间 (9.835625ms)
+✔ 恢复后回到未暂停 (1.415958ms)
+✔ 坏文件按未暂停处理——不能把设备锁死在暂停里 (0.39325ms)
+✔ paused 不是布尔 true 时也按未暂停 (0.408416ms)
+✔ 清理临时目录 (0.679959ms)
+✔ force=1 被识别为人工重连 (0.619792ms)
+✔ 没有 force=1 的不是人工重连 (0.083917ms)
+✔ force 只认完整键值对，不被前缀/后缀骗过 (0.063792ms)
+✔ 连接分类：视频流、RTC 会话、普通请求 (0.103ms)
+✔ routing parameters are removed without sorting the engine flags (3.3925ms)
+✔ the packaged platform binary wins over a stale repo go/bin build (4.780041ms)
+✔ source layout still falls back to the repo go/bin build (5.545542ms)
+✔ no binary anywhere resolves to null instead of a bogus path (6.731625ms)
+✔ Windows global npm prefix resolves the package JS bin, not its shell shim (2.131875ms)
+✔ Windows global package lookup skips invalid prefixes (0.494792ms)
+✔ Windows global package lookup accepts a string bin entry (2.929958ms)
+✔ request body arriving before TCP connect is written after the request head (16.93125ms)
+✔ viewer uses elapsed time and keeps unknown counters separate from zero (2.438583ms)
+✔ trace summary reports percentile samples and continuous frame stalls (0.751584ms)
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2282.454833
+✔ loopback IP origins with ports use localhost viewer hosts (81.108417ms)
+✔ localhost origins keep the localhost viewer domain with non-default ports (33.492292ms)
+✔ public domains drop the console subdomain and preserve explicit overrides (69.726334ms)
+✔ viewer traffic crosses the tunnel for GET and for a body without content-length (628.258833ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 705.114334
+ok  	github.com/jixoai/desk/go/internal/bridge	(cached)
+ok  	github.com/jixoai/desk/go/cmd/desk-rtc	(cached)
+Change 'add-connection-roster-and-reconnect-pause' is valid
+Change 'add-hevc-av1-media-plane' is valid

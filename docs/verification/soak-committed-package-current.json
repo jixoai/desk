@@ -1,0 +1,54 @@
+{
+  "package": {
+    "tarball": "/tmp/desk-committed-package/fde2e-desk-0.1.1.tgz",
+    "sha256": "96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5",
+    "buildCommit": "0aa49eb"
+  },
+  "observationStartedAt": "2026-12-17T05:46:47.397Z",
+  "observationEndedAt": "2026-12-17T05:52:42.724Z",
+  "elapsedSeconds": 355,
+  "sampleCount": 71,
+  "maximumSampleGapSeconds": 5.09,
+  "agentPids": [
+    47897
+  ],
+  "bridgePids": [
+    47905
+  ],
+  "bridgePorts": [
+    63062
+  ],
+  "bridgePidChanges": 0,
+  "bridgePortChanges": 0,
+  "enginePids": [
+    24933
+  ],
+  "enginePidChanges": 0,
+  "tokenChanges": 0,
+  "engineStates": [
+    "ready"
+  ],
+  "failedHealthSamples": 0,
+  "issueSamples": 0,
+  "agentLogRotations": 0,
+  "engineLogRotations": 0,
+  "engineNotReadyLines": 0,
+  "disconnectedLines": 0,
+  "targetWindowSeconds": 86400,
+  "meets24HourWindow": false,
+  "sampleCoverageComplete": true,
+  "baseline": "/tmp/desk-resume-e2e/soak-baseline-committed.json",
+  "inProgress": true,
+  "targetDurationSeconds": 86400,
+  "expectedCompletionAt": "2026-12-18T05:46:47.397Z",
+  "watchFile": "/tmp/desk-resume-e2e/committed-package-0aa49eb-soak-20261217.jsonl",
+  "observedAgentPid": 47897,
+  "observedBridgePid": 47905,
+  "bridgePort": 63062,
+  "enginePid": 24933,
+  "enginePort": 18993,
+  "keepAwake": {
+    "process": "caffeinate -dims",
+    "pid": 84772
+  }
+}

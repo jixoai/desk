@@ -1,0 +1,12 @@
+# 发布包 Smoke — 5553d82
+
+执行时间：2026-12-17 18:18–18:31（Asia/Shanghai）
+
+- `node scripts/bundle-release.mjs` 成功，发布目录包含 6 个平台 bridge。
+- `npm pack ./release` 成功，tarball `/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz`，SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。
+- 隔离安装成功，`desk version` 返回 `0.1.1`，CLI help 可读。
+- bridge 上报 `agent=0.1.1 bridge=0.1.1+5553d82 engine=0.2.0`。
+- Chrome for Testing 158 viewer 在隔离 Relay 播放 3840×2160 H.264，导出 trace 前页面显示 `rtc-live` 连接画面。
+- 5553d82 的正式 24 小时 watcher 已于 2026-12-17 10:30:11 UTC 建立，原始数据为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`。
+
+公网 Relay、NAT/TURN、Safari、Windows 无硬解和专用硬件编码不在此 smoke 覆盖范围内。

@@ -1,0 +1,36 @@
+{
+  "packageSha256": "96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5",
+  "buildCommit": "0aa49eb",
+  "browser": "Chrome for Testing 158, macOS 27.2.1, Apple M2",
+  "pausedAtViewerCreation": true,
+  "forceButtonClicked": true,
+  "relayPausedAfterPeerConnected": true,
+  "resolution": [
+    "3840x2160"
+  ],
+  "sampleCount": 140,
+  "liveSamples": 140,
+  "connectedSamples": 140,
+  "stalledSamples": 0,
+  "staleSamples": 0,
+  "pairs": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "fps": {
+    "count": 139,
+    "p50": 30,
+    "p95": 30.036043253336235,
+    "max": 30.17004936719882
+  },
+  "rttMs": {
+    "count": 140,
+    "p50": 1,
+    "p95": 1,
+    "max": 2
+  },
+  "trace": "docs/verification/desk-pause-force-committed-trace.jsonl",
+  "traceSha256": "4d72e11a4a34894d5daf60db6f15eac84a6b42f5c8fb5b624be33578eb196c5b",
+  "exportedAt": "2026-12-17T06:13:16.379Z",
+  "windowSeconds": 138.998
+}

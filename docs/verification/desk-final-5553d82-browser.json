@@ -1,0 +1,39 @@
+{
+  "packageTarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+  "packageSha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+  "buildCommit": "5553d82",
+  "browser": "Chrome for Testing 158",
+  "samples": 180,
+  "liveSamples": 176,
+  "connectedSamples": 176,
+  "resolution": [
+    "3840x2160"
+  ],
+  "pairs": [
+    "host->host"
+  ],
+  "stalledSamples": 10,
+  "staleSamples": 10,
+  "fps": {
+    "count": 179,
+    "p50": 29.002900290720554,
+    "p95": 30.048076923794472,
+    "max": 31.01861116374008
+  },
+  "hostFps": {
+    "count": 168,
+    "p50": 29.023218573474846,
+    "p95": 30.09932778023954,
+    "max": 31.049679487920955
+  },
+  "rttMs": {
+    "count": 180,
+    "p50": 1,
+    "p95": 2,
+    "max": 4
+  },
+  "trace": "desk-final-5553d82-browser-trace.jsonl",
+  "traceSha256": "41fcb2f77afd293e0937bb85e838c2f3701192182f28121eb1764101ddff36e1",
+  "traceBytes": 122235,
+  "exportedAt": "2026-12-17T10:29:03.737Z"
+}

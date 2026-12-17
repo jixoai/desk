@@ -1,0 +1,115 @@
+Change 'add-connection-roster-and-reconnect-pause' is valid
+Change 'add-hevc-av1-media-plane' is valid
+$ pnpm build && pnpm -r --if-present test && node --test packages/relay/test/*.test.mjs
+$ pnpm --filter @fde2e/desk-shared build && pnpm --filter @fde2e/desk-web build && pnpm --filter @fde2e/desk-agent build && pnpm --filter @fde2e/desk-relay build
+$ tsc -p tsconfig.json
+$ vite build
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 46 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.84 kB │ gzip:  0.49 kB
+dist/assets/index-h853L1BS.css   25.53 kB │ gzip:  5.88 kB
+dist/assets/index-kJ8GNhCM.js   259.67 kB │ gzip: 80.75 kB
+✓ built in 550ms
+$ tsc -p tsconfig.json
+$ tsc -p tsconfig.json && node scripts/sync-web.mjs
+[sync-web] 已复制 web 构建产物 -> /Users/kingsword09/Documents/code/ai/desk/packages/relay/dist/web
+Scope: 4 of 5 workspace projects
+$ node --test dist/*.test.js
+✔ control parser accepts bounded roster and command messages only (1.464042ms)
+✔ 帧头是 9 字节：type / streamId / length 均为大端 (0.490375ms)
+✔ streamId 按无符号处理 (0.462916ms)
+✔ 字符串 payload 按 UTF-8 编码 (0.098583ms)
+✔ 解码器还原一个消息里的多帧 (0.559666ms)
+✔ 解码器跨分片累积，未收齐时不产出 (0.188291ms)
+✔ 逐字节投递也能正确重组 (0.132041ms)
+✔ 超长 length 字段触发复位，不抛异常 (0.105458ms)
+✔ 请求头上限为 64 KiB (0.049833ms)
+✔ 注册码归一化：忽略分隔符、转大写、易混字符映射 (1.273375ms)
+✔ 注册码展示为 5-5 分组 (0.143583ms)
+✔ slugify 产出 DNS 安全标签 (0.831ms)
+✔ makeSlug 形如 <base>-<4 hex> 且合法 (0.316416ms)
+✔ makeSlug 避开已占用与保留名 (0.132625ms)
+✔ isValidSlug 边界 (1.014292ms)
+✔ 密码摘要可验证且不含明文 (101.938667ms)
+✔ 密码摘要每次加盐不同 (65.937417ms)
+✔ 非法摘要格式直接拒绝 (0.286125ms)
+✔ Host 头解析：小写化并去端口 (0.292959ms)
+✔ Origin 解析出 host (0.215792ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 236.194208
+$ node --test test/*.test.mjs
+✔ a healthy engine needs one probe and no CLI calls (1.382667ms)
+✔ a restart between health checks keeps the agent and bridge running (0.123375ms)
+✔ an unhealthy engine fails after bounded retries (0.182041ms)
+✔ a stale ready marker cannot mask a listener that never becomes healthy (0.836625ms)
+✔ retry a timed out same-port startup once, retaining the bridge and reading the new token (2.261834ms)
+✔ after a second explicit startup timeout retries once with a 30 fps ceiling (0.393417ms)
+✔ a transient macOS 0x0 capture size retries the same engine port once at 30 fps (0.1365ms)
+✔ a second 0x0 capture failure ends the bounded recovery attempt (0.155ms)
+✔ a temporarily stopped screen capture retries at 30 fps on the original port (0.093417ms)
+✔ a missing matching loopback engine is not adopted after session failure (0.974042ms)
+✔ a reported desktop dimension change retries at its concrete new resolution (0.137875ms)
+✔ a 30 fps recovery that detects a new display size retries with the new dimensions (0.116792ms)
+✔ watchdog ignores stopped, unrelated, public or unconfirmed failures (0.133625ms)
+✔ detects unsupported codec option with colon syntax (1.147833ms)
+✔ detects unsupported codec option with quoted syntax (0.450917ms)
+✔ does not mistake unrelated option errors for codec incompatibility (0.091292ms)
+✔ recognizes the Windows missing playback device error (0.106333ms)
+✔ a keep-alive client can alternate between bridge and engine across engine restarts (135.578041ms)
+✔ WebSocket upgrades retain the original upgrade handshake (0.635417ms)
+✔ a proxy that cannot bind rejects instead of reporting success (12.360417ms)
+✔ a proxy on a free port resolves only once it is accepting (73.199125ms)
+✔ one foreground owner per state directory (8.728959ms)
+✔ concurrent foreground starters elect exactly one PID owner (283.710208ms)
+✔ concurrent desk up -d publishes the child PID before releasing the reservation (1698.846542ms)
+✔ down with a stale PID does not stop an engine owned outside this agent (53.322541ms)
+✔ commands serialize, persist, and report cleanup errors before the next command (52.622667ms)
+✔ 默认未暂停 (0.887542ms)
+✔ 写入暂停后能读回，并记录时间 (3.563125ms)
+✔ 恢复后回到未暂停 (0.816ms)
+✔ 坏文件按未暂停处理——不能把设备锁死在暂停里 (0.31575ms)
+✔ paused 不是布尔 true 时也按未暂停 (0.398167ms)
+✔ 清理临时目录 (0.919333ms)
+✔ force=1 被识别为人工重连 (2.181459ms)
+✔ 没有 force=1 的不是人工重连 (0.251417ms)
+✔ force 只认完整键值对，不被前缀/后缀骗过 (0.173833ms)
+✔ 连接分类：视频流、RTC 会话、普通请求 (0.135041ms)
+✔ routing parameters are removed without sorting the engine flags (0.338709ms)
+✔ the packaged platform binary wins over a stale repo go/bin build (7.30075ms)
+✔ source layout still falls back to the repo go/bin build (1.973459ms)
+✔ no binary anywhere resolves to null instead of a bogus path (2.641667ms)
+✔ Windows global npm prefix resolves the package JS bin, not its shell shim (2.354083ms)
+✔ Windows global package lookup skips invalid prefixes (0.518417ms)
+✔ Windows global package lookup accepts a string bin entry (2.496042ms)
+✔ request body arriving before TCP connect is written after the request head (16.503917ms)
+✔ viewer uses elapsed time and keeps unknown counters separate from zero (2.068042ms)
+✔ trace summary reports percentile samples and continuous frame stalls (1.008959ms)
+ℹ tests 46
+ℹ suites 0
+ℹ pass 46
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2219.956125
+✔ loopback IP origins with ports use localhost viewer hosts (79.379916ms)
+✔ localhost origins keep the localhost viewer domain with non-default ports (37.233417ms)
+✔ public domains drop the console subdomain and preserve explicit overrides (71.300667ms)
+✔ viewer traffic crosses the tunnel for GET and for a body without content-length (614.888125ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 688.327833

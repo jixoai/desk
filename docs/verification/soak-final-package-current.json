@@ -1,8 +1,8 @@
 {
   "startedAt": "2026-12-16T13:57:34.258Z",
-  "endedAt": "2026-12-17T03:51:53.867Z",
-  "elapsedSeconds": 50060,
-  "watcherSamples": 9793,
+  "endedAt": "2026-12-17T04:54:43.227Z",
+  "elapsedSeconds": 53829,
+  "watcherSamples": 10530,
   "maximumSampleGapSeconds": 5.827,
   "agentPidCount": 1,
   "bridgePidCount": 1,
@@ -20,7 +20,7 @@
   "logFiles": [
     {
       "name": "agent.log",
-      "lines": 21
+      "lines": 24
     },
     {
       "name": "supervisor.log",
@@ -34,8 +34,9 @@
   "meets24HourWindow": false,
   "windowScope": {
     "agentTarballSha256": "8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1",
-    "currentCandidateTarballSha256": "8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca",
-    "scopeNote": "The soak is on the earlier package. Agent CLI matches the current candidate. desk-rtc contains the preceding viewer bundle and lacks the new automatic-resume presentation patch. Do not count this as a full 24-hour run of the current tarball."
+    "currentCandidateTarballSha256": "96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5",
+    "scopeNote": "The soak is on the earlier package. Agent CLI matches the current committed candidate. desk-rtc was rebuilt from commit 0aa49eb with the viewer automatic-resume patch. The current committed tarball itself has not run for 24 hours.",
+    "currentCandidateCommit": "0aa49eb"
   },
   "viewerTrace": {
     "path": "docs/verification/desk-monitored-soak-agent-rtc.jsonl",
@@ -79,5 +80,20 @@
       "classification": "observed encoder fallback",
       "withinForbiddenLogPatterns": false
     }
-  ]
+  ],
+  "viewerTraceCommittedCandidate": {
+    "summary": "verification/desk-engine-same-bridge-viewer-committed.json",
+    "trace": "verification/desk-engine-same-bridge-viewer-committed-trace.jsonl",
+    "samples": 180,
+    "liveConnectedSamples": 180,
+    "resolution": "3840x2160",
+    "pairs": [
+      "host->host"
+    ],
+    "enginePidBefore": 11721,
+    "enginePidAfter": 24933,
+    "agentPid": 12448,
+    "bridgePid": 12462,
+    "bridgePort": 49611
+  }
 }

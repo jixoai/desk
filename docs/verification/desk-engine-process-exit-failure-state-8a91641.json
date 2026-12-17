@@ -1,0 +1,43 @@
+{
+  "capturedAt": "2026-12-17T10:14:51.351Z",
+  "state": {
+    "name": "default",
+    "state": "failed",
+    "supervisor": {
+      "pid": 65228,
+      "start": "1797502412000"
+    },
+    "logs": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default",
+    "port": 18994,
+    "components": {
+      "engine": {
+        "pid": 65296,
+        "start": "1797502412000"
+      }
+    },
+    "backend": "macos",
+    "xauthority": null,
+    "ownsDisplay": false,
+    "desktop": "none",
+    "environment": {
+      "XDG_CONFIG_HOME": "/tmp/desk-engine-recovery-e2e/config"
+    },
+    "resolution": "3840x2160",
+    "fps": 30,
+    "tokenFile": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default/token",
+    "bind": "127.0.0.1",
+    "localUrl": "http://127.0.0.1:18994",
+    "url": "http://127.0.0.1:18994",
+    "tlsCert": null,
+    "ready": 1797502413.222,
+    "stopped": 1797502491.309,
+    "error": {
+      "reason": "component_failed",
+      "message": "engine exited with code 0: [2026/12/17 18:13:32:7821] N: lws_create_context: LWS: 5.1.0-unknown, OpenSSL 4.1.1 1 Dec 2026, NET CLI SRV H1 H2 WS SS-JSON-POL ConMon ASYNC_DNS IPV6-on; [2026/12/17 18:13:32:7834] N: lws_adns_watch_start: platform DNS servers: {\"ns\":[\"192.168.31.1\"],\"search\":[],\"ndots\":1}; Relay listening on 127.0.0.1:18994; {\"ready\":true,\"pid\":65296,\"port\":18994}; capture: videotoolbox: encode time exceeded the frame budget on 24 of the last 30 frames; switching to x264; x264 [info]: using cpu capabilities: ARMv8 NEON DotProd I8MM; x264 [info]: profile Constrained Baseline, level 5.1, 4:2:0, 8-bit; encoder: x264; x264 [info]: frame I:1     Avg QP:44.87  size:213412; x264 [info]: frame P:2053  Avg QP: 0.75  size:  3399; x264 [info]: mb I  I16..4: 100.0%  0.0%  0.0%; x264 [info]: mb P  I16..4:  0.1%  0.0%  0.0%  P16..4:  0.6%  0.0%  0.0%  0.0%  0.0%    skip:99.3%; x264 [info]: coded y,uvDC,uvAC intra: 26.3% 11.3% 7.4% inter: 0.3% 0.2% 0.2%; x264 [info]: i16 v,h,dc,p: 62% 30%  6%  2%; x264 [info]: i8c dc,h,v,p: 72% 20%  8%  1%; x264 [info]: kb/s:840.33; capture_stats encoder=x264 state=software_active transfer=software captures=2327 encoded=2252 dropped=0 fallbacks=1 capture_ns=2502204074 convert_ns=533289515 encode_ns=19024758683; [2026/12/17 18:14:51:2409] N: lws_context_destroy: lws_context_destroy: initiated; [2026/12/17 18:14:51:2410] N: lws_smd_unregister: destroying peer 0x7a21071590",
+      "hint": "If the port is taken, pick another with --port; otherwise run `screen-relay doctor`.",
+      "component": "engine",
+      "log": "[2026/12/17 18:13:32:7821] N: lws_create_context: LWS: 5.1.0-unknown, OpenSSL 4.1.1 1 Dec 2026, NET CLI SRV H1 H2 WS SS-JSON-POL ConMon ASYNC_DNS IPV6-on\n[2026/12/17 18:13:32:7834] N: lws_adns_watch_start: platform DNS servers: {\"ns\":[\"192.168.31.1\"],\"search\":[],\"ndots\":1}\nRelay listening on 127.0.0.1:18994\n{\"ready\":true,\"pid\":65296,\"port\":18994}\ncapture: videotoolbox: encode time exceeded the frame budget on 24 of the last 30 frames; switching to x264\nx264 [info]: using cpu capabilities: ARMv8 NEON DotProd I8MM\nx264 [info]: profile Constrained Baseline, level 5.1, 4:2:0, 8-bit\nencoder: x264\nx264 [info]: frame I:1     Avg QP:44.87  size:213412\nx264 [info]: frame P:2053  Avg QP: 0.75  size:  3399\nx264 [info]: mb I  I16..4: 100.0%  0.0%  0.0%\nx264 [info]: mb P  I16..4:  0.1%  0.0%  0.0%  P16..4:  0.6%  0.0%  0.0%  0.0%  0.0%    skip:99.3%\nx264 [info]: coded y,uvDC,uvAC intra: 26.3% 11.3% 7.4% inter: 0.3% 0.2% 0.2%\nx264 [info]: i16 v,h,dc,p: 62% 30%  6%  2%\nx264 [info]: i8c dc,h,v,p: 72% 20%  8%  1%\nx264 [info]: kb/s:840.33\ncapture_stats encoder=x264 state=software_active transfer=software captures=2327 encoded=2252 dropped=0 fallbacks=1 capture_ns=2502204074 convert_ns=533289515 encode_ns=19024758683\n[2026/12/17 18:14:51:2409] N: lws_context_destroy: lws_context_destroy: initiated\n[2026/12/17 18:14:51:2410] N: lws_smd_unregister: destroying peer 0x7a21071590\n",
+      "logs": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default"
+    }
+  }
+}

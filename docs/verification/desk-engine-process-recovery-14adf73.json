@@ -1,0 +1,187 @@
+{
+  "package": {
+    "tarball": "/tmp/desk-engine-exit-recovery/fde2e-desk-0.1.1.tgz",
+    "sha256": "800f559f1b74dfdf928a7193f578230f5a06a5fa3962f1c7d1f7861e6db7a8d0",
+    "buildCommit": "14adf73",
+    "bridgeFingerprint": "14adf73"
+  },
+  "test": {
+    "method": "真实对隔离上游 relay-engine 子进程发送 SIGTERM，未使用状态 shim",
+    "startedAt": "2026-12-17T09:40:01.458Z",
+    "recoveredAt": "2026-12-17T09:40:23.445Z",
+    "recoverySeconds": 21.987,
+    "agentPid": 22980,
+    "agentPidStable": true,
+    "bridgePid": 23092,
+    "bridgePidStable": true,
+    "bridgePort": 61476,
+    "bridgeCount": 1,
+    "enginePort": 18994,
+    "enginePidBefore": 23069,
+    "enginePidAfter": 32237,
+    "engineSessionAfter": "ready",
+    "engineFpsAfter": 30,
+    "engineResolutionAfter": "3840x2160",
+    "engineTokenRotated": true,
+    "bridgeHealthBeforeAndAfter": 200,
+    "browserSessionPresentBeforeAndAfter": true
+  },
+  "browser": {
+    "browser": "Chrome for Testing 158",
+    "codec": "H.264",
+    "samples": 180,
+    "rtcLiveSamples": 180,
+    "connectedSamples": 180,
+    "pairs": [
+      "host->host"
+    ],
+    "resolutions": [
+      "3840x2160"
+    ],
+    "stalledSamples": 22,
+    "staleSamples": 22,
+    "maxConsecutiveStaleSamples": 22,
+    "staleInterval": [
+      "2026-12-17T09:40:03.099Z",
+      "2026-12-17T09:40:24.099Z"
+    ],
+    "lastEightAllLiveConnected": true,
+    "lastEightAllFresh": true,
+    "rttMs": {
+      "count": 180,
+      "p50": 1,
+      "p95": 1,
+      "max": 3
+    },
+    "hostFps": {
+      "count": 180,
+      "p50": 29.982010792809486,
+      "p95": 30.181086517304898,
+      "max": 30.9876049587553
+    },
+    "networkMs": "null in exported trace"
+  },
+  "trace": {
+    "path": "desk-engine-process-recovery-14adf73-trace.jsonl",
+    "sha256": "4b97da34f450713f9a5edc70e9a5841951760fe1383db1c45e640655b7a8cdcf",
+    "bytes": 121303,
+    "exportedAt": "2026-12-17T09:40:46.163Z",
+    "windowSeconds": 179.008
+  },
+  "limitations": [
+    "该 trace 的环形窗口包含故障注入阶段，因此 22 个样本标记为 stale/stalled；故障恢复后尾部 8 个样本均为 live、connected 且画面新鲜。",
+    "Chrome 与 engine 位于同一台 Mac，本机候选对为 host->host。",
+    "浏览器路径为隔离 Relay，不代表公网 NAT/TURN 路径。"
+  ],
+  "displayChangeRecovery": {
+    "firstObservedAt": "2026-12-17T09:46:11Z",
+    "systemResolutionTransition": "3840x2160 -> 1920x1080",
+    "enginePidAtDirectRecovery": 32237,
+    "enginePidAfterDisplayRecovery": 38942,
+    "enginePort": 18994,
+    "agentPid": 22980,
+    "bridgePid": 23092,
+    "bridgePort": 61476,
+    "agentAndBridgeStayedStable": true,
+    "hostFpsWasZeroForStaleSamples": true,
+    "maximumObservedRttMs": 279,
+    "trace": "desk-engine-process-recovery-display-change-14adf73-trace.jsonl",
+    "metrics": {
+      "samples": 180,
+      "first": "2026-12-17T09:44:03.101Z",
+      "last": "2026-12-17T09:47:02.100Z",
+      "live": 180,
+      "connected": 180,
+      "stale": 14,
+      "stalled": 14,
+      "maxConsecutiveStale": 14,
+      "resolutions": [
+        "3840x2160",
+        "1920x1080"
+      ],
+      "pairs": [
+        "host->host"
+      ],
+      "fps": {
+        "count": 180,
+        "p50": 29.99700029925489,
+        "p95": 30.048076923794472,
+        "max": 30.884623868589955
+      },
+      "hostFps": {
+        "count": 180,
+        "p50": 29.982010792809486,
+        "p95": 30.16287954884462,
+        "max": 31.196538192846283
+      },
+      "rttMs": {
+        "count": 180,
+        "p50": 1,
+        "p95": 2,
+        "max": 279
+      },
+      "traceSha256": "d711d794b9bbef1ac5973709062911217e258b25c0f16eaf353e6403b571a904",
+      "bytes": 122225
+    },
+    "additionalDisplayTransition": {
+      "at": "2026-12-17T09:48:52Z",
+      "resolution": "1920x1080 -> 3840x2160",
+      "enginePidAfter": 41785,
+      "enginePort": 18994,
+      "agentPid": 22980,
+      "bridgePid": 23092,
+      "bridgePort": 61476,
+      "agentLog": "检测到桌面尺寸变化，按 3840x2160 与 30 fps 在原端口恢复"
+    }
+  },
+  "postRecoveryStableTrace": {
+    "trace": "desk-engine-process-recovery-stable-14adf73-trace.jsonl",
+    "metrics": {
+      "samples": 180,
+      "first": "2026-12-17T09:49:37.101Z",
+      "last": "2026-12-17T09:52:36.101Z",
+      "live": 180,
+      "connected": 180,
+      "stale": 0,
+      "stalled": 0,
+      "maxConsecutiveStale": 0,
+      "resolutions": [
+        "3840x2160"
+      ],
+      "pairs": [
+        "host->host"
+      ],
+      "fps": {
+        "count": 180,
+        "p50": 29.99700029925489,
+        "p95": 30.039050768147153,
+        "max": 30.18716039589398
+      },
+      "hostFps": {
+        "count": 180,
+        "p50": 29.99700029925489,
+        "p95": 30.12350637686334,
+        "max": 30.266343824209834
+      },
+      "rttMs": {
+        "count": 180,
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "traceSha256": "55e81db433317a5cce86581cae49b15ba86649eb337192ce7f26068e49c417a4",
+      "bytes": 123516
+    }
+  },
+  "latencyFinding": {
+    "historical342msSpikeReproduced": false,
+    "observedRttPeakMs": 279,
+    "correlatedSignals": [
+      "同一秒 hostFps=0、fps=0 和 stale=true",
+      "macOS 桌面分辨率从 3840x2160 改变为 1920x1080",
+      "隔离 viewer 的 RTC peerConnection 保持 connected"
+    ],
+    "networkMs": "null in all relevant samples",
+    "conclusion": "该次 279 ms 峰值与桌面采集/分辨率切换同现，RTT p50/p95 为 1/2 ms；现有证据指向宿主采集停顿，不能解释历史 342 ms 尖峰。"
+  }
+}

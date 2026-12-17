@@ -1,0 +1,69 @@
+{
+  "package": {
+    "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+    "buildCommit": "5553d82"
+  },
+  "observationStartedAt": "2026-12-17T10:31:50.377Z",
+  "observationEndedAt": "2026-12-17T10:41:52.796Z",
+  "elapsedSeconds": 602,
+  "sampleCount": 120,
+  "maximumSampleGapSeconds": 5.096,
+  "agentPids": [
+    80049
+  ],
+  "bridgePids": [
+    80072
+  ],
+  "bridgePorts": [
+    64180
+  ],
+  "bridgePidChanges": 0,
+  "bridgePortChanges": 0,
+  "enginePids": [
+    71067
+  ],
+  "enginePidChanges": 0,
+  "tokenChanges": 0,
+  "engineStates": [
+    "ready"
+  ],
+  "failedHealthSamples": 0,
+  "issueSamples": 0,
+  "agentLogRotations": 0,
+  "engineLogRotations": 0,
+  "engineNotReadyLines": 0,
+  "disconnectedLines": 0,
+  "targetWindowSeconds": 86400,
+  "meets24HourWindow": false,
+  "sampleCoverageComplete": true,
+  "baseline": {
+    "startedAt": "2026-12-17T10:30:11.159Z",
+    "windowSeconds": 86400,
+    "package": {
+      "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+      "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+      "buildCommit": "5553d82"
+    },
+    "agent": {
+      "pid": 80049,
+      "command": "/Users/kingsword09/.local/share/mise/installs/node/26.4.0/bin/node /tmp/desk-final-5553d82/install/node_modules/@fde2e/desk/dist/desk.js up --foreground --port 18994",
+      "path": "/tmp/desk-engine-recovery-e2e/state/fde2e-desk/agent.log",
+      "byteOffset": 3305
+    },
+    "bridge": {
+      "pid": 80072,
+      "port": 64180,
+      "processCount": 1
+    },
+    "engine": {
+      "pid": 71067,
+      "port": 18994,
+      "state": "ready",
+      "tokenSha256": "7b86f4364ff2fb26f33863d5a5746b534ee44cd0ec497d0696de03fe6d17337c",
+      "path": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default/engine.log",
+      "byteOffset": 648
+    },
+    "sessionFile": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default/session.json"
+  }
+}

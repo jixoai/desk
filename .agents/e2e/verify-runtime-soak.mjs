@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const [watchPath, baselinePath] = process.argv.slice(2);
+assert.ok(watchPath && baselinePath, 'usage: node verify-runtime-soak.mjs WATCH.jsonl BASELINE.json');
+const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+const rows = readFileSync(watchPath, 'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
+assert.ok(rows.length > 1, 'watch window needs multiple samples');
+const expected = baseline.package;
+const problems = [];
+if (baseline.agent?.pid !== rows[0].parent) problems.push('agent pid differs from baseline');
+if (!baseline.bridge?.pid || !baseline.bridge?.port) problems.push('bridge baseline is incomplete');
+if (baseline.engine?.state !== 'ready' || !baseline.engine?.pid) problems.push('engine baseline was not ready');
+const watchTimes = rows.map(row => Date.parse(row.wall));
+const gaps = watchTimes.slice(1).map((time, index) => time - watchTimes[index]);
+const windowStart = Date.parse(baseline.startedAt);
+const windowEnd = watchTimes.at(-1);
+const inWindow = (line, file, index) => line.wall >= baseline.startedAt && (index === 0 || line.wall > rows[index - 1].wall);
+const errorLines = {engineNotReady:[],disconnected:[]};
+for (let i = 0; i < rows.length; i++) {
+  const row = rows[i];
+  if (!row.health || row.issue) problems.push('runtime issue at '+row.wall);
+  if (row.parent !== baseline.agent.pid) problems.push('agent pid changed at '+row.wall);
+  if (row.children.length !== 1 || row.children[0]?.pid !== baseline.bridge.pid || row.children[0]?.port !== baseline.bridge.port) problems.push('bridge count/pid/port mismatch at '+row.wall);
+  if (row.engine.pid !== baseline.engine.pid || row.engine.port !== baseline.engine.port || row.engine.state !== 'ready') problems.push('engine pid/port/state mismatch at '+row.wall);
+  for (const log of row.logs) {
+    if (log.rotated || log.missing) problems.push('log rotated or missing at '+row.wall+' '+log.path);
+    if (log.engineNotReady) errorLines.engineNotReady.push({wall:row.wall,count:log.engineNotReady,path:log.path});
+    if (log.disconnected) errorLines.disconnected.push({wall:row.wall,count:log.disconnected,path:log.path});
+  }
+}
+const latest = rows.at(-1);
+const result = {
+  package: expected,
+  baselineStartedAt: baseline.startedAt,
+  watchStartedAt: rows[0].wall,
+  watchEndedAt: latest.wall,
+  baselineToEndSeconds: Math.round((windowEnd-windowStart)/1000),
+  contiguousSamplingSeconds: Math.round((windowEnd-watchTimes[0])/1000),
+  sampleCount: rows.length,
+  maximumSampleGapSeconds: Math.max(...gaps)/1000,
+  agentPid: baseline.agent.pid,
+  bridgePid: baseline.bridge.pid,
+  bridgePort: baseline.bridge.port,
+  enginePid: baseline.engine.pid,
+  enginePort: baseline.engine.port,
+  issueCount: problems.length,
+  issues: problems.slice(0,50),
+  engineNotReadyLines: errorLines.engineNotReady,
+  disconnectedLines: errorLines.disconnected,
+  logRotations: rows.filter(row=>row.logs.some(log=>log.rotated||log.missing)).length,
+  meets24HourWindow: windowEnd-windowStart>=86400000,
+  sampleCoverageComplete: gaps.every(gap=>gap<30000),
+  passed: problems.length===0 && errorLines.engineNotReady.length===0 && errorLines.disconnected.length===0 && windowEnd-windowStart>=86400000 && gaps.every(gap=>gap<30000),
+};
+console.log(JSON.stringify(result,null,2));

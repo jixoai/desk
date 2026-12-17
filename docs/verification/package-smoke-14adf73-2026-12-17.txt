@@ -1,0 +1,13 @@
+# 发布包 Smoke — 14adf73
+
+执行时间：2026-12-17 09:36–09:40 UTC
+源码提交：14adf73
+
+- `node scripts/bundle-release.mjs` 成功。发布目录包含 macOS、Linux、Windows 的 arm64/x64 六个平台 desk-rtc。
+- `npm pack ./release` 成功，tarball 为 `/tmp/desk-engine-exit-recovery/fde2e-desk-0.1.1.tgz`，SHA-256 `800f559f1b74dfdf928a7193f578230f5a06a5fa3962f1c7d1f7861e6db7a8d0`，14 个条目。
+- 隔离安装成功，`desk version` 返回 `0.1.1`，CLI help 可读。
+- 从打包版启动的 agent 报告 `agent=0.1.1 bridge=0.1.1+14adf73 engine=0.2.0`。
+- 隔离浏览器经 Chrome for Testing 158 播放 3840×2160 H.264 WebRTC。engine 子进程真实退出后，同一 agent PID、desk-rtc PID 和 bridge 端口保持，engine 在原端口恢复并轮换 token。详情见 `desk-engine-process-recovery-14adf73.json` 与 trace JSONL。
+- `@fde2e/desk-agent` typecheck 通过，47 项测试通过。
+
+公网 Relay、NAT/TURN、Safari、Windows 无硬解与专用硬件编码不属于本 smoke 的覆盖范围。

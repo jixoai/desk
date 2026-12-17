@@ -1,0 +1,5 @@
+tarball: fde2e-desk-0.1.1.tgz
+desk version: 0.1.1; help: ok
+desk-rtc 0.1.1 (fcdb2d0): package startup ok
+desk-relay health and web: ok
+package smoke test passed

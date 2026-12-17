@@ -1,0 +1,6 @@
+$ node scripts/test-package.mjs
+tarball: fde2e-desk-0.1.1.tgz
+desk version: 0.1.1; help: ok
+desk-rtc 0.1.1 (0aa49eb): package startup ok
+desk-relay health and web: ok
+package smoke test passed

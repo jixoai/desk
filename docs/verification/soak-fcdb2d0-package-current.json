@@ -1,0 +1,30 @@
+{
+  "package": {
+    "tarball": "/tmp/desk-fcdb2d0/fde2e-desk-0.1.1.tgz",
+    "sha256": "1da5b3d05d2c323ee7af3e3cac513763121e0acaef2cce0504928933bbe3a85c",
+    "buildCommit": "fcdb2d0"
+  },
+  "baselineStartedAt": "2026-12-17T07:34:42.161Z",
+  "watchStartedAt": "2026-12-17T07:35:59.731Z",
+  "watchEndedAt": "2026-12-17T10:00:08.504Z",
+  "baselineToEndSeconds": 8726,
+  "contiguousSamplingSeconds": 8649,
+  "sampleCount": 1708,
+  "maximumSampleGapSeconds": 5.433,
+  "agentPid": 81142,
+  "bridgePid": 81173,
+  "bridgePort": 63747,
+  "enginePid": 55426,
+  "enginePort": 18993,
+  "issueCount": 0,
+  "issues": [],
+  "engineNotReadyLines": [],
+  "disconnectedLines": [],
+  "logRotations": 0,
+  "meets24HourWindow": false,
+  "sampleCoverageComplete": true,
+  "passed": false,
+  "inProgress": false,
+  "supersededBy": "14adf73",
+  "stopReason": "latest source commit changed after this package soak began"
+}

@@ -1,0 +1,33 @@
+{
+  "packageSha256": "96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5",
+  "buildCommit": "0aa49eb",
+  "browser": "Chrome for Testing 158",
+  "controlSequence": [
+    "resume",
+    "pause",
+    "resume"
+  ],
+  "viewerAutomaticallyReconnected": true,
+  "resolution": [
+    "3840x2160"
+  ],
+  "sampleCount": 180,
+  "liveSamples": 180,
+  "connectedSamples": 180,
+  "stalledSamples": 0,
+  "staleSamples": 0,
+  "pairs": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "fps": {
+    "count": 179,
+    "p50": 29.997000302830454,
+    "p95": 30.155804993665555,
+    "max": 31.037244695114108
+  },
+  "trace": "docs/verification/desk-auto-resume-committed-trace.jsonl",
+  "traceSha256": "1eac84f406183c79b5f81b12c7c83dd64b6bfa6e9b26ed76cacf469d63d5b5cf",
+  "exportedAt": "2026-12-17T06:30:01.436Z",
+  "windowSeconds": 183.066
+}

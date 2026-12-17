@@ -1,0 +1,41 @@
+{
+  "packageTarball": "/tmp/desk-committed-package/fde2e-desk-0.1.1.tgz",
+  "packageSha256": "96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5",
+  "buildCommit": "0aa49eb",
+  "enginePidBefore": 11721,
+  "enginePidAfter": 24933,
+  "enginePort": 18993,
+  "agentPid": 12448,
+  "bridgePid": 12462,
+  "bridgePortBeforeAndAfter": 49611,
+  "tokenFileRotatedFromBridgeStartup": true,
+  "browser": "Chrome for Testing 158, macOS 27.2.1, Apple M2",
+  "resolution": [
+    "3840x2160"
+  ],
+  "samples": 180,
+  "liveSamples": 180,
+  "connectedSamples": 180,
+  "stalledSamples": 0,
+  "staleSamples": 0,
+  "pairs": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "fps": {
+    "count": 180,
+    "p50": 29.997000302830454,
+    "p95": 30.05409737383982,
+    "max": 30.9876049587553
+  },
+  "rttMs": {
+    "count": 180,
+    "p50": 1,
+    "p95": 1,
+    "max": 2
+  },
+  "trace": "docs/verification/desk-engine-same-bridge-viewer-committed-trace.jsonl",
+  "traceSha256": "f80846c78630619739c847b1368895e97abcab39d747629d03c3aafd0a2c8f84",
+  "exportedAt": "2026-12-17T04:48:27.609Z",
+  "windowSeconds": 179.004
+}

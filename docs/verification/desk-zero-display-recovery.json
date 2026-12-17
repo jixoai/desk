@@ -1,0 +1,46 @@
+{
+  "faultInjection": {
+    "method": "temporary status shim returned matching loopback failed session with 0x0 capture signature once",
+    "scope": "isolated device, isolated state dir, isolated engine port 18994",
+    "enginePidBefore": 46930,
+    "enginePidAfter": 56274,
+    "enginePortBeforeAndAfter": 18994
+  },
+  "agent": {
+    "pid": 46820,
+    "bridgePid": 46949,
+    "bridgePort": 58792,
+    "bridgePidStayed": true
+  },
+  "recoveryLogObserved": true,
+  "engineReady": true,
+  "engineFps": 30,
+  "resolution": [
+    "3840x2160"
+  ],
+  "sampleCount": 123,
+  "liveSamples": 123,
+  "connectedSamples": 123,
+  "stalledSamples": 0,
+  "staleSamples": 0,
+  "pairs": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "fps": {
+    "count": 122,
+    "p50": 29.997000302830454,
+    "p95": 30.087253033078593,
+    "max": 30.186147911521303
+  },
+  "rttMs": {
+    "count": 123,
+    "p50": 1,
+    "p95": 1,
+    "max": 7
+  },
+  "trace": "docs/verification/desk-zero-display-recovery-trace.jsonl",
+  "traceSha256": "dd8877341640124554abc75b45a3be1abb086c860686300d15b13d0c64713d3d",
+  "exportedAt": "2026-12-17T08:54:50.714Z",
+  "windowSeconds": 121.996
+}
