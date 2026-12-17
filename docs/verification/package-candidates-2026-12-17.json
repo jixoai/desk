@@ -32,5 +32,48 @@
     "allSixDeskRtcBinaries": "changed after viewer auto-resume HTML patch and rebuild",
     "soakAgentCli": "byte-identical to current candidate",
     "soakDeskRtc": "preceding viewer HTML bundle, lacks current auto-resume polling"
+  },
+  "committedPackage": {
+    "tarball": "/tmp/desk-committed-package/fde2e-desk-0.1.1.tgz",
+    "sha256": "96959317cce772755531199397ef3a98903bd872809c2f62462a64e0801717c5",
+    "builtFromCommit": "0aa49eb",
+    "packageSmoke": "verification/package-smoke-committed-2026-12-17.txt",
+    "sameBridgeEngineRestartBrowserEvidence": "verification/desk-engine-same-bridge-viewer-committed.json",
+    "runtimeSoak": {
+      "startedAt": "2026-12-17T05:46:47.397Z",
+      "watcher": "Rex session desk-0aa49eb-24h-2026-12-17, window FINAL current committed package soak",
+      "sampleIntervalSeconds": 5,
+      "output": "verification/soak-committed-package-current.json",
+      "expectedCompletionAt": "2026-12-18T05:46:47.397Z"
+    },
+    "automaticResumeEvidence": "verification/desk-auto-resume-committed.json",
+    "forceWhilePausedEvidence": "verification/desk-pause-force-committed.json"
+  },
+  "zeroCaptureRecoveryFix": {
+    "sourceChangeCommit": "uncommitted source patch, targeted commit pending",
+    "newlyCoveredErrors": [
+      "Unsupported display size 0x0 for H.264 level at target fps",
+      "Screen capture stopped: ...",
+      "Screen capture returned an invalid image"
+    ],
+    "recovery": "Retry matching loopback engine session on same port at 30 fps, then at most two bounded retries with delay",
+    "unitTests": "13 engine-watch tests passed in current source tree; full typecheck, suite, Go race, OpenSpec passed",
+    "faultInjectionEvidence": "verification/desk-zero-display-recovery.json",
+    "productionPackageRetest": "source fixed package not yet rebuilt"
+  },
+  "latestPackage": {
+    "tarball": "/tmp/desk-fcdb2d0/fde2e-desk-0.1.1.tgz",
+    "sha256": "1da5b3d05d2c323ee7af3e3cac513763121e0acaef2cce0504928933bbe3a85c",
+    "builtFromCommit": "fcdb2d0",
+    "containsScreenCaptureRecovery": true,
+    "unitTestsPassed": 13,
+    "packageSmoke": "verification/package-smoke-fcdb2d0-2026-12-17.txt",
+    "runtimeSoak": {
+      "baseline": "2026-12-17T07:34:42.161Z",
+      "windowStartedAt": "2026-12-17T07:35:59.731Z",
+      "watcherOutput": "/tmp/desk-resume-e2e/fcdb2d0-exact-package-soak-20261217.jsonl",
+      "expectedCompletionAt": "2026-12-18T07:35:59.731Z",
+      "summary": "verification/soak-fcdb2d0-package-current.json"
+    }
   }
 }
