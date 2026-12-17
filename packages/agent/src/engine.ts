@@ -41,6 +41,11 @@ export function isMissingWindowsAudio(output: string): boolean {
   return /no default playback device/i.test(output);
 }
 
+function isTransientScreenCaptureFailure(reason: string): boolean {
+  return /unsupported display size\s+0x0\s+for h\.264 level/i.test(reason) ||
+    /screen capture stopped:/i.test(reason) || /screen capture returned an invalid image/i.test(reason);
+}
+
 /**
  * 确保 screen-relay 运行在「本机回环 + 指定端口」。
  *
@@ -80,19 +85,25 @@ export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
   const modeFor = (reason: string, previous?: EngineMode): EngineMode | null => {
     const changedResolution = reason.match(/display changed from \d+x\d+ to (\d+x\d+)/i)?.[1];
     if (changedResolution && changedResolution !== previous?.resolution) return { port: engine.port, fps: 30, resolution: changedResolution };
+    if (isTransientScreenCaptureFailure(reason)) return { port: engine.port, fps: 30 };
     if (/engine not ready after \d+s/i.test(reason) && !previous?.fps) return { port: engine.port, fps: 30 };
     return null;
   };
   const initialReason = status.error?.message ?? '';
-  if (!/engine not ready after \d+s/i.test(initialReason) && !/display changed from \d+x\d+ to \d+x\d+/i.test(initialReason)) return false;
+  if (!/engine not ready after \d+s/i.test(initialReason) && !/display changed from \d+x\d+ to \d+x\d+/i.test(initialReason) &&
+      !isTransientScreenCaptureFailure(initialReason)) return false;
   const initialResolution = initialReason.match(/display changed from \d+x\d+ to (\d+x\d+)/i)?.[1];
   const attempts: EngineMode[] = initialResolution
     ? [{ port: engine.port, fps: 30, resolution: initialResolution }]
-    : [{ port: engine.port }];
+    : isTransientScreenCaptureFailure(initialReason)
+      ? [{ port: engine.port, fps: 30 }]
+      : [{ port: engine.port }];
   let next: EngineHandle | null = null;
   for (let index = 0; index < attempts.length && index < 3; index++) {
     const mode = attempts[index]!;
-    log.warn(mode.resolution
+    log.warn(isTransientScreenCaptureFailure(initialReason)
+      ? '屏幕采集暂时不可用，按 30 fps 在原端口重试'
+      : mode.resolution
       ? `检测到桌面尺寸变化，按 ${mode.resolution} 与 30 fps 在原端口恢复`
       : mode.fps ? '原帧率启动超时，降至 30 fps 后在同一端口恢复'
         : '引擎启动超时，保留桥并尝试在原端口恢复');
@@ -100,10 +111,17 @@ export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
       next = await deps.start(mode, log);
       break;
     } catch (error) {
-      const retry = modeFor((error as Error).message, mode);
-      if (!retry || attempts.some(existing => existing.fps === retry.fps && existing.resolution === retry.resolution)) {
+      const reason = (error as Error).message;
+      const retry = modeFor(reason, mode);
+      const transientCapture = isTransientScreenCaptureFailure(reason);
+      const repeated = attempts.some(existing => existing.fps === retry?.fps && existing.resolution === retry?.resolution);
+      if (!retry || attempts.length >= 3 || repeated && !transientCapture) {
         log.warn('同端口引擎恢复失败: ' + (error as Error).message);
         return false;
+      }
+      if (transientCapture) {
+        log.warn('屏幕采集仍不可用，稍候后继续尝试恢复原端口');
+        await deps.wait(2000);
       }
       attempts.push(retry);
     }
