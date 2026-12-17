@@ -5,10 +5,10 @@
     "buildCommit": "5553d82"
   },
   "observationStartedAt": "2026-12-17T10:31:50.377Z",
-  "observationEndedAt": "2026-12-17T18:57:55.799Z",
-  "elapsedSeconds": 30365,
-  "sampleCount": 5983,
-  "maximumSampleGapSeconds": 5.142,
+  "observationEndedAt": "2026-12-17T19:59:34.111Z",
+  "elapsedSeconds": 34064,
+  "sampleCount": 6712,
+  "maximumSampleGapSeconds": 5.177,
   "agentPids": [
     80049
   ],
