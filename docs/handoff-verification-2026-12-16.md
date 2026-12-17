@@ -1,6 +1,6 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-17 18:33（Asia/Shanghai）
+更新时间为 2026-12-18 00:52（Asia/Shanghai）
 
 ## 范围与结论
 
@@ -31,7 +31,7 @@
 
 | 标准 | 当前结果 | 证据和缺口 |
 |---|---|---|
-| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 最终包窗口刚开始，未满 24 小时 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。基线始于 2026-12-17 10:30:11 UTC，agent PID `80049`、bridge PID `80072`、bridge 端口 `64180`、engine PID `71067`、engine 端口 `18994`。watcher 每 5 秒采样，当前仅有早期样本。原始记录为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`，基线为 `/tmp/desk-engine-recovery-e2e/soak-baseline-5553d82.json`。 |
+| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 最终包窗口已观测约 6 小时 19 分，未满 24 小时 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。基线始于 2026-12-17 10:30:11 UTC，agent PID `80049`、bridge PID `80072`、bridge 端口 `64180`、engine PID `71067`、engine 端口 `18994`。4,463 个样本中 PID 与端口未变，health 和拓扑异常为零。原始记录为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`，基线为 `/tmp/desk-engine-recovery-e2e/soak-baseline-5553d82.json`。 |
 | viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机 H.264、合成 HEVC/AV1 trace 通过，公网未验证 | 最终包在 agent 重启后稳定窗口的 Chrome 158 trace 为 180/180 live、connected，3840×2160，候选对 `host->host`，零 stale/stalled。摘要和原始 trace 为 `verification/desk-final-5553d82-stable-browser.json` 与同前缀 JSONL。刚重启后的另一份 trace 保留了 4 个重新协商样本，未被用于稳定窗口结论。历史双 viewer、HEVC 与 AV1 bridge/browser trace 也均含非空 pairs。本机候选对不能证明公网 NAT 穿透。 |
 | 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 尚未通过 | 最终包窗口尚未满 24 小时。watcher 会检测 agent/engine 日志文件轮转、采样断档、PID/端口变化及两类目标字符串。旧包窗口已停止并单独标记为过期，不能替代最终包证据。 |
 
