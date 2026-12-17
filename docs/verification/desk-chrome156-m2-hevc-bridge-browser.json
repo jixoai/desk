@@ -1,0 +1,69 @@
+{
+  "test": "HEVC annexb frames over NSL1 through desk-rtc and Chrome WebRTC",
+  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "codecAdvertisedByEngine": "hevc",
+  "codecLane": {
+    "hardware": false,
+    "state": "software_active"
+  },
+  "softwareCodecsEnabledInTestBridge": true,
+  "codecReportedByBridge": "hevc",
+  "streamAccepted": true,
+  "encodedAccessUnits": 45,
+  "engineFramesSent": 165,
+  "video": {
+    "state": "connected",
+    "frames": 70,
+    "width": 640,
+    "height": 360,
+    "samples": null
+  },
+  "traceSamples": 6,
+  "traceSummary": {
+    "pairs": [
+      "host->host"
+    ],
+    "sampleCount": 6,
+    "liveSamples": 6,
+    "stalledSamples": 0,
+    "resolutions": [
+      "640x360"
+    ],
+    "fps": {
+      "count": 6,
+      "p50": 14.895729890764647,
+      "p95": 14.9402390438247
+    },
+    "hostFps": {
+      "count": 6,
+      "p50": 14.895729890764647,
+      "p95": 14.970059880239521
+    },
+    "rttMs": {
+      "count": 6,
+      "p50": 0,
+      "p95": 1
+    }
+  },
+  "traceFile": "docs/verification/desk-chrome156-m2-hevc-bridge-browser-trace.jsonl",
+  "interactionRegression": {
+    "inputRecords": 71,
+    "keyA": true,
+    "pasteKeyV": true,
+    "ackCount": 165,
+    "clipboardSet": "desk-codec-clipboard-regression",
+    "clipboardReceivedByBrowser": "desk-codec-clipboard-regression",
+    "cursorDataUrlRendered": true
+  },
+  "bridgeStats": {
+    "bridgeFramesSent": 159,
+    "codec": "hevc",
+    "elapsedMs": 11081,
+    "framesSent": 159,
+    "hostFramesReceived": 159,
+    "sampledAtMs": 1797436673959
+  },
+  "browserErrors": [],
+  "bridgeLog": "time=2026-12-16T23:57:39.628+08:00 level=INFO msg=\"desk-rtc listening\" addr=127.0.0.1:61556 engine_port=61555 ice_servers=0\ntime=2026-12-16T23:57:42.877+08:00 level=INFO msg=\"advertised codecs\" codecs=[hevc]\ntime=2026-12-16T23:57:42.877+08:00 level=DEBUG msg=\"serving fallback lane\" requested=h264 codec=hevc\ntime=2026-12-16T23:57:42.881+08:00 level=DEBUG msg=\"offer answered\" session=7cc9c72e52914834 payload_type=49 remote=127.0.0.1:61586\ntime=2026-12-16T23:57:42.908+08:00 level=DEBUG msg=\"peer connected\" session=7cc9c72e52914834\ntime=2026-12-16T23:57:42.909+08:00 level=WARN msg=\"watch grant failed; dialing as owner\" session=7cc9c72e52914834 err=\"watch grant: HTTP 404 Not Found\"\ntime=2026-12-16T23:57:42.911+08:00 level=INFO msg=\"rtc stream open\" session=7cc9c72e52914834\ntime=2026-12-16T23:57:42.911+08:00 level=INFO msg=\"rtc frame\" session=7cc9c72e52914834 count=1 bytes=14827 parts=14 pt=49\ntime=2026-12-16T23:57:42.913+08:00 level=INFO msg=\"rtc stream closed\" session=7cc9c72e52914834 frames=1 events=0\ntime=2026-12-16T23:57:42.913+08:00 level=DEBUG msg=\"engine stream ended\" session=7cc9c72e52914834 err=\"failed to get reader: received close frame: status = StatusNormalClosure and reason = \\\"bridge closing\\\"\"\ntime=2026-12-16T23:57:43.215+08:00 level=INFO msg=\"rtc stream open\" session=7cc9c72e52914834\ntime=2026-12-16T23:57:43.215+08:00 level=INFO msg=\"rtc frame\" session=7cc9c72e52914834 count=1 bytes=14827 parts=14 pt=49\ntime=2026-12-16T23:57:51.324+08:00 level=INFO msg=\"rtc frame\" session=7cc9c72e52914834 count=120 bytes=5746 parts=5 pt=49\n",
+  "caveat": "Uses a synthetic pre-encoded HEVC stream, a fake software-lane engine capability response and DESK_RTC_ALLOW_SOFTWARE_CODECS=1 in the test bridge. It validates desk bridge packetization, browser decode and control/data channels. It does not validate screen-relay hardware encoding or the production relay tunnel."
+}

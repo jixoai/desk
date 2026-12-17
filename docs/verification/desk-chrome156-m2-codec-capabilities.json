@@ -1,0 +1,150 @@
+{
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "webCodecsAvailable": false,
+  "webrtcRtpVideoCodecs": [
+    {
+      "mimeType": "video/VP8",
+      "clockRate": 90000,
+      "sdpFmtpLine": null
+    },
+    {
+      "mimeType": "video/rtx",
+      "clockRate": 90000,
+      "sdpFmtpLine": null
+    },
+    {
+      "mimeType": "video/VP9",
+      "clockRate": 90000,
+      "sdpFmtpLine": "profile-id=0"
+    },
+    {
+      "mimeType": "video/VP9",
+      "clockRate": 90000,
+      "sdpFmtpLine": "profile-id=2"
+    },
+    {
+      "mimeType": "video/VP9",
+      "clockRate": 90000,
+      "sdpFmtpLine": "profile-id=1"
+    },
+    {
+      "mimeType": "video/VP9",
+      "clockRate": 90000,
+      "sdpFmtpLine": "profile-id=3"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42e01f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=4d001f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=f4001f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=f4001f"
+    },
+    {
+      "mimeType": "video/AV1",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-idx=5;profile=0;tier=0"
+    },
+    {
+      "mimeType": "video/AV1",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-idx=5;profile=1;tier=0"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f"
+    },
+    {
+      "mimeType": "video/H264",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=64001f"
+    },
+    {
+      "mimeType": "video/H265",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST"
+    },
+    {
+      "mimeType": "video/H265",
+      "clockRate": 90000,
+      "sdpFmtpLine": "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST"
+    },
+    {
+      "mimeType": "video/red",
+      "clockRate": 90000,
+      "sdpFmtpLine": null
+    },
+    {
+      "mimeType": "video/ulpfec",
+      "clockRate": 90000,
+      "sdpFmtpLine": null
+    },
+    {
+      "mimeType": "video/flexfec-03",
+      "clockRate": 90000,
+      "sdpFmtpLine": "repair-window=10000000"
+    }
+  ],
+  "webCodecs": {
+    "h264": {
+      "error": "ReferenceError: VideoDecoder is not defined"
+    },
+    "hevc": {
+      "error": "ReferenceError: VideoDecoder is not defined"
+    },
+    "av1": {
+      "error": "ReferenceError: VideoDecoder is not defined"
+    }
+  },
+  "mediaCapabilities": {
+    "h264": {
+      "supported": true,
+      "smooth": true,
+      "powerEfficient": true
+    },
+    "hevc": {
+      "supported": true,
+      "smooth": true,
+      "powerEfficient": true
+    },
+    "av1": {
+      "supported": true,
+      "smooth": true,
+      "powerEfficient": false
+    }
+  },
+  "caveat": "Browser-reported capability only. It does not prove that a received HEVC/AV1 stream decoded or that an encoder used hardware."
+}

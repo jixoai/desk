@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_RESERVED_SLUGS, hashPassword, hostnameFromHostHeader, randomToken } from '@fde2e/desk-shared';
@@ -56,9 +57,9 @@ function defaultWebDir(): string {
 }
 
 function deriveViewerDomain(appHost: string): string {
-  const host = appHost.toLowerCase();
-  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.localhost')) return 'localhost';
-  const labels = host.split(':')[0]!.split('.');
+  const host = hostnameFromHostHeader(appHost);
+  if (host === 'localhost' || host.endsWith('.localhost') || isIP(host.replace(/^\[|\]$/g, ''))) return 'localhost';
+  const labels = host.split('.');
   if (labels.length <= 2) return labels.join('.');
   return labels.slice(1).join('.');
 }

@@ -1,0 +1,84 @@
+{
+  "observedAgentPackageSha256": "8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1",
+  "currentCandidatePackageSha256": "8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca",
+  "agentPid": 83367,
+  "bridgePid": 83875,
+  "bridgePort": 53294,
+  "browser": "Chrome for Testing 158, macOS 27.2.1, Apple M2",
+  "resolution": [
+    "3840x2160"
+  ],
+  "samples": 180,
+  "liveSamples": 180,
+  "connectedSamples": 180,
+  "pairs": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "metrics": {
+    "pairs": [
+      "host->host"
+    ],
+    "sampleCount": 180,
+    "liveSamples": 180,
+    "stalledSamples": 0,
+    "staleSamples": 0,
+    "maxConsecutiveStaleSamples": 0,
+    "resolutions": [
+      "3840x2160"
+    ],
+    "fps": {
+      "count": 180,
+      "p50": 30,
+      "p95": 30.072173214999022,
+      "max": 32.44322435833979
+    },
+    "hostFps": {
+      "count": 180,
+      "p50": 30.003000300745402,
+      "p95": 30.141665827232092,
+      "max": 30.736493676241654
+    },
+    "bridgeFps": {
+      "count": 180,
+      "p50": 30,
+      "p95": 30.069159064414343,
+      "max": 30.656762173410076
+    },
+    "rttMs": {
+      "count": 180,
+      "p50": 1,
+      "p95": 2,
+      "max": 4
+    },
+    "jitterMs": {
+      "count": 180,
+      "p50": 2,
+      "p95": 3,
+      "max": 4
+    },
+    "jitterBufferMs": {
+      "count": 180,
+      "p50": 23.50586666666838,
+      "p95": 95.35213333333179,
+      "max": 98.5337999999994
+    },
+    "decodeMs": {
+      "count": 180,
+      "p50": 3.959733333333304,
+      "p95": 4.427366666666662,
+      "max": 5.399933333333469
+    },
+    "mbps": {
+      "count": 180,
+      "p50": 1.0028889110770989,
+      "p95": 1.3685697140080602,
+      "max": 7.223009203509194
+    }
+  },
+  "tracePath": "docs/verification/desk-monitored-soak-agent-rtc.jsonl",
+  "traceSha256": "cac17c2fc6169873a275f4c6beffc67265dbdb0c5e7856b2d2321a371fdc141e",
+  "exportedAt": "2026-12-17T03:41:51.564Z",
+  "windowSeconds": 178.998,
+  "scopeNote": "Browser trace was recorded from the same monitored agent and bridge process. It does not attest to the latest current tarball because desk-rtc has since been rebuilt with the viewer auto-resume patch."
+}

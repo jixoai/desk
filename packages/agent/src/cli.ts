@@ -4,15 +4,15 @@ import { arch, hostname, platform, release } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BRAND, PACKAGE_NAME, type AgentHello } from '@fde2e/desk-shared';
 import { loadConfig, requireConfig } from './config.js';
-import { daemonStatus, removePidFile, startDaemon, stopDaemon, writePidFile } from './daemon.js';
+import { claimAgentPid, daemonStatus, readPid, removePidFile, startDaemon, stopDaemon } from './daemon.js';
 import { runDoctor } from './doctor.js';
-import { ensureEngine } from './engine.js';
+import { checkEngine, ensureEngine, recoverEngine } from './engine.js';
 import { enrollDevice } from './enroll.js';
 import { runLan } from './lan.js';
 import { bold, createLogger, dim, green, red, yellow } from './log.js';
 import { logPath } from './paths.js';
 import { startRtcBridge } from './rtc.js';
-import { isLoopbackSession, screenRelayHealthy, screenRelayStatus, screenRelayToken } from './screen-relay.js';
+import { screenRelayStatus, screenRelayToken } from './screen-relay.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { readPauseState, writePauseState } from './pause.js';
 import { TunnelClient } from './tunnel.js';
@@ -115,18 +115,20 @@ async function cmdEnroll(serverUrl: string | undefined, flags: Parsed['flags']):
 }
 
 async function cmdUp(flags: Parsed['flags']): Promise<number> {
+  const port = numberFlag(flags, 'port', 8080);
   const detach = flags.detach === true || flags.d === true;
   if (detach) {
-    const status = startDaemon(log);
+    const status = await startDaemon(log, port);
     log.info(`已在后台启动 (pid ${status.pid})`);
     log.info(`查看日志: desk logs`);
     return 0;
   }
   const config = requireConfig();
-  const port = numberFlag(flags, 'port', 8080);
-  let engine = await ensureEngine({ port }, log);
+  claimAgentPid();
+  process.once('exit', () => { if (readPid() === process.pid) removePidFile(); });
+  const engine = await ensureEngine({ port }, log);
   log.info(`screen-relay 就绪: 127.0.0.1:${engine.port}${engine.token ? '（已生成 token）' : ''}`);
-  let rtc = await startRtcBridge({
+  const rtc = await startRtcBridge({
     enginePort: engine.port,
     token: engine.token,
     tokenFile: engine.status.tokenFile,
@@ -137,15 +139,10 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   // 浏览器探测永远失败、静默退回 WebSocket——用户只会看到「没有 WebRTC」而不知道原因。
   // 不在这里就地重建桥：新桥端口不同，隧道与已建立的会话都绑定旧值，重建反而留下两个
   // 半死的桥。让本次运行明确失败、由 launchd 重新拉起整个 agent，是唯一可预测的恢复路径。
-  if (rtc) {
-    rtc.onExit = () => {
-      if (stopping) return;
-      log.error('WebRTC 桥已退出，本次运行结束（交由 launchd 重启）');
-      shutdown(1);
-    };
-  }
-
-  writePidFile(process.pid);
+  if (rtc) rtc.onExit = () => {
+    log.error('WebRTC 桥在初始化期间退出');
+    process.exit(1);
+  };
   // 内核指纹要上报：客户端与控制台据此判断"是不是在跑旧内核"，而不是靠猜路径。
   const kernel = await kernelInfo(rtc?.port, log);
   log.info('内核版本 agent=' + kernel.agent + ' bridge=' + kernel.bridge + ' engine=' + (kernel.engine ?? 'unknown'));
@@ -177,11 +174,28 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     getEngineToken: () => screenRelayToken(engine.status) ?? engine.token,
     hello,
     log,
-    // 暂停态在启动时读回：重启不等于恢复，管理端停在哪就还在哪。
-    // 启动时读回暂停态：重启不等于恢复，管理端停在哪就还在哪。    paused: pauseState.paused,
+    paused: pauseState.paused,
     onPausedChange: (paused) => {
       writePauseState(paused);
       log.info(paused ? '自动重连已暂停（人工强制重连仍可用）' : '自动重连已恢复');
+    },
+    rtcSessions: async () => {
+      if (!rtc) return [];
+      const response = await fetch(`http://127.0.0.1:${rtc.port}/sessions`, { signal: AbortSignal.timeout(1200) });
+      if (!response.ok) throw new Error('无法获取桥会话列表 ' + response.status);
+      const value = await response.json() as { sessions?: Array<{ id: string; viewerId?: string; codec: string; ip: string | null; userAgent: string | null; openedAt: number }> };
+      return Array.isArray(value.sessions) ? value.sessions : [];
+    },
+    onCommand: async (action) => {
+      if (action !== 'pause' || !rtc) return;
+      const response = await fetch(`http://127.0.0.1:${rtc.port}/sessions`, { signal: AbortSignal.timeout(1200) });
+      if (!response.ok) throw new Error('无法获取桥会话列表 ' + response.status);
+      const value = await response.json() as { sessions?: Array<{ id: string }> };
+      if (!Array.isArray(value.sessions)) throw new Error('桥会话列表格式错误');
+      await Promise.all(value.sessions.map(async session => {
+        const closed = await fetch(`http://127.0.0.1:${rtc!.port}/sessions/${encodeURIComponent(session.id)}`, { method: 'DELETE', signal: AbortSignal.timeout(1500) });
+        if (!closed.ok && closed.status !== 404) throw new Error('未能关闭桥会话 ' + closed.status);
+      }));
     },
     onFatal: (message) => { log.error(message); shutdown(1); },
   });
@@ -192,7 +206,6 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     clearInterval(engineWatch);
     tunnel.stop();
     rtc?.stop();
-    removePidFile();
     process.exit(code);
   }
 
@@ -200,26 +213,29 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   process.once('SIGTERM', () => { log.info('收到 SIGTERM，正在退出…'); shutdown(0); });
 
   tunnel.start();
-  // 引擎是 agent 通过 CLI 租用的独立守护进程，agent 不持有它的句柄。它若在运行中消失，
-  // 界面会继续显示「运行中」而端口无人监听——那是静默的错误状态。
-  //
-  // 这里刻意不自动重启：重启引擎会轮换 token、改变桥端口，而桥和隧道都绑定在启动时的
-  // 那组值上，自愈需要把 token/端口/桥一起重建，变化面远大于收益（实测会把桥拖成多个
-  // 残留进程并让 RTC 探测端口漂移）。让这次运行明确失败、由 launchd 负责重新拉起整个
-  // agent，路径单一且可预测：失败看得见，恢复只有一个入口。
-  const engineWatch = setInterval(() => {
-    if (stopping) return;
-    void (async () => {
-      // Avoid invoking the screen-relay CLI every 15 seconds on Windows: its status
-      // command performs ACL inspection through PowerShell, which can flash a console.
-      if (await screenRelayHealthy(engine.status)) return;
-      const status = await screenRelayStatus();
-      if (isLoopbackSession(status, engine.port)) return;
+  // A slow status command may outlast an interval. Never let overlapping checks decide
+  // the fate of the same process independently.
+  let checking = false;
+  const engineWatch = setInterval(async () => {
+    if (stopping || checking) return;
+    checking = true;
+    try {
+      if (await checkEngine(engine) || stopping || await recoverEngine(engine, log)) return;
       log.error(`screen-relay 已停止响应 127.0.0.1:${engine.port}，本次运行结束（交由 launchd 重启）`);
       shutdown(1);
-    })();
+    } catch (error) {
+      log.error('引擎恢复失败 ' + (error as Error).message);
+      shutdown(1);
+    } finally {
+      checking = false;
+    }
   }, 15000);
   engineWatch.unref();
+  if (rtc) rtc.onExit = () => {
+    if (stopping) return;
+    log.error('WebRTC 桥已退出，本次运行结束（交由 launchd 重启）');
+    shutdown(1);
+  };
 
   log.info(`设备: ${bold(config.name)} (${config.slug})`);
   log.info(`控制入口: ${config.viewerHost}`);

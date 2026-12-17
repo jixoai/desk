@@ -28,9 +28,18 @@ function cookieOptions(ctx: RelayContext) {
   return { secure: ctx.config.viewerScheme === 'https', maxAge: VIEW_COOKIE_TTL_MS };
 }
 
+function viewerClientIp(req: IncomingMessage): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded) return forwarded.split(',')[0]!.trim();
+  return req.socket.remoteAddress ?? 'unknown';
+}
+
 /** 构造转发给 agent 的原始请求头。 */
 export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boolean; contentLength?: number }): Buffer {
   const strip = new Set(['connection', 'keep-alive', 'proxy-connection', 'te']);
+  strip.add('x-desk-client-ip');
+  strip.add('x-desk-client-user-agent');
+  strip.add('x-desk-viewer-id');
   if (!options.keepUpgrade) {
     strip.add('upgrade');
     strip.add('transfer-encoding');
@@ -45,6 +54,10 @@ export function buildRawHead(req: IncomingMessage, options: { keepUpgrade: boole
   }
   // WS 握手必须保留 Upgrade 语义；普通 HTTP 一律短连接，简化 stream 生命周期。
   if (options.contentLength !== undefined) lines.push(`Content-Length: ${options.contentLength}`);
+  lines.push(`X-Desk-Client-IP: ${viewerClientIp(req)}`);
+  if (req.headers['user-agent']) lines.push(`X-Desk-Client-User-Agent: ${req.headers['user-agent']}`);
+  const viewerId = new URL(req.url ?? '/', 'http://localhost').searchParams.get('viewer');
+  if (viewerId && /^[A-Za-z0-9_-]{12,64}$/.test(viewerId)) lines.push(`X-Desk-Viewer-ID: ${viewerId}`);
   lines.push(options.keepUpgrade ? 'Connection: Upgrade' : 'Connection: close');
   return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
 }
@@ -67,7 +80,9 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
       return;
     }
     const cookie = buildCookie(VIEW_COOKIE, viewerCookieValue(ctx.config.cookieSecret, device.id), cookieOptions(ctx));
-    res.writeHead(302, { location: '/__rtc/viewer', 'set-cookie': cookie, 'cache-control': 'no-store' });
+    const viewer = url.searchParams.get('viewer') ?? '';
+    const suffix = /^[A-Za-z0-9_-]{12,64}$/.test(viewer) ? `?viewer=${encodeURIComponent(viewer)}` : '';
+    res.writeHead(302, { location: '/__rtc/viewer' + suffix, 'set-cookie': cookie, 'cache-control': 'no-store' });
     res.end();
     return;
   }
@@ -183,6 +198,4 @@ export function handleViewerUpgrade(ctx: RelayContext, slug: string, req: Incomi
   const streamId = tunnel.openStream(buildRawHead(req, { keepUpgrade: true }), socket);
   if (streamId === null) { reject('503 Service Unavailable', 'device offline'); return; }
   if (head.length > 0) tunnel.sendData(streamId, head);
-  socket.on('data', (chunk: Buffer) => tunnel.sendData(streamId, chunk));
-  socket.on('close', () => tunnel.closeStream(streamId));
 }

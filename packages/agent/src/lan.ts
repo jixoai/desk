@@ -9,6 +9,7 @@ import { screenRelayToken } from './screen-relay.js';
 import { startLocalProxy } from './local-proxy.js';
 import { startRtcBridge } from './rtc.js';
 import { isMac, stateDir } from './paths.js';
+import { readPauseState } from './pause.js';
 
 export interface LanOptions {
   port: number;
@@ -81,6 +82,7 @@ export async function runLan(options: LanOptions, log: Logger): Promise<void> {
     // 连 WebSocket 流都拿不到，看起来像服务坏了。
     getEngineToken: () => screenRelayToken(engine.status) ?? engine.token,
     key,
+    getPaused: () => readPauseState().paused,
     log,
   });
 

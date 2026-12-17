@@ -1,0 +1,36 @@
+{
+  "continuouslyObservedCandidate": {
+    "tarball": "/tmp/desk-current-final-package.KbaYIv/fde2e-desk-0.1.1.tgz",
+    "sha256": "8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1",
+    "relayDefaultLoopbackDomain": "affected by port parsing unless VIEWER_DOMAIN=localhost was set"
+  },
+  "relayDomainFixedCandidate": {
+    "tarball": "/tmp/desk-relay-domain-fix/package-with-matching-bridges/fde2e-desk-0.1.1.tgz",
+    "sha256": "9137d55494f9854d9a349ec30cba6b57f29ffb3f38b24efa72be154f24c6c071",
+    "relayDefaultLoopbackDomain": "verified as <slug>.localhost:<port> from APP_ORIGIN=http://127.0.0.1:<port>",
+    "packagedBrowserRouteEvidence": "verification/desk-relay-package-loopback-domain.json",
+    "packageSmoke": "verification/package-smoke-2026-12-17.log"
+  },
+  "binaryComparison": {
+    "agentCli": "old soak candidate, relay-domain-fixed candidate, and current candidate are byte-identical",
+    "relayBundle": "old soak candidate differs in loopback viewer hostname derivation; relay-domain-fixed and current candidate are byte-identical",
+    "webAssets": "all three candidates are byte-identical",
+    "deskRtc": "all six current bridge executables differ from earlier candidates after the viewer auto-resume HTML update and rebuild"
+  },
+  "soakScope": "Continuous soak remains on old candidate hash 8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1. Current candidate hash is 8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca. Agent CLI is identical. Bridge executables include viewer HTML and differ due the resume fix, so do not state the current complete tarball passed 24 hours.",
+  "currentCandidate": {
+    "tarball": "/tmp/desk-resume-e2e/fde2e-desk-0.1.1.tgz",
+    "sha256": "8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca",
+    "viewerResumeFix": "waits for pause state to clear and automatically starts a new peer",
+    "packageSmoke": "verification/package-smoke-pause-resume-2026-12-17.log",
+    "browserEvidence": "verification/desk-two-viewer-resume.json"
+  },
+  "currentVsRelayDomainFixed": {
+    "agentCli": "byte-identical",
+    "relayBundle": "byte-identical",
+    "webAssets": "byte-identical",
+    "allSixDeskRtcBinaries": "changed after viewer auto-resume HTML patch and rebuild",
+    "soakAgentCli": "byte-identical to current candidate",
+    "soakDeskRtc": "preceding viewer HTML bundle, lacks current auto-resume polling"
+  }
+}

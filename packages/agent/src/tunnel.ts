@@ -1,6 +1,6 @@
 import net from 'node:net';
 import WebSocket from 'ws';
-import { FrameDecoder, FrameType, encodeFrame, type AgentHello, type TunnelFrame } from '@fde2e/desk-shared';
+import { FrameDecoder, FrameType, encodeFrame, parseControl, type AgentHello, type TunnelFrame, type ConnectionRecord, type RosterMessage } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { rewriteRequestHead } from './rewrite.js';
 
@@ -23,6 +23,8 @@ export interface TunnelOptions {
   paused?: boolean;
   /** 暂停状态变化时回调（供持久化与上报）。 */
   onPausedChange?: (paused: boolean) => void;
+  onCommand?: (action: 'pause' | 'resume') => Promise<void> | void;
+  rtcSessions?: () => Promise<Array<{ id: string; viewerId?: string; codec: string; ip: string | null; userAgent: string | null; openedAt: number }>>;
 }
 
 
@@ -36,6 +38,7 @@ export interface StreamMeta {
   /** 来源 IP（relay 注入）。 */
   ip: string | null;
   userAgent: string | null;
+  viewerId: string | null;
   openedAt: number;
 }
 
@@ -66,6 +69,11 @@ export class TunnelClient {
   private pingTimer: NodeJS.Timeout | null = null;
   private missedPongs = 0;
   private connectedOnce = false;
+  private rosterTimer: NodeJS.Timeout | null = null;
+  private rosterInFlight = false;
+  private rosterDirty = false;
+  private reportedCount = 0;
+  private commands = Promise.resolve();
 
   constructor(private readonly options: TunnelOptions) {}
 
@@ -82,6 +90,7 @@ export class TunnelClient {
     this.stopped = true;
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+    if (this.rosterTimer) { clearInterval(this.rosterTimer); this.rosterTimer = null; }
     this.cleanupStreams();
     this.ws?.close();
     this.ws = null;
@@ -104,6 +113,9 @@ export class TunnelClient {
       if (!this.connectedOnce) log.info('已连接到 relay，等待控制请求');
       this.connectedOnce = true;
       ws.send(JSON.stringify(this.options.hello));
+      void this.sendRoster();
+      if (this.rosterTimer) clearInterval(this.rosterTimer);
+      this.rosterTimer = setInterval(() => void this.sendRoster(), 2000);
       this.pingTimer = setInterval(() => {
         if (this.missedPongs >= 2) { ws.terminate(); return; }
         this.missedPongs += 1;
@@ -114,7 +126,15 @@ export class TunnelClient {
     ws.on('pong', () => { this.missedPongs = 0; });
 
     ws.on('message', (data: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
+      if (!isBinary) {
+        const message = parseControl(toBuffer(data).toString('utf8'));
+        if (message?.type === 'command') {
+          this.commands = this.commands.then(async () => {
+            if (this.ws === ws) await this.applyCommand(ws, message.id, message.action);
+          }).catch(error => log.warn('控制命令失败 ' + error.message));
+        }
+        return;
+      }
       for (const frame of this.decoder.push(toBuffer(data))) this.handleFrame(frame);
     });
 
@@ -128,6 +148,7 @@ export class TunnelClient {
 
     ws.on('close', (code, reason) => {
       if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+      if (this.rosterTimer) { clearInterval(this.rosterTimer); this.rosterTimer = null; }
       this.cleanupStreams();
       if (this.ws !== ws) return;
       this.ws = null;
@@ -183,14 +204,21 @@ export class TunnelClient {
     const rawTargetPath = ((requestLine.split(' ')[1] ?? '/').split('?')[0] ?? '/');
     // 本地状态端点必须绕过暂停门禁：被拦住的 viewer 正是靠它查「为什么被拦」。
     if (rawTargetPath === '/__desk/state') {
-      this.replyLocal(streamId, { paused: this.options.paused === true, connections: this.roster().connections.length });
+      this.replyLocal(streamId, { paused: this.options.paused === true, connections: this.reportedCount });
+      return;
+    }
+    if (rawTargetPath === '/__rtc/sessions') {
+      this.replyLocal(streamId, { error: 'not_found' }, '404 Not Found');
       return;
     }
     // 暂停只约束「自动」重连：带 force=1 的人工重连永远放行，否则管理端会把自己锁在门外。
     if (this.options.paused === true) {
       const target = (requestLine.split(' ')[1] ?? '/');
       const forced = isForcedRetry(target);
-      if (!forced) {
+      const path = target.split('?')[0] ?? '/';
+      const allowedDuringPause = path === '/__rtc/viewer' || (path.startsWith('/__rtc/sessions/') && path.endsWith('/stats')) ||
+        requestLine.startsWith('DELETE ') && path.startsWith('/__rtc/sessions/');
+      if (!forced && !allowedDuringPause) {
         this.send(FrameType.Error, streamId, 'reconnect_paused');
         this.options.log.debug(`stream #${streamId} rejected: reconnect paused`);
         return;
@@ -206,15 +234,17 @@ export class TunnelClient {
         kind: streamKind(targetPath),
         method,
         path: targetPath,
-        ip: headerValue(rawHead, 'x-forwarded-for'),
+        ip: headerValue(rawHead, 'x-desk-client-ip') ?? headerValue(rawHead, 'x-forwarded-for'),
         userAgent: headerValue(rawHead, 'user-agent'),
+        viewerId: headerValue(rawHead, 'x-desk-viewer-id'),
         openedAt: Date.now(),
       },
     };
     this.streams.set(streamId, state);
+    void this.sendRoster();
     const useRtc = this.options.rtcPort !== undefined && targetPath.startsWith('/__rtc/');
     const upstreamPort = useRtc ? this.options.rtcPort! : this.options.enginePort;
-    const head = rewriteRequestHead(rawHead, {
+    const head = rewriteRequestHead(targetPath === "/stream" ? stripRoutingQuery(rawHead) : rawHead, {
       token: useRtc ? null : this.options.getEngineToken(),
       hostOverride: `127.0.0.1:${upstreamPort}`,
       stripOrigin: true,
@@ -253,6 +283,7 @@ export class TunnelClient {
       state.closed = true;
       this.streams.delete(streamId);
       this.send(FrameType.Close, streamId);
+      void this.sendRoster();
     });
     socket.on('error', (error) => {
       this.send(FrameType.Error, streamId, error.message);
@@ -298,7 +329,64 @@ export class TunnelClient {
     };
   }
 
-  /** 设置暂停态；关闭现有连接由调用方负责（它才知道要不要连同会话一起断）。 */
+  private async sendRoster(): Promise<void> {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (this.rosterInFlight) { this.rosterDirty = true; return; }
+    this.rosterInFlight = true;
+    try {
+      const streams = [...this.streams.values()].map(({ meta }) => ({ ...meta }));
+      const sessions = await this.options.rtcSessions?.() ?? [];
+      const records = new Map<string, ConnectionRecord>();
+      for (const stream of streams) {
+        if (stream.kind !== 'video') continue;
+        const id = stream.viewerId ? `viewer:${stream.viewerId}` : `ws:${stream.id}`;
+        const record = records.get(id) ?? { id, role: 'viewer' as const, transports: [], ip: stream.ip, userAgent: stream.userAgent, openedAt: stream.openedAt, codec: null };
+        const transport = 'ws';
+        if (!record.transports.includes(transport)) record.transports.push(transport);
+        records.set(id, record);
+      }
+      for (const session of sessions) {
+        const id = session.viewerId ? `viewer:${session.viewerId}` : `rtc:${session.id}`;
+        const record = records.get(id) ?? { id, role: 'viewer' as const, transports: [], ip: session.ip, userAgent: session.userAgent, openedAt: session.openedAt, codec: session.codec };
+        if (!record.transports.includes('rtc')) record.transports.push('rtc');
+        record.codec = session.codec;
+        record.openedAt = Math.min(record.openedAt, session.openedAt);
+        records.set(id, record);
+      }
+      const connections = [...records.values()].slice(0, 512).map((row) => ({ ...row,
+        ip: row.ip?.slice(0, 128) ?? null, userAgent: row.userAgent?.slice(0, 512) ?? null }));
+      const message: RosterMessage = { type: 'roster', connections, paused: this.options.paused === true, pausedUntil: null };
+      if (ws === this.ws && ws.readyState === WebSocket.OPEN && !this.rosterDirty) {
+        this.reportedCount = connections.length;
+        ws.send(JSON.stringify(message));
+      }
+    } catch { /* The next report retries transient bridge failures. */ }
+    finally {
+      this.rosterInFlight = false;
+      if (this.rosterDirty) { this.rosterDirty = false; void this.sendRoster(); }
+    }
+  }
+
+  private async applyCommand(ws: WebSocket, id: string, action: 'pause' | 'resume'): Promise<void> {
+    let ok = false;
+    try {
+      this.setPaused(action === 'pause');
+      if (action === 'pause') {
+        for (const streamId of [...this.streams.keys()]) {
+          this.closeStream(streamId);
+          this.send(FrameType.Close, streamId);
+        }
+        await this.options.onCommand?.(action);
+      }
+      ok = true;
+    } catch (error) { this.options.log.warn('控制命令失败 ' + (error as Error).message); }
+    void this.sendRoster();
+    if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'command-result', id, ok, paused: this.options.paused === true }));
+    }
+  }
+
   setPaused(paused: boolean): void {
     if (this.options.paused === paused) return;
     this.options.paused = paused;
@@ -306,10 +394,10 @@ export class TunnelClient {
   }
 
   /** 由设备端直接应答一条请求（不转发给引擎），用于状态查询这类本地事实。 */
-  private replyLocal(streamId: number, body: unknown): void {
+  private replyLocal(streamId: number, body: unknown, status = '200 OK'): void {
     const payload = Buffer.from(JSON.stringify(body), 'utf8');
     const head = Buffer.from(
-      'HTTP/1.1 200 OK\r\n' +
+      'HTTP/1.1 ' + status + '\r\n' +
       'Content-Type: application/json; charset=utf-8\r\n' +
       'Content-Length: ' + payload.length + '\r\n' +
       'Cache-Control: no-store\r\n' +
@@ -327,6 +415,7 @@ export class TunnelClient {
     state.closed = true;
     state.socket?.destroy();
     this.streams.delete(streamId);
+    void this.sendRoster();
   }
 }
 
@@ -337,8 +426,15 @@ function toBuffer(data: WebSocket.RawData): Buffer {
 }
 
 
-/** 从原始请求头里取一个字段（大小写不敏感）。 */
-/** 请求目标里是否带 force=1（人工强制重连）。 */
+/** Preserve the order of engine flags when removing desk routing parameters. */
+export function stripRoutingQuery(rawHead: Buffer): Buffer {
+  const text = rawHead.toString('latin1');
+  return Buffer.from(text.replace(/^([^ ]+ )([^ ?]+)\?([^ ]*)( HTTP\/)/, (_, method, path, query, protocol) => {
+    const flags = query.split('&').filter((flag: string) => flag && !/^(force|viewer)=/.test(flag));
+    return method + path + (flags.length ? '?' + flags.join('&') : '') + protocol;
+  }), 'latin1');
+}
+
 export function isForcedRetry(rawTarget: string): boolean {
   const query = rawTarget.split('?')[1] ?? '';
   return query.split('&').some((part) => part === 'force=1');

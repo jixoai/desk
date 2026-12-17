@@ -42,7 +42,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test dist/"
+    "test": "node --test dist/*.test.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

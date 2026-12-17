@@ -1,0 +1,156 @@
+{
+  "browser": "Chrome for Testing 158, macOS 27.2.1, Apple M2",
+  "relay": {
+    "origin": "http://localhost:18796",
+    "loopback": true
+  },
+  "connectionRoster": {
+    "viewers": 2,
+    "transports": [
+      "rtc",
+      "rtc"
+    ],
+    "codec": [
+      "h264",
+      "h264"
+    ],
+    "uiPause": true,
+    "pausedMarkerVisible": true,
+    "uiResume": true,
+    "automaticReconnectForBoth": true
+  },
+  "viewers": [
+    {
+      "file": "docs/verification/desk-two-viewer-resume-1.jsonl",
+      "samples": 180,
+      "liveSamples": 180,
+      "connectedSamples": 180,
+      "pairs": [
+        "host->host"
+      ],
+      "resolutions": [
+        "3840x2160"
+      ],
+      "trailingEightLive": true,
+      "exportedAt": "2026-12-17T03:16:39.035Z",
+      "windowSeconds": 213.716
+    },
+    {
+      "file": "docs/verification/desk-two-viewer-resume-2.jsonl",
+      "samples": 73,
+      "liveSamples": 73,
+      "connectedSamples": 73,
+      "pairs": [
+        "host->host"
+      ],
+      "resolutions": [
+        "3840x2160"
+      ],
+      "trailingEightLive": true,
+      "exportedAt": "2026-12-17T03:16:39.138Z",
+      "windowSeconds": 107.754
+    }
+  ],
+  "metrics": [
+    {
+      "file": "docs/verification/desk-two-viewer-resume-1.jsonl",
+      "fps": {
+        "count": 179,
+        "p50": 50.964324970090765,
+        "p95": 60.04202941629687,
+        "max": 60.98780244387341
+      },
+      "hostFps": {
+        "count": 146,
+        "p50": 46.93429199232974,
+        "p95": 60.07208650667247,
+        "max": 61.122244488977955
+      },
+      "bridgeFps": {
+        "count": 146,
+        "p50": 46.98590423097117,
+        "p95": 60.066072681381605,
+        "max": 61.01220243612329
+      },
+      "rttMs": {
+        "count": 180,
+        "p50": 1,
+        "p95": 2,
+        "max": 5
+      },
+      "jitterMs": {
+        "count": 180,
+        "p50": 1,
+        "p95": 2,
+        "max": 10
+      },
+      "jitterBufferMs": {
+        "count": 179,
+        "p50": 14.735699999999952,
+        "p95": 18.397351851851973,
+        "max": 20.641313725490157
+      },
+      "decodeMs": {
+        "count": 179,
+        "p50": 3.3433928571428493,
+        "p95": 4.883833333333347,
+        "max": 41.816538461538464
+      },
+      "staleSamples": 0,
+      "stalledSamples": 0,
+      "networkMsAvailable": false,
+      "captureMsAvailable": false,
+      "encodeMsAvailable": false
+    },
+    {
+      "file": "docs/verification/desk-two-viewer-resume-2.jsonl",
+      "fps": {
+        "count": 71,
+        "p50": 27.96085480394112,
+        "p95": 35.95685177615406,
+        "max": 36.039643604527974
+      },
+      "hostFps": {
+        "count": 71,
+        "p50": 27.073097364174217,
+        "p95": 35.92455842644795,
+        "max": 36.03964360882896
+      },
+      "bridgeFps": {
+        "count": 71,
+        "p50": 27,
+        "p95": 35.95685177615406,
+        "max": 36.039643604527974
+      },
+      "rttMs": {
+        "count": 73,
+        "p50": 1,
+        "p95": 3,
+        "max": 5
+      },
+      "jitterMs": {
+        "count": 73,
+        "p50": 1,
+        "p95": 5,
+        "max": 7
+      },
+      "jitterBufferMs": {
+        "count": 71,
+        "p50": 8.328235294117663,
+        "p95": 11.547321428571433,
+        "max": 22.708083333333335
+      },
+      "decodeMs": {
+        "count": 71,
+        "p50": 3.8384375,
+        "p95": 8.757047619047613,
+        "max": 46.5134375
+      },
+      "staleSamples": 0,
+      "stalledSamples": 0,
+      "networkMsAvailable": false,
+      "captureMsAvailable": false,
+      "encodeMsAvailable": false
+    }
+  ]
+}

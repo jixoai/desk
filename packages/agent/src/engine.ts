@@ -1,18 +1,36 @@
 import type { Logger } from './log.js';
 import {
-  isLoopbackSession, repairWindowsScreenRelayAcl, screenRelayCapabilities, screenRelayDown, screenRelayStatus,
+  isLoopbackSession, repairWindowsScreenRelayAcl, screenRelayCapabilities, screenRelayDown, screenRelayHealthy, screenRelayStatus,
   screenRelayToken, screenRelayUp, shouldDisableWindowsAudio, waitForReady,
   type ScreenRelayStatus,
 } from './screen-relay.js';
 
 export interface EngineMode {
   port: number;
+  /** Recovery-only capture frame-rate ceiling for hosts that cannot start at configured FPS. */
+  fps?: number;
+  /** Recovery-only target when screen-relay reports a concrete desktop size change. */
+  resolution?: string;
 }
 
 export interface EngineHandle {
   port: number;
   token: string | null;
   status: ScreenRelayStatus;
+}
+
+/** Allow a same-port engine restart without tearing down the tunnel or its bridge. */
+export async function checkEngine(engine: EngineHandle, probes = {
+  healthy: screenRelayHealthy,
+  wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+}): Promise<boolean> {
+  // A restart rotates the token and briefly closes the listener. Capabilities reads the
+  // current token file, so retry through that window while the bridge keeps its port.
+  for (const delay of [0, 1000, 2000, 3000]) {
+    if (delay) await probes.wait(delay);
+    if (await probes.healthy(engine.status)) return true;
+  }
+  return false;
 }
 
 export function isCodecOptionUnsupported(output: string): boolean {
@@ -40,6 +58,65 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
     await screenRelayDown();
   }
 
+  return launchEngine(desired, log);
+}
+
+/** Recover only a failed startup of the session already owned by this agent. */
+export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
+  status: screenRelayStatus, start: launchEngine, healthy: screenRelayHealthy,
+  wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+}): Promise<boolean> {
+  const matches = (status: ScreenRelayStatus | null) => Boolean(status && engine.status.tokenFile &&
+    status.tokenFile === engine.status.tokenFile && status.bind &&
+    isLoopbackSession({ ...status, state: 'ready' }, engine.port));
+  let status = await deps.status();
+  for (let i = 0; i < 18 && status?.state === 'starting' && matches(status); i++) {
+    await deps.wait(2000);
+    status = await deps.status();
+  }
+  if (!status || !matches(status)) return false;
+  if (status.state === 'ready') return deps.healthy(status);
+  if (status.state !== 'failed') return false;
+  const modeFor = (reason: string, previous?: EngineMode): EngineMode | null => {
+    const changedResolution = reason.match(/display changed from \d+x\d+ to (\d+x\d+)/i)?.[1];
+    if (changedResolution && changedResolution !== previous?.resolution) return { port: engine.port, fps: 30, resolution: changedResolution };
+    if (/engine not ready after \d+s/i.test(reason) && !previous?.fps) return { port: engine.port, fps: 30 };
+    return null;
+  };
+  const initialReason = status.error?.message ?? '';
+  if (!/engine not ready after \d+s/i.test(initialReason) && !/display changed from \d+x\d+ to \d+x\d+/i.test(initialReason)) return false;
+  const initialResolution = initialReason.match(/display changed from \d+x\d+ to (\d+x\d+)/i)?.[1];
+  const attempts: EngineMode[] = initialResolution
+    ? [{ port: engine.port, fps: 30, resolution: initialResolution }]
+    : [{ port: engine.port }];
+  let next: EngineHandle | null = null;
+  for (let index = 0; index < attempts.length && index < 3; index++) {
+    const mode = attempts[index]!;
+    log.warn(mode.resolution
+      ? `检测到桌面尺寸变化，按 ${mode.resolution} 与 30 fps 在原端口恢复`
+      : mode.fps ? '原帧率启动超时，降至 30 fps 后在同一端口恢复'
+        : '引擎启动超时，保留桥并尝试在原端口恢复');
+    try {
+      next = await deps.start(mode, log);
+      break;
+    } catch (error) {
+      const retry = modeFor((error as Error).message, mode);
+      if (!retry || attempts.some(existing => existing.fps === retry.fps && existing.resolution === retry.resolution)) {
+        log.warn('同端口引擎恢复失败: ' + (error as Error).message);
+        return false;
+      }
+      attempts.push(retry);
+    }
+  }
+  if (!next) return false;
+  if (!matches(next.status) || next.status.state !== 'ready' || !await deps.healthy(next.status)) return false;
+  engine.status = next.status;
+  engine.token = next.token;
+  log.info('引擎已恢复，继续使用原 WebRTC 桥');
+  return true;
+}
+
+async function launchEngine(desired: EngineMode, log: Logger): Promise<EngineHandle> {
   // 4K60 在 Apple 宿主上只有硬件 HEVC 守得住；H.264 硬编实测约 29 fps，watchdog 会回落 x264。
   // 但只开 HEVC 会把浏览器分成两类：offerr 里有 H.265 的走 RTC，没有的只能走 WS。
   // 引擎支持每条 lane 一个 codec（各自独占采集源），所以 HEVC 与 H.264 并行提供，
@@ -57,9 +134,11 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
   const aclError = repairWindowsScreenRelayAcl();
   if (aclError) log.warn(`无法自动收紧 screen-relay token 权限: ${aclError}`);
   const launchArgs = ['--port', String(desired.port), ...codecArgs];
-  let launchEnv: NodeJS.ProcessEnv = shouldDisableWindowsAudio()
-    ? { SCREEN_RELAY_AUDIO_OUTPUT: 'off' }
-    : {};
+  let launchEnv: NodeJS.ProcessEnv = {
+    ...(shouldDisableWindowsAudio() ? { SCREEN_RELAY_AUDIO_OUTPUT: 'off' } : {}),
+    ...(desired.fps ? { SCREEN_RELAY_FPS: String(desired.fps) } : {}),
+    ...(desired.resolution ? { SCREEN_RELAY_RESOLUTION: desired.resolution } : {}),
+  };
   if (launchEnv?.SCREEN_RELAY_AUDIO_OUTPUT === 'off') {
     log.warn('Windows 没有默认播放设备，screen-relay 将自动使用无音频模式；添加播放设备后重启 desk 可恢复音频');
   }
@@ -88,7 +167,7 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
       typeof audioError === 'string' && isMissingWindowsAudio(audioError)) {
     log.warn('Windows 没有默认播放设备，screen-relay 将降级为无音频模式；添加播放设备后重启 desk 可恢复音频');
     await screenRelayDown();
-    launchEnv = { SCREEN_RELAY_AUDIO_OUTPUT: 'off' };
+    launchEnv = { ...launchEnv, SCREEN_RELAY_AUDIO_OUTPUT: 'off' };
     result = await screenRelayUp(launchArgs, launchEnv);
     if (result.code !== 0 && codecArgs.length && isCodecOptionUnsupported(`${result.stderr ?? ''}${result.stdout ?? ''}`)) {
       result = await screenRelayUp(['--port', String(desired.port)], launchEnv);

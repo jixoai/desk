@@ -235,3 +235,25 @@ func TestLegacyEngineFallbackAdvertisesOnlyH264(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamCodecCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, offer, query string
+		want                         videoCodec
+	}{
+		{"legacy host modern viewer", "{}", av1AndH26xOffer, "", codecH264},
+		{"modern host legacy viewer", "{\"lanes\":[{\"codec\":\"h264\",\"hardware\":true},{\"codec\":\"hevc\",\"hardware\":true}]}", h264Offer, "h264", codecH264},
+		{"software AV1 is excluded", "{\"lanes\":[{\"codec\":\"av1\",\"hardware\":false},{\"codec\":\"hevc\",\"hardware\":true}]}", av1AndH26xOffer, "hevc", codecH265},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, tc.response) }))
+			defer upstream.Close()
+			port := upstream.Listener.Addr().(*net.TCPAddr).Port
+			server := New(Options{EnginePort: port, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			got, ok := bestCodec(codecAV1, []byte(tc.offer), server.advertisedCodecs())
+			if !ok || got != tc.want || server.streamCodec(got) != tc.query {
+				t.Fatalf("codec=%q ok=%t query=%q", got, ok, server.streamCodec(got))
+			}
+		})
+	}
+}

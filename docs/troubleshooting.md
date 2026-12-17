@@ -186,3 +186,14 @@ SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
 
 注意：desk 用哪个 node 启动，就要把 screen-relay 装进那个 node 的全局目录。
 本机 launcher 钉的是 `~/.vite-plus/js_runtime/node/26.13.1`，所以要用它的 npm 安装。
+
+
+## 12. WebRTC 重启、连接管理与延迟 trace
+
+- Agent 启动前会占用状态目录中的 PID 文件。同一目录已有活跃 agent 时，重复执行 desk up 会失败，避免启动第二个桥。
+- Engine 看门狗先用当前 token 探测。只有同一回环端口、同一会话 token 文件并明确报告 engine not ready after …s 时，才会尝试一次恢复。暂停或端口不同的会话不会被自动覆盖。
+- 控制台连接抽屉显示传输方式、IP、浏览器、连接时长和 codec。显示“连接信息未上报”表示设备尚未发送新格式 roster。
+- 暂停会断开现有观看者并阻止自动重连。页面出现“强制重连”后，人工操作会带 force=1。暂停状态写在 agent state 目录，重启后保留。
+- viewer 的 trace 按实际采样间隔计算 fps 和码率，并记录 RTT、RTP 抖动、jitter buffer、解码耗时与桥端发帧率。首个样本没有增量时使用 null。摘要包含 p50、p95、最大值和连续停帧长度。
+- rttMs 是 ICE 候选对的往返时间，不能当作单向网络延迟。上游未提供的 networkMs、latencyMs、captureMs 和 encodeMs 保持 null。
+- 上游 screen-relay 没有 lanes 能力信息时按旧协议打开默认 H.264 流，不附加 codec 查询参数。桥不会对旧宿主宣告 HEVC 或 AV1。

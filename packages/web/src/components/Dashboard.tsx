@@ -170,6 +170,15 @@ export function Dashboard({ onLogout }: DashboardProps) {
     [dialog, refresh, toast],
   );
 
+  const handleConnectionCommand = useCallback(async (device: PublicDevice, action: 'pause' | 'resume') => {
+    try {
+      const result = await api.connectionCommand(device.id, action);
+      setDevices((current) => current ? current.map((item) => item.id === device.id ? { ...item, paused: result.paused } : item) : current);
+      await refresh();
+      toast.success(result.paused ? '自动重连已暂停' : '自动重连已恢复');
+    } catch (error) { toast.error('设备命令未确认', getErrorMessage(error, '设备可能离线或响应超时')); void refresh(); }
+  }, [refresh, toast]);
+
   const handleConfirmDelete = useCallback(async () => {
     if (dialog.kind !== 'delete') return;
     await api.deleteDevice(dialog.device.id);
@@ -292,6 +301,7 @@ export function Dashboard({ onLogout }: DashboardProps) {
                   onOpen={handleOpen}
                   onRename={(target) => setDialog({ kind: 'rename', device: target })}
                   onDelete={(target) => setDialog({ kind: 'delete', device: target })}
+                  onConnectionCommand={handleConnectionCommand}
                 />
               ))}
             </div>

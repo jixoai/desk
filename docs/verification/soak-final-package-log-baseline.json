@@ -1,0 +1,32 @@
+{
+  "windowStart": "2026-12-16T13:57:34.258Z",
+  "agentPid": 83367,
+  "bridgePid": 83875,
+  "bridgePort": 53294,
+  "logFiles": [
+    {
+      "relativePath": "state/fde2e-desk/agent.log",
+      "absolutePath": "/tmp/desk-current-final-e2e/state/fde2e-desk/agent.log",
+      "byteOffset": 1073,
+      "lineOffset": 17,
+      "baselineEngineNotReadyLines": 0,
+      "baselineDisconnectedLines": 0
+    },
+    {
+      "relativePath": "state/screen-relay/default/supervisor.log",
+      "absolutePath": "/tmp/desk-current-final-e2e/state/screen-relay/default/supervisor.log",
+      "byteOffset": 0,
+      "lineOffset": 0,
+      "baselineEngineNotReadyLines": 0,
+      "baselineDisconnectedLines": 0
+    },
+    {
+      "relativePath": "state/screen-relay/default/engine.log",
+      "absolutePath": "/tmp/desk-current-final-e2e/state/screen-relay/default/engine.log",
+      "byteOffset": 648,
+      "lineOffset": 9,
+      "baselineEngineNotReadyLines": 0,
+      "baselineDisconnectedLines": 0
+    }
+  ]
+}

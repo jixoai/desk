@@ -1,0 +1,38 @@
+{
+  "browser": "Chrome for Testing 158",
+  "enginePidBefore": 47745,
+  "enginePidAfter": 85012,
+  "enginePort": 18993,
+  "agentPid": 51249,
+  "bridgePid": 51265,
+  "bridgePortBeforeAndAfter": 50371,
+  "tokenFileRotated": true,
+  "resolution": [
+    "3840x2160"
+  ],
+  "samples": 180,
+  "live": 180,
+  "connected": 180,
+  "stalled": 0,
+  "stale": 0,
+  "pairs": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "fps": {
+    "count": 180,
+    "p50": 28.991302610599234,
+    "p95": 36.01440576144593,
+    "max": 38.884568380260994
+  },
+  "rttMs": {
+    "count": 180,
+    "p50": 1,
+    "p95": 3,
+    "max": 4
+  },
+  "trace": "docs/verification/desk-engine-same-bridge-viewer-trace.jsonl",
+  "traceSha256": "a1d7fb53e94acb59137f40cd5540234bdf16c09716f66803a815a54056e0fbd2",
+  "exportedAt": "2026-12-17T03:59:30.221Z",
+  "windowSeconds": 178.999
+}

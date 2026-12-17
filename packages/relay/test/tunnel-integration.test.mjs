@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 
@@ -79,7 +80,12 @@ function startFakeAgent(token, upstreamPort) {
   });
   const sockets = new Map();
   const frames = [];
-  ws.on('message', (data) => {
+  ws.on('message', (data, binary) => {
+    if (!binary) {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'command') ws.send(JSON.stringify({ type: 'command-result', id: msg.id, ok: true, paused: msg.action === 'pause' }));
+      return;
+    }
     for (const frame of decodeFrames(Buffer.from(data))) {
       frames.push({ type: frame.type, id: frame.id, head: frame.type === 1 ? frame.payload.toString('latin1') : undefined });
       if (frame.type === 1) {
@@ -135,15 +141,15 @@ test('viewer traffic crosses the tunnel for GET and for a body without content-l
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const upstreamPort = upstream.address().port;
 
-  const relay = spawn(process.execPath, [join(process.cwd(), 'dist/cli.js')], {
+  const relay = spawn(process.execPath, [fileURLToPath(new URL('../dist/cli.js', import.meta.url))], {
     env: {
       ...process.env,
+      HOST: '127.0.0.1',
       PORT: String(PORT),
       DATA_DIR: dataDir,
       ADMIN_PASSWORD: 'testpass',
       COOKIE_SECRET: 'test-secret',
       APP_ORIGIN: APP,
-      VIEWER_DOMAIN: 'localhost',
       EXTRA_APP_HOSTS: '127.0.0.1',
       LOG_LEVEL: process.env.RELAY_TEST_DEBUG === '1' ? 'debug' : 'info',
     },
@@ -180,6 +186,30 @@ test('viewer traffic crosses the tunnel for GET and for a body without content-l
 
   const agent = await startFakeAgent(enrolled.token, upstreamPort);
   await sleep(400);
+  const list = async () => (await (await fetch(APP + '/api/devices', { headers: { cookie: session } })).json()).devices[0];
+  assert.deepEqual((await list()).connections, []);
+  assert.equal((await list()).rosterAvailable, false);
+  const control = id => APP + '/api/devices/' + id + '/connections/command';
+  assert.equal((await fetch(control('missing'), { method: 'POST', headers: { cookie: session } })).status, 404);
+  assert.equal((await fetch(control(enrolled.device.id), { method: 'PATCH', headers: { cookie: session } })).status, 405);
+  assert.equal((await fetch(control(enrolled.device.id), { method: 'DELETE', headers: { cookie: session } })).status, 405);
+  agent.ws.send(JSON.stringify({ type: 'roster', paused: false, pausedUntil: null, connections: [
+    { id:'viewer:test', role:'viewer', transports:['rtc'], ip:null, userAgent:null, openedAt:Date.now(), codec:'h264' },
+  ] }));
+  for (let i = 0; i < 30 && (await list()).connections.length === 0; i++) await sleep(20);
+  assert.equal((await list()).connections[0]?.id, 'viewer:test');
+  assert.equal((await list()).rosterAvailable, true);
+  for (const action of ['pause', 'resume']) {
+    const response = await fetch(APP + '/api/devices/' + enrolled.device.id + '/connections/command', {
+      method:'POST', headers:{cookie:session,'content-type':'application/json'}, body:JSON.stringify({action}),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.equal(result.paused, action === 'pause');
+    assert.ok(result.id);
+  }
+
 
   const open = await fetch(APP + '/api/devices/' + enrolled.device.id + '/open', {
     method: 'POST',
@@ -188,12 +218,13 @@ test('viewer traffic crosses the tunnel for GET and for a body without content-l
   const openText = await open.text();
   assert.equal(open.status, 200, 'device online: ' + openText);
   const { url, viewerHost } = JSON.parse(openText);
+  assert.match(viewerHost, /^http:\/\/test-device-[a-f0-9]{4}\.localhost:\d+$/, 'loopback IPv4 origin defaults to a valid localhost viewer domain');
 
   const viewerHostHeader = viewerHost.replace(/^https?:\/\//, '');
   const ticket = new URL(url);
   const auth = await rawRequest({ host: viewerHostHeader, path: ticket.pathname + ticket.search });
   assert.equal(auth.status, 302, 'viewer ticket accepted');
-  assert.equal(auth.headers.location, '/__rtc/viewer', 'authorized control opens the WebRTC viewer');
+  assert.match(auth.headers.location, /^\/__rtc\/viewer\?viewer=[A-Za-z0-9_-]+$/,  'authorized control opens the WebRTC viewer');
   const viewerCookie = (auth.headers['set-cookie'] ?? [''])[0].split(';')[0];
   assert.match(viewerCookie, /^gd_view=/, 'viewer cookie issued');
 

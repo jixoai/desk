@@ -1,0 +1,58 @@
+{
+  "browser": "Chrome for Testing 158",
+  "resolution": [
+    "3840x2160"
+  ],
+  "samples": 49,
+  "liveSamples": 49,
+  "connectedSamples": 49,
+  "pairSummary": [
+    "host->host"
+  ],
+  "trailingEightLive": true,
+  "framesDecoded": {
+    "count": 47,
+    "p50": 57.97680927767121,
+    "p95": 60.07939062178693,
+    "max": 60.43956043956044
+  },
+  "exportedAt": "2026-12-17T03:08:19.886Z",
+  "windowSeconds": 85.432,
+  "browserEnvironment": "Chrome for Testing 158, macOS 27.2.1, Apple M2",
+  "loopbackRelay": "http://localhost:18796",
+  "autoResume": {
+    "controlAction": {
+      "action": "resume",
+      "ok": true,
+      "paused": false
+    },
+    "sameViewerReconnected": true,
+    "decodedFrames": 1778,
+    "resolution": "3840x2160",
+    "trace": "docs/verification/desk-pause-resume-auto-reconnect-trace.jsonl"
+  },
+  "forceWhilePaused": {
+    "controlAction": {
+      "action": "pause",
+      "ok": true,
+      "paused": true
+    },
+    "buttonObserved": "强制重连",
+    "clickResult": {
+      "state": "connected",
+      "frames": 40,
+      "resolution": "3840x2160"
+    },
+    "deviceApiStillPaused": true,
+    "afterwards": {
+      "action": "resume",
+      "ok": true,
+      "paused": false
+    }
+  },
+  "traceIntegrity": {
+    "sha256": "a9eb7d278fd93d1a923593af21d74ee8765e8f5cc737606e0aab012312f2d21e",
+    "allSamplesRtcLiveConnected": true,
+    "allTrailingEightLive": true
+  }
+}

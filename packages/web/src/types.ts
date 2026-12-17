@@ -28,7 +28,12 @@ export interface PublicDevice {
   viewerHost: string;
   /** 内核版本；旧版 agent 不上报时为 null。 */
   kernel: KernelInfo | null;
+  rosterAvailable: boolean;
+  connections: ConnectionRecord[];
+  paused: boolean;
 }
+
+export interface ConnectionRecord { id: string; role: 'viewer' | 'media'; transports: ('ws' | 'rtc')[]; ip: string | null; userAgent: string | null; openedAt: number; codec: string | null }
 
 export interface MeResponse {
   authenticated: boolean;

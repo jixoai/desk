@@ -25,6 +25,7 @@ export interface ModalProps {
   title: string;
   description?: string;
   size?: ModalSize;
+  drawer?: boolean;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -34,7 +35,7 @@ export interface ModalProps {
  * 基础对话框：portal 渲染、遮罩、Escape 关闭、Tab 焦点循环、焦点归还、
  * 背景滚动锁定。挂载即打开，关闭由父组件卸载完成。
  */
-export function Modal({ title, description, size = 'md', onClose, children, footer }: ModalProps) {
+export function Modal({ title, description, size = 'md', drawer = false, onClose, children, footer }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descriptionId = useId();
@@ -99,7 +100,7 @@ export function Modal({ title, description, size = 'md', onClose, children, foot
   }, []);
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className={cn('fixed inset-0 z-50 flex', drawer ? 'justify-end' : 'items-center justify-center p-4')}>
       <div className="gd-overlay absolute inset-0" onClick={() => onClose()} aria-hidden="true" />
       <div
         ref={panelRef}
@@ -109,8 +110,8 @@ export function Modal({ title, description, size = 'md', onClose, children, foot
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          'gd-dialog-panel relative w-full overflow-y-auto overscroll-contain rounded-2xl border border-border bg-surface outline-none',
-          'max-h-[calc(100dvh-2rem)]',
+          'gd-dialog-panel relative w-full overflow-y-auto overscroll-contain border border-border bg-surface outline-none',
+          drawer ? 'h-dvh shadow-xl' : 'max-h-[calc(100dvh-2rem)] rounded-2xl',
           SIZE_CLASSES[size],
         )}
       >

@@ -8,7 +8,7 @@
   "scripts": {
     "build": "pnpm --filter @fde2e/desk-shared build && pnpm --filter @fde2e/desk-web build && pnpm --filter @fde2e/desk-agent build && pnpm --filter @fde2e/desk-relay build",
     "typecheck": "pnpm --filter @fde2e/desk-shared build && pnpm -r typecheck",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm build && pnpm -r --if-present test && node --test packages/relay/test/*.test.mjs",
     "bundle": "node scripts/bundle-release.mjs",
     "test:package": "node scripts/test-package.mjs",
     "dev:web": "pnpm --filter @fde2e/desk-web dev",

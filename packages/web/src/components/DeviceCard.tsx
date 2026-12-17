@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { Modal } from './Modal';
 import { formatPlatform, formatRelativeTime } from '../lib/utils';
 import type { PublicDevice } from '../types';
 import { Button } from './Button';
@@ -23,9 +25,21 @@ export interface DeviceCardProps {
   onOpen: (device: PublicDevice) => void;
   onRename: (device: PublicDevice) => void;
   onDelete: (device: PublicDevice) => void;
+  onConnectionCommand: (device: PublicDevice, action: 'pause' | 'resume') => Promise<void>;
 }
 
-export function DeviceCard({ device, outdated = false, opening, onOpen, onRename, onDelete }: DeviceCardProps) {
+export function DeviceCard({ device, outdated = false, opening, onOpen, onRename, onDelete, onConnectionCommand }: DeviceCardProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [pending, setPending] = useState<boolean | null>(null);
+  const paused = pending ?? device.paused;
+  const rows = device.connections ?? [];
+  const count = !device.rosterAvailable ? '连接信息未上报' : rows.length ? rows.length + ' 路连接' : '无连接';
+  async function togglePause() {
+    if (pending !== null) return;
+    setPending(!device.paused);
+    try { await onConnectionCommand(device, device.paused ? 'resume' : 'pause'); }
+    finally { setPending(null); }
+  }
   const lastSeen =
     device.lastSeenAt === null ? '从未上线' : `最后在线 ${formatRelativeTime(device.lastSeenAt)}`;
 
@@ -106,6 +120,36 @@ export function DeviceCard({ device, outdated = false, opening, onOpen, onRename
           title="删除设备"
         />
       </div>
+      <button type="button" aria-haspopup="dialog" onClick={() => setExpanded(true)}
+        className="mt-3 flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-fg-muted hover:text-fg">
+        <span>{count}</span>
+        {paused && <span className="rounded bg-amber-500/10 px-2 py-1 text-amber-500">自动重连已暂停</span>}
+        <span>管理连接 ›</span>
+      </button>
+      {expanded && <Modal drawer title={device.name + ' · 连接管理'} description={count} onClose={() => setExpanded(false)}>
+        <div className="mb-5 rounded-xl border border-border p-4">
+          <p className="mb-3 text-sm leading-6 text-fg-muted">
+            {!device.rosterAvailable ? '设备暂未上报连接状态。请检查设备是否在线及 agent 版本。' : paused
+              ? '自动重连已暂停。观看者仍可手动强制重连。'
+              : '暂停将断开当前连接，并阻止观看者自动重连。'}
+          </p>
+          <Button size="sm" variant="secondary" disabled={!device.online || !device.rosterAvailable || pending !== null}
+            loading={pending !== null} onClick={togglePause}>{paused ? '恢复自动重连' : '暂停自动重连'}</Button>
+        </div>
+        <ol className="space-y-3">
+          {rows.map((row, index) => (
+            <li key={row.id} className="rounded-xl border border-border p-4 text-xs leading-5 text-fg-muted">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-medium text-fg">
+                <span>{row.role === 'viewer' ? '观看者' : '媒体'} {index + 1} · {row.id.slice(-6)}</span>
+                <span>{row.transports.map(t => t === 'rtc' ? 'WebRTC' : 'WebSocket').join(' + ')} · {row.codec?.toUpperCase() ?? '编码未知'}</span>
+              </div>
+              <p className="break-all font-mono">{row.ip ?? 'IP 未知'}</p>
+              <p>{new Date(row.openedAt).toLocaleString()} · 已连接 {Math.max(0, Math.floor((Date.now() - row.openedAt) / 1000))} 秒</p>
+              <p className="mt-2 break-all text-fg-subtle">{row.userAgent ?? '浏览器信息未知'}</p>
+            </li>
+          ))}
+        </ol>
+      </Modal>}
     </article>
   );
 }

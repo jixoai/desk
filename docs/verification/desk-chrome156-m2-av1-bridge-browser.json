@@ -1,0 +1,69 @@
+{
+  "test": "AV1 ivf frames over NSL1 through desk-rtc and Chrome WebRTC",
+  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "codecAdvertisedByEngine": "av1",
+  "codecLane": {
+    "hardware": false,
+    "state": "software_active"
+  },
+  "softwareCodecsEnabledInTestBridge": true,
+  "codecReportedByBridge": "av1",
+  "streamAccepted": true,
+  "encodedAccessUnits": 45,
+  "engineFramesSent": 168,
+  "video": {
+    "state": "connected",
+    "frames": 74,
+    "width": 640,
+    "height": 360,
+    "samples": null
+  },
+  "traceSamples": 6,
+  "traceSummary": {
+    "pairs": [
+      "host->host"
+    ],
+    "sampleCount": 6,
+    "liveSamples": 6,
+    "stalledSamples": 0,
+    "resolutions": [
+      "640x360"
+    ],
+    "fps": {
+      "count": 6,
+      "p50": 14.895729890764647,
+      "p95": 14.9402390438247
+    },
+    "hostFps": {
+      "count": 6,
+      "p50": 14.910536779324056,
+      "p95": 14.955134596211366
+    },
+    "rttMs": {
+      "count": 6,
+      "p50": 1,
+      "p95": 1
+    }
+  },
+  "traceFile": "docs/verification/desk-chrome156-m2-av1-bridge-browser-trace.jsonl",
+  "interactionRegression": {
+    "inputRecords": 210,
+    "keyA": true,
+    "pasteKeyV": true,
+    "ackCount": 167,
+    "clipboardSet": "desk-codec-clipboard-regression",
+    "clipboardReceivedByBrowser": "desk-codec-clipboard-regression",
+    "cursorDataUrlRendered": true
+  },
+  "bridgeStats": {
+    "bridgeFramesSent": 163,
+    "codec": "av1",
+    "elapsedMs": 11061,
+    "framesSent": 163,
+    "hostFramesReceived": 163,
+    "sampledAtMs": 1797436809541
+  },
+  "browserErrors": [],
+  "bridgeLog": "time=2026-12-16T23:59:56.962+08:00 level=INFO msg=\"desk-rtc listening\" addr=127.0.0.1:62204 engine_port=62203 ice_servers=0\ntime=2026-12-16T23:59:58.479+08:00 level=INFO msg=\"advertised codecs\" codecs=[av1]\ntime=2026-12-16T23:59:58.479+08:00 level=DEBUG msg=\"serving fallback lane\" requested=h264 codec=av1\ntime=2026-12-16T23:59:58.481+08:00 level=DEBUG msg=\"offer answered\" session=a27d60e4e76b62a6 payload_type=45 remote=127.0.0.1:62222\ntime=2026-12-16T23:59:58.513+08:00 level=DEBUG msg=\"peer connected\" session=a27d60e4e76b62a6\ntime=2026-12-16T23:59:58.513+08:00 level=WARN msg=\"watch grant failed; dialing as owner\" session=a27d60e4e76b62a6 err=\"watch grant: HTTP 404 Not Found\"\ntime=2026-12-16T23:59:58.518+08:00 level=INFO msg=\"rtc stream open\" session=a27d60e4e76b62a6\ntime=2026-12-16T23:59:58.518+08:00 level=INFO msg=\"rtc frame\" session=a27d60e4e76b62a6 count=1 bytes=9142 parts=8 pt=45\ntime=2026-12-17T00:00:06.594+08:00 level=INFO msg=\"rtc frame\" session=a27d60e4e76b62a6 count=120 bytes=6546 parts=6 pt=45\n",
+  "caveat": "Uses a synthetic pre-encoded AV1 stream, a fake software-lane engine capability response and DESK_RTC_ALLOW_SOFTWARE_CODECS=1 in the test bridge. It validates desk bridge packetization, browser decode and control/data channels. It does not validate screen-relay hardware encoding or the production relay tunnel."
+}

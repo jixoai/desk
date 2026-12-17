@@ -40,6 +40,7 @@ export class DeviceTunnel {
     private readonly log: Logger,
     /** hello 到达时回调：设备自报的身份信息要落库，控制台才有版本可显示。 */
     private readonly onHello?: (hello: Partial<AgentHello>) => void,
+    private readonly onControl?: (text: string) => void,
   ) {}
 
   start(): void {
@@ -51,6 +52,8 @@ export class DeviceTunnel {
           if (parsed?.type === 'hello') {
             this.hello = parsed;
             this.onHello?.(parsed);
+          } else {
+            this.onControl?.(toBuffer(data).toString('utf8'));
           }
         } catch { /* ignore malformed hello */ }
         return;
@@ -72,6 +75,12 @@ export class DeviceTunnel {
   }
 
   terminate(): void { try { this.ws.terminate(); } catch { /* ignore */ } this.dispose(); }
+
+  sendControl(value: unknown): boolean {
+    if (!this.alive) return false;
+    this.ws.send(JSON.stringify(value));
+    return true;
+  }
 
   /**
    * 用一条浏览器 TCP 连接开一个 tunnel stream。
@@ -165,6 +174,12 @@ export class DeviceTunnel {
         return;
       case FrameType.Error:
         this.log.warn(`agent stream ${frame.streamId}: ${frame.payload.toString('utf8')}`);
+        if (frame.payload.toString('utf8') === 'reconnect_paused' && state && !state.closed) {
+          state.closed = true;
+          this.streams.delete(frame.streamId);
+          const body = '{\"error\":\"reconnect_paused\"}';
+          state.socket.end(`HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+        }
         return;
       default:
         return;

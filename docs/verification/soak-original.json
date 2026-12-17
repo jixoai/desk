@@ -1,0 +1,34 @@
+{
+  "startedAt": "2026-12-15T14:09:17.271Z",
+  "endedAt": "2026-12-16T07:51:54.836Z",
+  "elapsedSeconds": 63758,
+  "watcherSamples": 12585,
+  "maximumSampleGapSeconds": 5.454,
+  "agentPidCount": 1,
+  "bridgePidCount": 1,
+  "agentOrBridgeChanges": 0,
+  "portChanges": 0,
+  "bridgePorts": [
+    57823
+  ],
+  "failedHealthSamples": 0,
+  "zeroOrMultipleBridgeSamples": 0,
+  "issueSamples": 0,
+  "engineNotReadyLines": 0,
+  "disconnectedLines": 0,
+  "logFiles": [
+    {
+      "name": "agent-delivery.log",
+      "lines": 12
+    },
+    {
+      "name": "relay.log",
+      "lines": 20
+    },
+    {
+      "name": "engine.log",
+      "lines": 10
+    }
+  ],
+  "meets24HourWindow": false
+}

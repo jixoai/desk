@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { isForcedRetry, stripRoutingQuery } from './tunnel.js';
 import { BRAND } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { rewriteRequestHead } from './rewrite.js';
@@ -12,6 +13,7 @@ export interface LocalProxyOptions {
   getEngineToken: () => string | null;
   /** 局域网访问密钥：通过 ?key= 换取 cookie。 */
   key: string;
+  getPaused?: () => boolean;
   log: Logger;
 }
 
@@ -107,12 +109,29 @@ export function startLocalProxy(options: LocalProxyOptions): LocalProxy {
       if (!hasValidCookie(headText, options.key)) { client.end(unauthorized()); return; }
 
       const targetPath = (target.split('?')[0] ?? '/');
+      if (targetPath === '/__desk/state') {
+        const body = Buffer.from(JSON.stringify({ paused: options.getPaused?.() === true, connections: 0 }));
+        client.end(Buffer.concat([Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n`), body]));
+        return;
+      }
+      if (targetPath === '/__rtc/sessions') {
+        client.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      if (options.getPaused?.() && (targetPath === '/stream' || targetPath === '/__rtc/offer') && !isForcedRetry(target)) {
+        client.end('HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"error":"reconnect_paused"}');
+        return;
+      }
       const useRtc = options.rtcPort !== undefined && targetPath.startsWith('/__rtc/');
       const upstreamPort = useRtc ? options.rtcPort! : options.enginePort;
-      const rewritten = rewriteRequestHead(Buffer.from(headText + '\r\n\r\n', 'latin1'), {
+      const requestHead = Buffer.from(headText + '\r\n\r\n', 'latin1');
+      const rewritten = rewriteRequestHead(targetPath === '/stream' ? stripRoutingQuery(requestHead) : requestHead, {
         token: useRtc ? null : options.getEngineToken(),
         hostOverride: `127.0.0.1:${upstreamPort}`,
         stripOrigin: true,
+        // Only the first HTTP head on this socket is routed. A reused socket would send
+        // engine requests to the bridge or keep using an outdated engine credential.
+        closeHttp: true,
       });
       const upstream = net.connect({ host: '127.0.0.1', port: upstreamPort }, () => {
         upstream.write(rewritten);

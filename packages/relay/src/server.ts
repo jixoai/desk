@@ -8,6 +8,7 @@ import { serveWeb } from './web.js';
 import { handleViewerHttp, handleViewerUpgrade } from './viewer.js';
 import { DeviceTunnel } from './tunnel.js';
 import type { Logger } from './log.js';
+import { parseControl } from '@fde2e/desk-shared';
 
 export interface Relay {
   server: Server;
@@ -72,7 +73,31 @@ export function createRelay(ctx: RelayContext, log: Logger): Relay {
         };
         if (hello.kernel) patch.kernel = hello.kernel;
         ctx.store.updateDevice(device.id, patch);
+      }, (text) => {
+        const message = parseControl(text);
+        if (!message || ctx.tunnels.get(device.id) !== tunnel) return;
+        if (message.type === 'roster') ctx.rosters.set(device.id, { connections: message.connections, paused: message.paused, updatedAt: Date.now() });
+        if (message.type === 'command-result') {
+          const pending = ctx.commands.get(message.id);
+          if (pending?.deviceId === device.id) {
+            clearTimeout(pending.timer);
+            ctx.commands.delete(message.id);
+            const roster = ctx.rosters.get(device.id);
+            if (roster) roster.paused = message.paused;
+            pending.resolve({ ok: message.ok, paused: message.paused });
+          }
+        }
       });
+      const clearDeviceState = () => {
+        ctx.rosters.delete(device.id);
+        for (const [id, pending] of ctx.commands) {
+          if (pending.deviceId !== device.id) continue;
+          clearTimeout(pending.timer);
+          ctx.commands.delete(id);
+          pending.resolve(null);
+        }
+      };
+      clearDeviceState();
       ctx.tunnels.register(tunnel);
       tunnel.start();
       ctx.store.updateDevice(device.id, { lastSeenAt: Date.now() });
@@ -81,6 +106,7 @@ export function createRelay(ctx: RelayContext, log: Logger): Relay {
         ctx.store.updateDevice(device.id, { lastSeenAt: Date.now() });
       }, 60_000);
       ws.on('close', () => {
+        if (ctx.tunnels.get(device.id) === tunnel) clearDeviceState();
         clearInterval(heartbeat);
         ctx.tunnels.unregister(tunnel);
         ctx.store.updateDevice(device.id, { lastSeenAt: Date.now() });

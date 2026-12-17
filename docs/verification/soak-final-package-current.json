@@ -1,0 +1,83 @@
+{
+  "startedAt": "2026-12-16T13:57:34.258Z",
+  "endedAt": "2026-12-17T03:51:53.867Z",
+  "elapsedSeconds": 50060,
+  "watcherSamples": 9793,
+  "maximumSampleGapSeconds": 5.827,
+  "agentPidCount": 1,
+  "bridgePidCount": 1,
+  "globalBridgePidCount": 1,
+  "agentOrBridgeChanges": 0,
+  "portChanges": 0,
+  "bridgePorts": [
+    53294
+  ],
+  "failedHealthSamples": 0,
+  "zeroOrMultipleBridgeSamples": 0,
+  "issueSamples": 0,
+  "engineNotReadyLines": 0,
+  "disconnectedLines": 0,
+  "logFiles": [
+    {
+      "name": "agent.log",
+      "lines": 21
+    },
+    {
+      "name": "supervisor.log",
+      "lines": 0
+    },
+    {
+      "name": "engine.log",
+      "lines": 9
+    }
+  ],
+  "meets24HourWindow": false,
+  "windowScope": {
+    "agentTarballSha256": "8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1",
+    "currentCandidateTarballSha256": "8ecb667063c3a9434493564af03d16f9c5ad81555139b7d859b5b1273ee931ca",
+    "scopeNote": "The soak is on the earlier package. Agent CLI matches the current candidate. desk-rtc contains the preceding viewer bundle and lacks the new automatic-resume presentation patch. Do not count this as a full 24-hour run of the current tarball."
+  },
+  "viewerTrace": {
+    "path": "docs/verification/desk-monitored-soak-agent-rtc.jsonl",
+    "sha256": "cac17c2fc6169873a275f4c6beffc67265dbdb0c5e7856b2d2321a371fdc141e",
+    "summary": "verification/desk-monitored-soak-agent-rtc.json",
+    "samples": 180,
+    "liveConnectedSamples": 180,
+    "resolution": "3840x2160",
+    "pairs": [
+      "host->host"
+    ],
+    "sameAgentPid": 83367,
+    "sameBridgePid": 83875
+  },
+  "publicRelayReadOnlyProbe": {
+    "health": "HTTP 200",
+    "browserAdmin": "login required",
+    "viewerRtc": "not verified"
+  },
+  "events": [
+    {
+      "at": "2026-12-17T02:34:37Z",
+      "source": "agent.log",
+      "event": "WebSocket close 1006 during the planned replacement of the isolated Relay package",
+      "relayLog": "device came online on the replacement Relay at 2026-12-17T02:34:38Z",
+      "classification": "controlled test interruption, transient Relay reconnect",
+      "matchesRequiredDisconnectedPattern": false
+    },
+    {
+      "at": "2026-12-17T02:37:51Z",
+      "source": "agent.log",
+      "event": "screen-relay reported display change 3840x2160 to 1920x1080, agent attempted recovery at 30 fps on original engine port",
+      "agentPid": 83367,
+      "bridgePid": 83875,
+      "bridgePort": 53294
+    },
+    {
+      "at": "2026-12-17T02:37:52Z",
+      "source": "engine.log",
+      "event": "VideoToolbox exceeded frame budget on 24 of last 30 frames and switched to x264",
+      "classification": "observed encoder fallback",
+      "withinForbiddenLogPatterns": false
+    }
+  ]
+}

@@ -1,0 +1,337 @@
+{
+  "package": {
+    "name": "@fde2e/desk",
+    "version": "0.1.1",
+    "tarballSha256": "9137d55494f9854d9a349ec30cba6b57f29ffb3f38b24efa72be154f24c6c071",
+    "tarball": "/tmp/desk-relay-domain-fix/package-with-matching-bridges/fde2e-desk-0.1.1.tgz",
+    "loopbackDomainBrowserEvidence": "docs/verification/desk-relay-package-loopback-domain.json",
+    "relayDefaultLoopbackDomain": "verified as slug.localhost:port"
+  },
+  "browser": "Chrome for Testing 156, macOS 27.2.1, Apple M2",
+  "twoViewerControls": {
+    "trace": "docs/verification/desk-current-final-package-controls.jsonl",
+    "sha256": "5f55e685e0605548ab64bc8a16d8073a1f62ea52268bf242cd89d6031af18784",
+    "samples": 16,
+    "liveSamples": 16,
+    "stalledSamples": 0,
+    "pairs": [
+      "host->host"
+    ],
+    "resolutions": [
+      "3840x2160"
+    ],
+    "rttMs": {
+      "count": 16,
+      "p50": 1,
+      "p95": 2,
+      "max": 2
+    },
+    "fps": {
+      "count": 15,
+      "p50": 31.018611167440007,
+      "p95": 34.90923598560513,
+      "max": 34.90923598560513
+    },
+    "hostFps": {
+      "count": 15,
+      "p50": 30.894957146438703,
+      "p95": 34.884879898000044,
+      "max": 34.884879898000044
+    },
+    "bridgeFps": {
+      "count": 15,
+      "p50": 30.83656619695056,
+      "p95": 34.90575446129008,
+      "max": 34.90575446129008
+    },
+    "decodeMs": {
+      "count": 15,
+      "p50": 2.4979062499999993,
+      "p95": 2.5725666666666664,
+      "max": 2.5725666666666664
+    },
+    "jitterMs": {
+      "count": 16,
+      "p50": 1,
+      "p95": 2,
+      "max": 2
+    },
+    "jitterBufferMs": {
+      "count": 15,
+      "p50": 9.291733333333333,
+      "p95": 11.364318181818176,
+      "max": 11.364318181818176
+    }
+  },
+  "agentRestart": {
+    "packageSha256": "8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1",
+    "isolatedTestEnginePort": 18894,
+    "deviceId": "dev_pw2t6vsfjhxe5kh8",
+    "oldAgentPid": 81753,
+    "newAgentPid": 85761,
+    "oldBridgePid": 82819,
+    "newBridgePid": 86230,
+    "bridgeCountAfter": 1,
+    "oldBridgePort": 50190,
+    "newBridgePort": 51048,
+    "tokenRotated": true,
+    "peerConnectionReplaced": true,
+    "reconnectMsToNewPeerAnd20Frames": 11663,
+    "framesAfterReconnectCheck": 30,
+    "framesAfterFiveSecondStabilityWait": 750,
+    "traceSamples": 23,
+    "liveSamples": 19,
+    "stalledSamplesDuringIntentionalAgentRestart": 8,
+    "trailingEightSamplesAllLive": true,
+    "pairs": [
+      "host->host"
+    ],
+    "resolution": "3840x2160",
+    "trace": "desk-current-final-package-agent-restart.jsonl",
+    "traceSha256": "f8203b1fdac7fc8561befeb986ec0188c6e20c960e681b43e3cafff5af4f8d59",
+    "cleanup": "isolated agent and engine stopped, test device removed from isolated relay"
+  },
+  "engineRestart": {
+    "result": "restarted and recovered without crossing the 30-second readiness deadline",
+    "bridgePortBeforeAndAfter": 53294,
+    "tokenRotated": true,
+    "trace": {
+      "trace": "docs/verification/desk-current-final-package-engine-restart.jsonl",
+      "sha256": "618f757f0ae10ad422b298716b43435c42c3410463c5ea05b02a79615448e488",
+      "samples": 3,
+      "liveSamples": 3,
+      "stalledSamples": 0,
+      "pairs": [
+        "host->host"
+      ],
+      "resolutions": [
+        "3840x2160"
+      ],
+      "rttMs": {
+        "count": 3,
+        "p50": 0,
+        "p95": 1,
+        "max": 1
+      },
+      "fps": {
+        "count": 2,
+        "p50": 7.979253939566886,
+        "p95": 48.163756771876066,
+        "max": 48.163756771876066
+      },
+      "hostFps": {
+        "count": 2,
+        "p50": 5.9737156505678035,
+        "p95": 50.93887335561669,
+        "max": 50.93887335561669
+      },
+      "bridgeFps": {
+        "count": 2,
+        "p50": 5.984440454675164,
+        "p95": 50.17057997070423,
+        "max": 50.17057997070423
+      },
+      "decodeMs": {
+        "count": 2,
+        "p50": 2.344791666666667,
+        "p95": 2.3794999999999997,
+        "max": 2.3794999999999997
+      },
+      "jitterMs": {
+        "count": 3,
+        "p50": 1,
+        "p95": 4,
+        "max": 4
+      },
+      "jitterBufferMs": {
+        "count": 2,
+        "p50": 8.722857142857142,
+        "p95": 22.438145833333333,
+        "max": 22.438145833333333
+      }
+    }
+  },
+  "syntheticCodecBridgeBrowser": {
+    "hevc": {
+      "resultFile": "docs/verification/desk-chrome156-m2-hevc-bridge-browser.json",
+      "resultSha256": "8195a679ef6906f06360bec7d3f64072900477864034a510155c7ef9df100736",
+      "traceFile": "docs/verification/desk-chrome156-m2-hevc-bridge-browser-trace.jsonl",
+      "traceSha256": "cbce536a88ac74b21c1c7deab28fa8b1e1afccfd460e75f6f036a6518da3fa81",
+      "screenshot": "docs/verification/desk-chrome156-m2-hevc-bridge-browser.png",
+      "screenshotSha256": "29ccb002c52144c86e8b8e775b2b83fdbb97fc825e3c52beea15ef5a3df4f07d",
+      "codec": "hevc",
+      "codecLane": {
+        "hardware": false,
+        "state": "software_active"
+      },
+      "softwareCodecsEnabledInTestBridge": true,
+      "resolution": "640x360",
+      "framesDecoded": 70,
+      "traceSummary": {
+        "pairs": [
+          "host->host"
+        ],
+        "sampleCount": 6,
+        "liveSamples": 6,
+        "stalledSamples": 0,
+        "resolutions": [
+          "640x360"
+        ],
+        "fps": {
+          "count": 6,
+          "p50": 14.895729890764647,
+          "p95": 14.9402390438247
+        },
+        "hostFps": {
+          "count": 6,
+          "p50": 14.895729890764647,
+          "p95": 14.970059880239521
+        },
+        "rttMs": {
+          "count": 6,
+          "p50": 0,
+          "p95": 1
+        }
+      },
+      "interactions": {
+        "inputRecords": 71,
+        "keyA": true,
+        "pasteKeyV": true,
+        "ackCount": 165,
+        "clipboardSet": "desk-codec-clipboard-regression",
+        "clipboardReceivedByBrowser": "desk-codec-clipboard-regression",
+        "cursorDataUrlRendered": true
+      },
+      "caveat": "Uses a synthetic pre-encoded HEVC stream, a fake software-lane engine capability response and DESK_RTC_ALLOW_SOFTWARE_CODECS=1 in the test bridge. It validates desk bridge packetization, browser decode and control/data channels. It does not validate screen-relay hardware encoding or the production relay tunnel."
+    },
+    "av1": {
+      "resultFile": "docs/verification/desk-chrome156-m2-av1-bridge-browser.json",
+      "resultSha256": "2fa19ef529fd3348262dcd34082dd2ea13ecd28796c527b9f4aecfc26a667c2e",
+      "traceFile": "docs/verification/desk-chrome156-m2-av1-bridge-browser-trace.jsonl",
+      "traceSha256": "7b4fa4e05f4d903861bf78e536072a77aca743eb48771279188a146c758d4569",
+      "screenshot": "docs/verification/desk-chrome156-m2-av1-bridge-browser.png",
+      "screenshotSha256": "01137cf8d626f5f4d14af94e9161218f75563012e3f333723f1018535a899443",
+      "codec": "av1",
+      "codecLane": {
+        "hardware": false,
+        "state": "software_active"
+      },
+      "softwareCodecsEnabledInTestBridge": true,
+      "resolution": "640x360",
+      "framesDecoded": 74,
+      "traceSummary": {
+        "pairs": [
+          "host->host"
+        ],
+        "sampleCount": 6,
+        "liveSamples": 6,
+        "stalledSamples": 0,
+        "resolutions": [
+          "640x360"
+        ],
+        "fps": {
+          "count": 6,
+          "p50": 14.895729890764647,
+          "p95": 14.9402390438247
+        },
+        "hostFps": {
+          "count": 6,
+          "p50": 14.910536779324056,
+          "p95": 14.955134596211366
+        },
+        "rttMs": {
+          "count": 6,
+          "p50": 1,
+          "p95": 1
+        }
+      },
+      "interactions": {
+        "inputRecords": 210,
+        "keyA": true,
+        "pasteKeyV": true,
+        "ackCount": 167,
+        "clipboardSet": "desk-codec-clipboard-regression",
+        "clipboardReceivedByBrowser": "desk-codec-clipboard-regression",
+        "cursorDataUrlRendered": true
+      },
+      "caveat": "Uses a synthetic pre-encoded AV1 stream, a fake software-lane engine capability response and DESK_RTC_ALLOW_SOFTWARE_CODECS=1 in the test bridge. It validates desk bridge packetization, browser decode and control/data channels. It does not validate screen-relay hardware encoding or the production relay tunnel."
+    }
+  },
+  "activeSoak": {
+    "startedAt": "2026-12-16T13:57:34.258Z",
+    "endedAt": "2026-12-16T17:44:34.432Z",
+    "elapsedSeconds": 13620,
+    "watcherSamples": 2664,
+    "maximumSampleGapSeconds": 5.827,
+    "agentPidCount": 1,
+    "bridgePidCount": 1,
+    "globalBridgePidCount": 1,
+    "agentOrBridgeChanges": 0,
+    "portChanges": 0,
+    "bridgePorts": [
+      53294
+    ],
+    "failedHealthSamples": 0,
+    "zeroOrMultipleBridgeSamples": 0,
+    "issueSamples": 0,
+    "engineNotReadyLines": 0,
+    "disconnectedLines": 0,
+    "logFiles": [
+      {
+        "name": "agent.log",
+        "lines": 17
+      },
+      {
+        "name": "supervisor.log",
+        "lines": 0
+      },
+      {
+        "name": "engine.log",
+        "lines": 9
+      }
+    ],
+    "meets24HourWindow": false,
+    "package": "previousSoakedPackage",
+    "scopeNote": "Fixed candidate contains byte-identical agent CLI, all six bridge binaries and Web assets. Relay bundle changed to correct default loopback viewer host. The observation Relay used VIEWER_DOMAIN=localhost, matching the new default for the tested origin. This is not a 24-hour run of the byte-identical full fixed tarball."
+  },
+  "logWindowBaseline": {
+    "windowStart": "2026-12-16T13:57:34.258Z",
+    "agentPid": 83367,
+    "bridgePid": 83875,
+    "bridgePort": 53294,
+    "logFiles": [
+      {
+        "relativePath": "state/fde2e-desk/agent.log",
+        "absolutePath": "/tmp/desk-current-final-e2e/state/fde2e-desk/agent.log",
+        "byteOffset": 1073,
+        "lineOffset": 17,
+        "baselineEngineNotReadyLines": 0,
+        "baselineDisconnectedLines": 0
+      },
+      {
+        "relativePath": "state/screen-relay/default/supervisor.log",
+        "absolutePath": "/tmp/desk-current-final-e2e/state/screen-relay/default/supervisor.log",
+        "byteOffset": 0,
+        "lineOffset": 0,
+        "baselineEngineNotReadyLines": 0,
+        "baselineDisconnectedLines": 0
+      },
+      {
+        "relativePath": "state/screen-relay/default/engine.log",
+        "absolutePath": "/tmp/desk-current-final-e2e/state/screen-relay/default/engine.log",
+        "byteOffset": 648,
+        "lineOffset": 9,
+        "baselineEngineNotReadyLines": 0,
+        "baselineDisconnectedLines": 0
+      }
+    ]
+  },
+  "previousSoakedPackage": {
+    "name": "@fde2e/desk",
+    "version": "0.1.1",
+    "tarballSha256": "8e70ddeaadefe62840816c652536289749ff2f03195c2562bc0223c06a5374c1",
+    "tarball": "/tmp/desk-current-final-package.KbaYIv/fde2e-desk-0.1.1.tgz",
+    "relayBundle": "pre-domain-fix",
+    "agentCliAndSixBridgeBinariesIdenticalToFixedCandidate": true
+  }
+}

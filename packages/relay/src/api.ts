@@ -54,6 +54,9 @@ function sameOrigin(ctx: RelayContext, req: IncomingMessage): boolean {
 export function publicDevice(ctx: RelayContext, deviceId: string): PublicDevice | null {
   const device = ctx.store.findDeviceById(deviceId);
   if (!device) return null;
+  const latest = ctx.rosters.get(device.id);
+  const roster = latest && Date.now() - latest.updatedAt < 10_000 ? latest : null;
+  if (!roster && latest) ctx.rosters.delete(device.id);
   return {
     id: device.id,
     name: device.name,
@@ -67,6 +70,9 @@ export function publicDevice(ctx: RelayContext, deviceId: string): PublicDevice 
     viewerHost: viewerHost(ctx.config, device.slug),
     // 设备从没上报过内核版本时为 null：控制台要显示"未知"，而不是编一个默认值。
     kernel: device.kernel ?? null,
+    rosterAvailable: Boolean(roster),
+    connections: roster?.connections ?? [],
+    paused: roster?.paused ?? false,
   };
 }
 
@@ -156,17 +162,36 @@ export async function handleApi(ctx: RelayContext, req: IncomingMessage, res: Se
     return true;
   }
 
-  const deviceMatch = /^\/api\/devices\/([^/]+)(?:\/(open))?$/.exec(path);
+  const deviceMatch = /^\/api\/devices\/([^/]+)(?:\/(open|connections\/command))?$/.exec(path);
   if (deviceMatch) {
     const deviceId = decodeURIComponent(deviceMatch[1]!);
     const device = ctx.store.findDeviceById(deviceId);
     if (!device) { sendJson(res, 404, { error: 'device_not_found' }); return true; }
 
+    if (deviceMatch[2] && method !== 'POST') { sendJson(res, 405, { error: 'method_not_allowed' }); return true; }
     if (deviceMatch[2] === 'open' && method === 'POST') {
       if (!ctx.tunnels.isOnline(device.id)) { sendJson(res, 409, { error: 'device_offline', message: '设备离线' }); return true; }
       const { ticket } = signViewerTicket(ctx.config.cookieSecret, device.id);
+      const viewerId = randomToken(18);
       const base = viewerHost(ctx.config, device.slug);
-      sendJson(res, 200, { url: `${base}/__auth?t=${encodeURIComponent(ticket)}`, viewerHost: base });
+      sendJson(res, 200, { url: `${base}/__auth?t=${encodeURIComponent(ticket)}&viewer=${encodeURIComponent(viewerId)}`, viewerHost: base });
+      return true;
+    }
+
+    if (deviceMatch[2] === 'connections/command' && method === 'POST') {
+      const body = await readJson<{ action?: string }>(req);
+      if (body?.action !== 'pause' && body?.action !== 'resume') { sendJson(res, 400, { error: 'invalid_action' }); return true; }
+      const tunnel = ctx.tunnels.get(device.id);
+      if (!tunnel?.alive) { sendJson(res, 409, { error: 'device_offline' }); return true; }
+      const id = randomToken(18);
+      const result = await new Promise<{ ok: boolean; paused: boolean } | null>((resolve) => {
+        const timer = setTimeout(() => { ctx.commands.delete(id); resolve(null); }, 8000);
+        ctx.commands.set(id, { deviceId: device.id, resolve, timer });
+        if (!tunnel.sendControl({ type: 'command', id, action: body.action })) { clearTimeout(timer); ctx.commands.delete(id); resolve(null); }
+      });
+      if (!result && ctx.tunnels.get(device.id) !== tunnel) { sendJson(res, 409, { id, error: 'device_disconnected' }); return true; }
+      if (!result) { sendJson(res, 504, { id, error: 'command_timeout' }); return true; }
+      sendJson(res, result.ok ? 200 : 500, { id, ...result });
       return true;
     }
 

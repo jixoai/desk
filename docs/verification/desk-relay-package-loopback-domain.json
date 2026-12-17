@@ -1,0 +1,19 @@
+{
+  "packageName": "@fde2e/desk",
+  "version": "0.1.1",
+  "appOrigin": "http://127.0.0.1:52688",
+  "derivedViewerHost": "http://relay-loopback-f6db.localhost:52688",
+  "expectedViewerHost": "http://relay-loopback-f6db.localhost:52688",
+  "ticketedViewerRouteStatus": 302,
+  "viewerRedirect": "/__rtc/viewer?viewer=jP916DXdTbzb46WfvSidgOnH",
+  "browserRoute": {
+    "finalUrl": "http://relay-loopback-f6db.localhost:52688/__rtc/viewer?viewer=jP916DXdTbzb46WfvSidgOnH",
+    "title": "packaged viewer route",
+    "body": "packaged-relay-viewer-route-ok",
+    "errors": []
+  },
+  "online": true,
+  "caveat": "The packaged Relay loopback viewer hostname, ticket authorization and browser route were tested. The fake agent only returns a viewer marker page, so this does not validate public NAT traversal or video/WebRTC media.",
+  "packageTarball": "/tmp/desk-relay-domain-fix/package-with-matching-bridges/fde2e-desk-0.1.1.tgz",
+  "packageSha256": "9137d55494f9854d9a349ec30cba6b57f29ffb3f38b24efa72be154f24c6c071"
+}

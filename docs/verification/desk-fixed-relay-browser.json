@@ -1,0 +1,27 @@
+{
+  "packageTarball": "/tmp/desk-relay-domain-fix/package-with-matching-bridges/fde2e-desk-0.1.1.tgz",
+  "relayHostnameOverride": false,
+  "viewerHost": "http://current-final-8e70-90b8.localhost:18795",
+  "viewerUrl": "http://current-final-8e70-90b8.localhost:18795",
+  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "video": {
+    "state": "connected",
+    "frames": 411,
+    "width": 3840,
+    "height": 2160
+  },
+  "traceSamples": 14,
+  "liveSamples": 14,
+  "trailingEightLive": true,
+  "pairs": [
+    "host->host"
+  ],
+  "resolution": [
+    "3840x2160"
+  ],
+  "browserErrors": [],
+  "httpErrors": [],
+  "traceFile": "docs/verification/desk-fixed-relay-browser-trace.jsonl",
+  "screenshotFile": "docs/verification/desk-fixed-relay-browser.png",
+  "caveat": "This is a local loopback Relay and host-to-host ICE path. It validates package default hostname and real video routing after ticket authorization. It does not prove public NAT traversal."
+}

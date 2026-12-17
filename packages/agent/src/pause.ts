@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stateDir } from './paths.js';
 
@@ -37,11 +37,13 @@ export function readPauseState(): PauseState {
 /** 写暂停态；返回实际写入的状态。 */
 export function writePauseState(paused: boolean): PauseState {
   const state: PauseState = paused ? { paused: true, since: new Date().toISOString() } : { ...ACTIVE };
+  mkdirSync(stateDir(), { recursive: true });
+  const temp = pausePath() + '.' + process.pid + '.tmp';
   try {
-    mkdirSync(stateDir(), { recursive: true });
-    writeFileSync(pausePath(), JSON.stringify(state));
-  } catch {
-    // 落盘失败不该让控制动作失效：内存态仍然生效，只是重启后不再保持。
+    writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+    renameSync(temp, pausePath());
+  } finally {
+    rmSync(temp, { force: true });
   }
   return state;
 }

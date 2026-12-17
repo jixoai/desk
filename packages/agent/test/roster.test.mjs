@@ -38,3 +38,9 @@ test("连接分类：视频流、RTC 会话、普通请求", () => {
   assert.equal(streamKind("/streaming"), "other");
   assert.equal(streamKind("/stream/extra"), "other");
 });
+
+test('routing parameters are removed without sorting the engine flags', async () => {
+  const { stripRoutingQuery } = await import('../dist/tunnel.js');
+  const actual = stripRoutingQuery(Buffer.from('GET /stream?take=1&viewer=one&clipboard=1&force=1 HTTP/1.1\r\n\r\n'));
+  assert.equal(actual.toString(), 'GET /stream?take=1&clipboard=1 HTTP/1.1\r\n\r\n');
+});

@@ -32,7 +32,7 @@
     background: #0b0c0e; z-index: 30; padding: 24px; }
   #fallback.on { display: grid; }
   #fallback a { color: var(--accent); }
-  #retry { margin: 0 8px 0 0; padding: 8px 12px; border: 1px solid rgba(255,255,255,.2);
+  #retry, #trace { margin: 0 8px 0 0; padding: 8px 12px; border: 1px solid rgba(255,255,255,.2);
     border-radius: 6px; background: #202328; color: var(--ink); font: inherit; cursor: pointer; }
   #connect { position: fixed; inset: 0; display: grid; place-items: center; z-index: 25; background: #0b0c0e; }
   #connect .box { text-align: center; color: var(--muted); }
@@ -44,7 +44,7 @@
 <div id="stage"><video id="v" autoplay playsinline muted tabindex="0"></video></div>
 <img id="cursor" alt="">
 <div id="hud">
-  <b id="st-loss">直连</b><span class="sep"></span><span id="st-res">—</span>
+  <b id="st-loss">直连</b><span class="sep"></span><span id="st-res">—</span><span class="sep"></span><button id="trace" type="button">导出诊断</button>
   <span class="sep"></span><span id="st-fps">—</span><span class="sep"></span><span id="st-mbps">—</span>
 </div>
 <div id="hint">点击画面开始操控 · ⌘/Ctrl + Shift + F 全屏</div>
@@ -68,9 +68,22 @@ const fallback = document.getElementById('fallback');
 const fallbackMessage = document.getElementById('fallback-message');
 const retryButton = document.getElementById('retry');
 
-let pc = null, input = null, events = null, clipboard = null, connectedAt = 0, framesDecoded = 0;
+let pc = null, input = null, events = null, clipboard = null, framesDecoded = 0;
 let sessionUrl = '', statsTimer = 0, firstFrameTimer = 0, disconnectTimer = 0, retryTimer = 0;
 let attemptId = 0, retryDelay = 1000;
+let forceNext = false, reconnectPaused = false;
+let pauseTimer = 0, waitingForResume = false;
+const readPause = () => fetch(endpoint('/__desk/state'), { cache: 'no-store', signal: AbortSignal.timeout(1500) })
+  .then(r => r.ok ? r.json() : null).catch(() => null);
+const viewerId = new URL(location.href).searchParams.get('viewer') || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+const traceSamples = [];
+let previousRtcStats = null;
+function endpoint(name) {
+  const url = new URL(name, location.href);
+  url.searchParams.set('viewer', viewerId);
+  if (forceNext) url.searchParams.set('force', '1');
+  return url.href;
+}
 let remotePlatform = '';
 const heldKeys = new Map();
 const clipboardWaiters = new Map();
@@ -446,35 +459,93 @@ function buf_payload(view) {
   return out;
 }
 
+function rtcSample(inbound, pair, local, remote, state, metrics, now, prev) {
+  const elapsed = prev && now > prev.now && prev.stream === inbound.id ? now - prev.now : null;
+  const current = { now, stream: inbound.id, bytes: inbound.bytesReceived, frames: inbound.framesDecoded,
+    jitterDelay: inbound.jitterBufferDelay, jitterCount: inbound.jitterBufferEmittedCount,
+    decodeTime: inbound.totalDecodeTime, lost: inbound.packetsLost,
+    bridge: metrics?.bridgeFramesSent, host: metrics?.hostFramesReceived,
+    hostTime: metrics?.sampledAtMs };
+  const delta = key => elapsed && Number.isFinite(current[key]) && current[key] >= prev[key]
+    ? current[key] - prev[key] : null;
+  const frames = delta('frames'), bytes = delta('bytes'), emitted = delta('jitterCount');
+  const bridge = delta('bridge'), host = delta('host'), hostTime = delta('hostTime');
+  const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
+  const transportState = state === 'connected' && current.frames > 0 ? 'rtc-live' : 'rtc-connecting';
+  const videoState = frames === null ? 'unknown' : frames > 0 ? 'flowing' : 'stalled';
+  const sample = { kind: 'sample', wall: new Date().toISOString(), intervalMs: elapsed,
+    transportState, videoState,
+    peerConnection: state, fps: frames === null ? null : frames * 1000 / elapsed, bytes,
+    mbps: bytes === null ? null : bytes * 8 / elapsed / 1000,
+    hostFpsSource: 'engine-video-frames-read-per-rtc-session',
+    bridgeFpsSource: 'bridge-rtp-frames-written-per-rtc-session',
+    bridgeFps: bridge === null ? null : bridge * 1000 / elapsed,
+    codec: metrics?.codec ?? null,
+    hostFps: host !== null && hostTime ? host * 1000 / hostTime : null,
+    captureMs: null, encodeMs: null, networkMs: null, latencyMs: null,
+    transport: { rttMs }, rttMs, jitterMs: Number.isFinite(inbound.jitter) ? inbound.jitter * 1000 : null,
+    jitterBufferMs: emitted && delta('jitterDelay') !== null ? delta('jitterDelay') * 1000 / emitted : null,
+    decodeMs: frames && delta('decodeTime') !== null ? delta('decodeTime') * 1000 / frames : null,
+    lost: delta('lost'), local: local?.candidateType ?? null, remote: remote?.candidateType ?? null,
+    width: inbound.frameWidth ?? null, height: inbound.frameHeight ?? null, stale: frames === null ? null : frames === 0 };
+  return { current, sample };
+}
+
+let samplingPeer = null;
 async function stats(peer) {
-  if (!peer || peer !== pc) return;
-  let report;
-  try { report = await peer.getStats(); } catch { return; }
+  if (!peer || peer !== pc || samplingPeer === peer) return;
+  samplingPeer = peer;
+  let report, metrics, now;
+  try {
+    [report, metrics] = await Promise.all([
+      peer.getStats().then(value => { now = performance.now(); return value; }),
+      fetch(endpoint(sessionUrl + '/stats'), { cache: 'no-store', signal: AbortSignal.timeout(800) })
+        .then(r => r.ok ? r.json() : null)
+        .then(m => m && ({ ...m, sampledAtMs: performance.now() }))
+        .catch(() => null),
+    ]);
+  } catch { return; }
+  finally { if (samplingPeer === peer) samplingPeer = null; }
   if (peer !== pc) return;
   let inbound = null, pair = null;
   report.forEach((entry) => {
     if (entry.type === 'inbound-rtp' && entry.kind === 'video') inbound = entry;
-    if (entry.type === 'candidate-pair' && entry.state === 'succeeded') pair = entry;
+    if (entry.type === 'transport' && entry.selectedCandidatePairId) pair = report.get(entry.selectedCandidatePairId);
+    else if (entry.type === 'candidate-pair' && entry.selected && !pair) pair = entry;
   });
   if (inbound) {
-    framesDecoded = inbound.framesDecoded || 0;
+    const local = pair && report.get(pair.localCandidateId), remote = pair && report.get(pair.remoteCandidateId);
+    const { current, sample } = rtcSample(inbound, pair, local, remote, peer.connectionState, metrics, now, previousRtcStats);
+    traceSamples.push(sample);
+    if (traceSamples.length > 180) traceSamples.shift();
+    previousRtcStats = current;
+    framesDecoded = current.frames || 0;
     hud.res.textContent = (inbound.frameWidth || 0) + '×' + (inbound.frameHeight || 0);
-    hud.fps.textContent = Math.round(inbound.framesPerSecond || 0) + ' fps';
-    hud.mbps.textContent = (((inbound.bytesReceived || 0) * 8) / 1e6 / Math.max(1, (performance.now() - connectedAt) / 1000)).toFixed(1) + ' Mbps';
-  }
-  if (pair) {
-    const local = report.get(pair.localCandidateId), remote = report.get(pair.remoteCandidateId);
-    const relayed = [local, remote].some((c) => c && /relay/i.test(c.candidateType || ''));
-    hud.loss.textContent = relayed ? '中继' : '直连';
+    hud.fps.textContent = sample.fps === null ? '—' : Math.round(sample.fps) + ' fps';
+    hud.mbps.textContent = sample.mbps === null ? '—' : sample.mbps.toFixed(1) + ' Mbps';
+    hud.loss.textContent = !local || !remote ? '—' : sample.local === 'relay' || sample.remote === 'relay' ? '中继' : '直连';
   }
   if (framesDecoded > 0) {
     clearTimeout(firstFrameTimer);
     firstFrameTimer = 0;
     retryDelay = 1000;
+    forceNext = false;
+    reconnectPaused = false;
+    waitingForResume = false;
     connect.style.display = 'none';
     fallback.classList.remove('on');
   }
 }
+
+let uiHideTimer = 0;
+function revealUI() {
+  clearTimeout(uiHideTimer);
+  document.body.classList.add('show-ui');
+  uiHideTimer = setTimeout(() => document.body.classList.remove('show-ui'), 3000);
+}
+document.addEventListener('pointermove', revealUI, { passive: true });
+document.addEventListener('pointerdown', revealUI, true);
+document.addEventListener('keydown', revealUI, true);
 
 function waitForIceGathering(peer) {
   if (peer.iceGatheringState === 'complete') return Promise.resolve();
@@ -503,6 +574,7 @@ async function boot() {
   fallback.classList.remove('on');
   connect.style.display = 'grid';
   framesDecoded = 0;
+  previousRtcStats = null;
   input = events = clipboard = null;
   for (const waiter of clipboardWaiters.values()) {
     clearTimeout(waiter.timer);
@@ -513,9 +585,14 @@ async function boot() {
   const run = ++attemptId;
   let peer = null;
   try {
+    const pause = await readPause();
+    if (run !== attemptId) return;
+    reconnectPaused = pause?.paused === true;
+    let lastPaused = reconnectPaused;
+    if (reconnectPaused && !forceNext) { showPaused(); return; }
     const [config, version] = await Promise.all([
-      fetch('ice', { cache: 'no-store' }).then((r) => r.json()),
-      fetch('version', { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({})).catch(() => ({})),
+      fetch(endpoint('ice'), { cache: 'no-store' }).then((r) => r.json()),
+      fetch(endpoint('version'), { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({})).catch(() => ({})),
     ]);
     remotePlatform = typeof version.platform === 'string' ? version.platform.toLowerCase() : '';
     if (run !== attemptId) return;
@@ -527,6 +604,7 @@ async function boot() {
     clipboard = peer.createDataChannel('clipboard', { ordered: true });
     wireEvents();
     wireClipboard();
+    events.addEventListener('close', () => fail(run, peer, '设备关闭了会话'));
 
     peer.ontrack = (event) => {
       if (peer !== pc) return;
@@ -538,19 +616,18 @@ async function boot() {
       if (peer.connectionState === 'connected') {
         clearTimeout(disconnectTimer);
         disconnectTimer = 0;
-        connectedAt = performance.now();
         if (sessionUrl) {
           // The bridge starts as a spectator so the offer probe cannot evict
           // an existing viewer. Once this RTC peer is connected, claim input
           // explicitly; otherwise keyboard and clipboard writes stay read-only.
-          void fetch(sessionUrl + '/claim', { method: 'POST' }).catch(() => {});
+          void fetch(endpoint(sessionUrl + '/claim'), { method: 'POST' }).catch(() => {});
         }
       } else if (peer.connectionState === 'disconnected') {
         clearTimeout(disconnectTimer);
         disconnectTimer = setTimeout(() => {
           if (peer === pc && peer.connectionState === 'disconnected') fail(run, peer, '连接中断');
         }, 4000);
-      } else if (peer.connectionState === 'failed') {
+      } else if (['failed', 'closed'].includes(peer.connectionState)) {
         fail(run, peer, 'ICE 协商失败');
       }
     };
@@ -561,7 +638,7 @@ async function boot() {
     if (run !== attemptId || peer !== pc) return;
     const localDescription = peer.localDescription;
     if (!localDescription?.sdp) throw new Error('ICE 收集完成但本地 SDP 为空');
-    const response = await fetch('offer', { method: 'POST', body: localDescription.sdp });
+    const response = await fetch(endpoint('offer'), { method: 'POST', body: localDescription.sdp });
     const answerSdp = await response.text();
     if (!response.ok) throw new Error('offer ' + response.status + ': ' + answerSdp.slice(0, 200));
     const sessionId = response.headers.get('x-desk-rtc-session');
@@ -581,10 +658,16 @@ async function boot() {
       get state() { return pc && pc.connectionState; },
     };
     statsTimer = setInterval(() => void stats(peer), 1000);
+    pauseTimer = setInterval(async () => {
+      const state = await readPause();
+      if (run !== attemptId || peer !== pc || typeof state?.paused !== 'boolean') return;
+      if (state.paused && !lastPaused) fail(run, peer, '设备暂停了自动重连');
+      lastPaused = state.paused;
+    }, 2000);
     firstFrameTimer = setTimeout(() => {
       if (peer === pc && framesDecoded === 0) fail(run, peer, '连接成功但没有收到视频帧');
     }, 8000);
-    document.body.classList.add('show-ui');
+    revealUI();
   } catch (error) {
     fail(run, peer, error instanceof Error ? error.message : String(error));
   }
@@ -593,13 +676,36 @@ async function boot() {
 function closeSession() {
   const url = sessionUrl;
   sessionUrl = '';
-  if (url) void fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {});
+  if (url) void fetch(endpoint(url), { method: 'DELETE', keepalive: true }).catch(() => {});
+}
+
+function showPaused() {
+  clearTimeout(retryTimer);
+  retryTimer = 0;
+  clearInterval(pauseTimer);
+  waitingForResume = true;
+  pauseTimer = setInterval(async () => {
+    if (!waitingForResume) return;
+    const state = await readPause();
+    if (state?.paused !== false || !waitingForResume) return;
+    waitingForResume = false;
+    clearInterval(pauseTimer);
+    pauseTimer = 0;
+    reconnectPaused = false;
+    retryDelay = 1000;
+    void boot();
+  }, 2000);
+  connect.style.display = 'none';
+  fallback.classList.add('on');
+  fallbackMessage.textContent = '设备已暂停自动重连。手动点击下方按钮可强制恢复本次连接。';
+  retryButton.textContent = '强制重连';
 }
 
 function fail(run, peer, reason) {
   if (run !== attemptId || (peer && peer !== pc)) return;
   attemptId++;
   clearInterval(statsTimer);
+  clearInterval(pauseTimer);
   clearTimeout(firstFrameTimer);
   clearTimeout(disconnectTimer);
   statsTimer = firstFrameTimer = disconnectTimer = 0;
@@ -611,22 +717,63 @@ function fail(run, peer, reason) {
   closeSession();
   connect.style.display = 'none';
   fallback.classList.add('on');
-  const delay = retryDelay;
-  retryDelay = Math.min(30_000, retryDelay * 2);
-  fallbackMessage.textContent = `${reason}。${Math.ceil(delay / 1000)} 秒后自动重试 WebRTC。`;
+  forceNext = false;
   const next = attemptId;
-  retryTimer = setTimeout(() => {
-    if (attemptId === next) void boot();
-  }, delay);
+  void fetch(endpoint('/__desk/state'), { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({ paused: false })).catch(() => ({ paused: false })).then((state) => {
+    if (attemptId !== next) return;
+    reconnectPaused = state.paused === true;
+    if (reconnectPaused) { showPaused(); return; }
+    const delay = retryDelay;
+    retryDelay = Math.min(30_000, retryDelay * 2);
+    retryButton.textContent = '立即重试';
+    fallbackMessage.textContent = `${reason}。${Math.ceil(delay / 1000)} 秒后自动重试 WebRTC。`;
+    retryTimer = setTimeout(() => { if (attemptId === next) void boot(); }, delay);
+  });
 }
 
 retryButton.addEventListener('click', () => {
   clearTimeout(retryTimer);
   retryTimer = 0;
+  clearInterval(pauseTimer);
+  pauseTimer = 0;
+  waitingForResume = false;
   retryDelay = 1000;
+  if (reconnectPaused) forceNext = true;
   void boot();
 });
-setInterval(() => document.body.classList.toggle('show-ui', false), 3000);
+function percentile(values, fraction) {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  return sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)] : null;
+}
+
+function summarizeTrace(samples) {
+  let maxStaleRun = 0, staleRun = 0;
+  for (const sample of samples) {
+    if (sample.stale === true) { staleRun++; maxStaleRun = Math.max(maxStaleRun, staleRun); }
+    else if (sample.stale === false) staleRun = 0;
+  }
+  const measure = key => {
+    const values = samples.map(row => row[key]).filter(Number.isFinite);
+    return { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), max: values.length ? Math.max(...values) : null };
+  };
+  return { pairs: [...new Set(samples.filter(row => row.local && row.remote).map(row => row.local + '->' + row.remote))],
+    sampleCount: samples.length, liveSamples: samples.filter(row => row.transportState === 'rtc-live').length,
+    stalledSamples: samples.filter(row => row.videoState === 'stalled').length,
+    staleSamples: samples.filter(row => row.stale === true).length, maxConsecutiveStaleSamples: maxStaleRun,
+    resolutions: [...new Set(samples.filter(row => row.width && row.height).map(row => row.width + 'x' + row.height))],
+    fps: measure('fps'), hostFps: measure('hostFps'), bridgeFps: measure('bridgeFps'), rttMs: measure('rttMs'), jitterMs: measure('jitterMs'),
+    jitterBufferMs: measure('jitterBufferMs'), decodeMs: measure('decodeMs'), mbps: measure('mbps') };
+}
+
+document.getElementById('trace').addEventListener('click', () => {
+  const text = [JSON.stringify({ kind: 'meta', summary: summarizeTrace(traceSamples), meta: { version: 2, exportedAt: new Date().toISOString(), windowSeconds: traceSamples.length < 2 ? 0 : (Date.parse(traceSamples.at(-1).wall) - Date.parse(traceSamples[0].wall)) / 1000, page: location.pathname, userAgent: navigator.userAgent, hostPlatform: remotePlatform } }), ...traceSamples.map(JSON.stringify)].join('\n') + '\n';
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text], { type: 'application/x-ndjson' }));
+  link.download = 'desk-rtc-trace-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jsonl';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+});
+window.addEventListener('pagehide', closeSession);
 boot();
 </script>
 </html>

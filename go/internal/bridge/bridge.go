@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -145,6 +146,7 @@ type Server struct {
 	codecs     []videoCodec
 	codecsAt   time.Time
 	codecsOnce bool
+	codecQuery bool
 
 	// laneMu guards the per-lane frame counters used to answer "is this encoder actually
 	// working right now". A cumulative counter never goes back to zero, so the only honest
@@ -212,6 +214,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /sessions/{id}/claim", s.handleClaimInput)
 	mux.HandleFunc("POST /sessions/{id}/release", s.handleReleaseInput)
 	mux.HandleFunc("DELETE /sessions/{id}", s.handleCloseSession)
+	mux.HandleFunc("GET /sessions", s.handleListSessions)
+	// This records per-viewer engine video frames read and RTP frames written by the bridge.
+	mux.HandleFunc("GET /sessions/{id}/stats", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		session := s.sessions[r.PathValue("id")]
+		s.mu.Unlock()
+		if session == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"framesSent": session.sentFrames.Load(), "bridgeFramesSent": session.sentFrames.Load(),
+			"hostFramesReceived": session.receivedFrames.Load(), "sampledAtMs": time.Now().UnixMilli(),
+			"elapsedMs": time.Since(session.createdAt).Milliseconds(), "codec": session.codec,
+		})
+	})
 	mux.HandleFunc("GET /viewer", serveViewer)
 	mux.HandleFunc("GET /{$}", serveViewer)
 	// /codecs lets the viewer report which lanes this host can actually serve, and lets a
@@ -258,6 +278,10 @@ func (s *Server) Handler() http.Handler {
 	// route table serves both the proxied path and direct loopback access.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if trimmed, ok := strings.CutPrefix(r.URL.Path, "/__rtc"); ok {
+			if trimmed == "/sessions" {
+				http.NotFound(w, r)
+				return
+			}
 			if trimmed == "" {
 				trimmed = "/"
 			}
@@ -445,6 +469,10 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		codec:        codec,
 		srv:          s,
 		lastActivity: time.Now(),
+		createdAt:    time.Now(),
+		viewerID:     r.Header.Get("X-Desk-Viewer-ID"),
+		clientIP:     clientAddress(r),
+		userAgent:    r.Header.Get("X-Desk-Client-User-Agent"),
 		pc:           pc,
 		video:        track,
 		sequencer:    rtp.NewRandomSequencer(),
@@ -632,6 +660,17 @@ func (s *Server) lanesWriting(encoded map[videoCodec]uint64) map[videoCodec]bool
 	return writing
 }
 
+// Old engines reject even an explicit H.264 query. Use their default stream.
+func (s *Server) streamCodec(codec videoCodec) string {
+	s.advertisedCodecs()
+	s.codecsMu.Lock()
+	defer s.codecsMu.Unlock()
+	if codec == codecH264 && !s.codecQuery {
+		return ""
+	}
+	return string(codec)
+}
+
 func (s *Server) advertisedCodecs() []videoCodec {
 	s.codecsMu.Lock()
 	defer s.codecsMu.Unlock()
@@ -666,6 +705,7 @@ func (s *Server) advertisedCodecs() []videoCodec {
 	if !s.codecsOnce || !sameCodecs(codecs, s.codecs) {
 		s.opts.Log.Info("advertised codecs", "codecs", codecNames(codecs))
 	}
+	s.codecQuery = len(capabilities.Lanes) > 0
 	s.codecs = codecs
 	s.codecsAt = time.Now()
 	s.codecsOnce = true
@@ -859,8 +899,49 @@ type Session struct {
 	lastKeyframe  time.Time
 	// lastActivity is the last proof of life from the viewer side; the reaper closes
 	// sessions that never show one.
-	lastActivity time.Time
-	timeline     rtpTimeline
+	lastActivity   time.Time
+	createdAt      time.Time
+	viewerID       string
+	clientIP       string
+	userAgent      string
+	timeline       rtpTimeline
+	sentFrames     atomic.Uint64
+	receivedFrames atomic.Uint64
+}
+
+type sessionSummary struct {
+	ID        string `json:"id"`
+	ViewerID  string `json:"viewerId"`
+	Codec     string `json:"codec"`
+	IP        string `json:"ip"`
+	UserAgent string `json:"userAgent"`
+	OpenedAt  int64  `json:"openedAt"`
+	Peer      string `json:"peer"`
+}
+
+func clientAddress(r *http.Request) string {
+	if value := r.Header.Get("X-Desk-Client-IP"); value != "" {
+		return value
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	rows := make([]sessionSummary, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		rows = append(rows, sessionSummary{ID: session.id, ViewerID: session.viewerID, Codec: string(session.codec),
+			IP: session.clientIP, UserAgent: session.userAgent, OpenedAt: session.createdAt.UnixMilli(),
+			Peer: session.clientIP})
+	}
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"sessions": rows})
 }
 
 // rtpTimeline survives engine stream reconnects within a peer session. Starting a
@@ -1180,7 +1261,7 @@ func (s *Session) streamLoop() {
 			Token:     s.srv.opts.token(),
 			TakeInput: wantInput,
 			Clipboard: true,
-			Codec:     string(s.codec),
+			Codec:     s.srv.streamCodec(s.codec),
 		}
 		if !wantInput {
 			// A spectator grant keeps the picture flowing while the WebSocket viewer still
@@ -1204,7 +1285,7 @@ func (s *Session) streamLoop() {
 				Port:  s.srv.opts.EnginePort,
 				Token: s.srv.opts.token(),
 				View:  true,
-				Codec: string(s.codec),
+				Codec: opts.Codec,
 			})
 			if err == nil && time.Since(lastLogged) > 3*time.Second {
 				s.srv.opts.Log.Debug("streaming view-only over WebRTC", "session", s.id)
@@ -1274,6 +1355,7 @@ func (s *Session) pump(conn *engine.Client) error {
 			if err != nil {
 				continue
 			}
+			s.receivedFrames.Add(1)
 			s.touch()
 			payloads := payloader.Payload(rtpPayloadBudget, video.Data)
 			if len(payloads) == 0 {
@@ -1297,6 +1379,7 @@ func (s *Session) pump(conn *engine.Client) error {
 				}
 			}
 			frames++
+			s.sentFrames.Add(1)
 			if frames == 1 || frames%120 == 0 {
 				s.srv.opts.Log.Info("rtc frame", "session", s.id, "count", frames, "bytes", len(video.Data),
 					"parts", len(payloads), "pt", s.payloadType)

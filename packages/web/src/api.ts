@@ -131,6 +131,11 @@ export const api = {
       method: 'POST',
     }),
 
+  connectionCommand: (deviceId: string, action: 'pause' | 'resume'): Promise<{ ok: boolean; paused: boolean }> =>
+    authRequest(`/api/devices/${encodeURIComponent(deviceId)}/connections/command`, {
+      method: 'POST', body: JSON.stringify({ action }),
+    }),
+
   renameDevice: async (deviceId: string, name: string): Promise<PublicDevice> => {
     const payload = await authRequest<RenameDeviceResponse>(
       `/api/devices/${encodeURIComponent(deviceId)}`,

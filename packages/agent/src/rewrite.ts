@@ -31,6 +31,8 @@ export interface RewriteOptions {
   hostOverride?: string;
   /** 去掉浏览器 Origin：agent/proxy 是可信反向代理，engine 只接受回环/公网源。 */
   stripOrigin?: boolean;
+  /** Route a new TCP connection for each HTTP request while preserving WebSocket upgrades. */
+  closeHttp?: boolean;
 }
 
 /**
@@ -47,12 +49,14 @@ export function rewriteRequestHead(rawHead: Buffer, options: RewriteOptions): Bu
   const head = end === -1 ? text : text.slice(0, end);
   const { isWebSocket, protocols } = inspect(head);
 
+  const closeHttp = options.closeHttp && !isWebSocket;
   const out: string[] = [];
   for (const line of head.split('\r\n')) {
     const idx = line.indexOf(':');
     if (idx !== -1) {
       const name = line.slice(0, idx).trim().toLowerCase();
       if (name === 'authorization') continue;
+      if (closeHttp && (name === 'connection' || name === 'keep-alive' || name === 'proxy-connection')) continue;
       if (name === 'sec-websocket-protocol') continue;
       if (options.stripOrigin && (name === 'origin' || name === 'referer')) continue;
       if (options.hostOverride && name === 'host') {
@@ -63,6 +67,7 @@ export function rewriteRequestHead(rawHead: Buffer, options: RewriteOptions): Bu
     out.push(line);
   }
 
+  if (closeHttp) out.push('Connection: close');
   if (options.token) {
     if (isWebSocket) {
       if (!protocols.includes('nsl1')) protocols.push('nsl1');

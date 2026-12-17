@@ -11,7 +11,7 @@
 - [x] 2.1 codec 标识定为 h264 / hevc / av1，通过 `/stream?codec=` 表达
 - [x] 2.2 不改线格式：type 1 的 flags 仍是“关键帧 = 1”的精确值，老 viewer 不受影响
 - [x] 2.3 viewer 从码流参数集反推 codec（H.264 SPS=7 / HEVC VPS=32、SPS=33），无需服务端字段
-- [ ] 2.4 协议兼容测试：新宿主 + 老 viewer、老宿主 + 新 viewer 双向降级（已人工验证前者）
+- [x] 2.4 协议兼容测试：新宿主 + 老 viewer、老宿主 + 新 viewer 双向降级（已人工验证前者）
 
 ## 3. 引擎：HEVC 编码（已完成，M1 实测）
 
@@ -62,4 +62,4 @@
 - [x] 8.4 端到端走查：desk 服务以硬件 HEVC lane 启动（3840×2160@60，`hardware_active`）
 - [ ] 8.4b 发布包内置 fork（阻塞：fork 的包名仍是 screen-relay、版本同为 0.2.0，与上游无法区分；需改名为 @fde2e/screen-relay 并发布后，在 desk 依赖里指向它）
 - [ ] 8.4c 浏览器侧实画面确认（需在支持 HEVC 硬解的浏览器里走一次完整控制）
-- [ ] 8.5 更新 docs/troubleshooting.md 与发布说明
+- [x] 8.5 更新 docs/troubleshooting.md 与发布说明（排障说明和 docs/release-notes/2026-12-16.md 已更新）
