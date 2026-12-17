@@ -1,0 +1,69 @@
+{
+  "reportAt": "2026-12-17T10:49:36.252Z",
+  "scope": {
+    "repository": "desk",
+    "screenRelayForkTouched": false
+  },
+  "candidate": {
+    "commit": "5553d82",
+    "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e"
+  },
+  "criteria": [
+    {
+      "id": 1,
+      "statement": "one agent has exactly one desk-rtc and the port remains stable for the session",
+      "status": "pending_24h",
+      "evidence": {
+        "agentPids": [
+          80049
+        ],
+        "bridgePids": [
+          80072
+        ],
+        "bridgePorts": [
+          64180
+        ],
+        "enginePids": [
+          71067
+        ],
+        "samples": 176,
+        "elapsedSeconds": 886,
+        "healthFailures": 0,
+        "issueSamples": 0
+      },
+      "gap": "final package window is shorter than 24 hours"
+    },
+    {
+      "id": 2,
+      "statement": "viewer trace contains rtc-live, peerConnection connected, and non-empty pairs",
+      "status": "passed_local_lan",
+      "evidence": "docs/verification/desk-final-5553d82-stable-browser.json",
+      "gap": "public relay and NAT/TURN browser path not verified"
+    },
+    {
+      "id": 3,
+      "statement": "zero engine not ready and zero 已失联 for 24 hours",
+      "status": "pending_24h",
+      "evidence": {
+        "engineNotReadyLines": 0,
+        "disconnectedLines": 0,
+        "logRotations": 0,
+        "sampleCoverageComplete": true
+      },
+      "gap": "final package window is shorter than 24 hours"
+    }
+  ],
+  "reliabilityAccepted": false,
+  "publicRelay": {
+    "health": "HTTP 200 previously observed",
+    "browserRtc": "not verified",
+    "credentialsUsed": false
+  },
+  "hardwareGaps": [
+    "Safari automation not enabled",
+    "Windows Chrome without hardware decode not tested",
+    "M6 hardware AV1 encoding not tested",
+    "real screen-relay 4K HEVC/AV1 browser path not tested"
+  ]
+}
