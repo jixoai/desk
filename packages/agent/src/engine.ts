@@ -115,11 +115,11 @@ export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
     const mode = attempts[index]!;
     log.warn(isTransientScreenCaptureFailure(initialReason)
       ? '屏幕采集暂时不可用，按 30 fps 在原端口重试'
-      : mode.resolution
-      ? `检测到桌面尺寸变化，按 ${mode.resolution} 与 30 fps 在原端口恢复`
-      : mode.fps ? '原帧率启动超时，降至 30 fps 后在同一端口恢复'
-        : unexpectedEngineExit ? '检测到 engine 进程退出，保留原端口与 WebRTC 桥尝试恢复'
-        : '引擎启动超时，保留桥并尝试在原端口恢复');
+      : unexpectedEngineExit ? '检测到 engine 进程退出，保留原端口与 WebRTC 桥尝试恢复'
+        : mode.resolution
+        ? `检测到桌面尺寸变化，按 ${mode.resolution} 与 30 fps 在原端口恢复`
+        : mode.fps ? '原帧率启动超时，降至 30 fps 后在同一端口恢复'
+          : '引擎启动超时，保留桥并尝试在原端口恢复');
     try {
       next = await deps.start(mode, log);
       break;

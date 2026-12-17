@@ -96,6 +96,24 @@ test('an unexpected engine process exit retries with its existing mode and keeps
   assert.deepEqual(await recovery([processFailure]), [true, [{ fps: 30, resolution: '3840x2160' }], 'new']);
 });
 
+test('an engine process exit keeps its failure classification when the old resolution is present', async () => {
+  const processFailure = {
+    ...failure,
+    fps: 30,
+    resolution: '3840x2160',
+    error: { reason: 'component_failed', component: 'engine', message: 'engine exited with code 0: relay stopped' },
+  };
+  const warnings = [];
+  const handle = { ...engine, status: local };
+  await recoverEngine(handle, { warn: message => warnings.push(message), info() {} }, {
+    status: async () => processFailure,
+    wait: async () => {},
+    healthy: async () => true,
+    start: async ({ port }) => ({ port, status: local, token: 'new' }),
+  });
+  assert.equal(warnings[0], '检测到 engine 进程退出，保留原端口与 WebRTC 桥尝试恢复');
+});
+
 test('a missing matching loopback engine is not adopted after session failure', async () => {
   const captureFailure = { ...failure, error: { message: 'capture: Screen capture stopped: no displays (-3815)' } };
   assert.deepEqual(await recovery([{ ...captureFailure, tokenFile: null }]), [false, [], null]);
