@@ -103,6 +103,7 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 
 ## 工作区和环境状态
 
-- 当前工作树仍有未提交修改，没有创建 commit。原有 `pnpm-lock.yaml` 改动未重置。
+- 源码、回归脚本和当前证据已提交为 `8b9033b feat(desk): 完成连接管理与 RTC 恢复回归`。`main` 当前比 `origin/main` 超前一个提交，尚未推送。24 小时观察结束后的最终报告会单独更新提交。
+- `pnpm-lock.yaml` 改动随本次工作提交保留。
 - 更早隔离安装上游 engine 曾增加／升级 Homebrew 依赖，状态没有回滚。
 - 初次夹具曾把 Relay 数据目录误设到仓库忽略目录 `data/`。该次单个测试 state 文件已移动到 `/tmp/desk-current-final-e2e/first-attempt-repo-data/`。后续 Relay、agent、engine 数据均位于 `/tmp`。
