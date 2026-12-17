@@ -86,6 +86,16 @@ test('a temporarily stopped screen capture retries at 30 fps on the original por
   assert.deepEqual(await recovery([captureFailure]), [true, [{ fps: 30, resolution: null }], 'new']);
 });
 
+test('an unexpected engine process exit retries with its existing mode and keeps the bridge port', async () => {
+  const processFailure = {
+    ...failure,
+    fps: 30,
+    resolution: '3840x2160',
+    error: { reason: 'component_failed', component: 'engine', message: 'engine exited with code 0: relay stopped' },
+  };
+  assert.deepEqual(await recovery([processFailure]), [true, [{ fps: 30, resolution: '3840x2160' }], 'new']);
+});
+
 test('a missing matching loopback engine is not adopted after session failure', async () => {
   const captureFailure = { ...failure, error: { message: 'capture: Screen capture stopped: no displays (-3815)' } };
   assert.deepEqual(await recovery([{ ...captureFailure, tokenFile: null }]), [false, [], null]);
@@ -112,5 +122,6 @@ test('watchdog ignores stopped, unrelated, public or unconfirmed failures', asyn
   for (const patch of [{ state: 'stopped' }, { bind: '0.0.0.0' }, { tokenFile: 'changed' }, { port: 8002 }, { error: null }, { error: { message: 'some unrelated engine failure' } }]) {
     assert.deepEqual(await recovery([{ ...failure, ...patch }]), [false, [], null]);
   }
+  assert.deepEqual(await recovery([{ ...failure, error: { reason: 'component_failed', component: 'rtc', message: 'engine exited with code 0' } }]), [false, [], null]);
   assert.deepEqual(await recovery([local], local, false), [false, [], null]);
 });

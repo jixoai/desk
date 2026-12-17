@@ -20,7 +20,7 @@ export interface ScreenRelayStatus {
   tokenFile?: string;
   backend?: string;
   resolution?: string | null;
-  error?: { message?: string; reason?: string } | null;
+  error?: { message?: string; reason?: string; component?: string } | null;
   [key: string]: unknown;
 }
 

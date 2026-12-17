@@ -46,6 +46,11 @@ function isTransientScreenCaptureFailure(reason: string): boolean {
     /screen capture stopped:/i.test(reason) || /screen capture returned an invalid image/i.test(reason);
 }
 
+function isUnexpectedEngineProcessExit(status: ScreenRelayStatus): boolean {
+  return status.error?.reason === 'component_failed' && status.error.component === 'engine' &&
+    /engine exited with (?:code \d+|signal \w+)/i.test(status.error.message ?? '');
+}
+
 /**
  * 确保 screen-relay 运行在「本机回环 + 指定端口」。
  *
@@ -90,13 +95,20 @@ export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
     return null;
   };
   const initialReason = status.error?.message ?? '';
+  const unexpectedEngineExit = isUnexpectedEngineProcessExit(status);
   if (!/engine not ready after \d+s/i.test(initialReason) && !/display changed from \d+x\d+ to \d+x\d+/i.test(initialReason) &&
-      !isTransientScreenCaptureFailure(initialReason)) return false;
+      !isTransientScreenCaptureFailure(initialReason) && !unexpectedEngineExit) return false;
   const initialResolution = initialReason.match(/display changed from \d+x\d+ to (\d+x\d+)/i)?.[1];
   const attempts: EngineMode[] = initialResolution
     ? [{ port: engine.port, fps: 30, resolution: initialResolution }]
     : isTransientScreenCaptureFailure(initialReason)
       ? [{ port: engine.port, fps: 30 }]
+      : unexpectedEngineExit
+        ? [{
+          port: engine.port,
+          ...(typeof status.fps === 'number' && status.fps > 0 ? { fps: status.fps } : {}),
+          ...(typeof status.resolution === 'string' ? { resolution: status.resolution } : {}),
+        }]
       : [{ port: engine.port }];
   let next: EngineHandle | null = null;
   for (let index = 0; index < attempts.length && index < 3; index++) {
@@ -106,6 +118,7 @@ export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
       : mode.resolution
       ? `检测到桌面尺寸变化，按 ${mode.resolution} 与 30 fps 在原端口恢复`
       : mode.fps ? '原帧率启动超时，降至 30 fps 后在同一端口恢复'
+        : unexpectedEngineExit ? '检测到 engine 进程退出，保留原端口与 WebRTC 桥尝试恢复'
         : '引擎启动超时，保留桥并尝试在原端口恢复');
     try {
       next = await deps.start(mode, log);
