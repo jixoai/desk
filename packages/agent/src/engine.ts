@@ -26,7 +26,7 @@ export async function checkEngine(engine: EngineHandle, probes = {
 }): Promise<boolean> {
   // A restart rotates the token and briefly closes the listener. Capabilities reads the
   // current token file, so retry through that window while the bridge keeps its port.
-  for (const delay of [0, 1000, 2000, 3000]) {
+  for (const delay of [0, 500, 1000]) {
     if (delay) await probes.wait(delay);
     if (await probes.healthy(engine.status)) return true;
   }

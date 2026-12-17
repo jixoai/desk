@@ -22,13 +22,13 @@ test('a healthy engine needs one probe and no CLI calls', async () => {
 
 test('a restart between health checks keeps the agent and bridge running', async () => {
   assert.deepEqual(await run([false, false, true]), {
-    ok: true, calls: ['probe', 1000, 'probe', 2000, 'probe'],
+    ok: true, calls: ['probe', 500, 'probe', 1000, 'probe'],
   });
 });
 
 test('an unhealthy engine fails after bounded retries', async () => {
   assert.deepEqual(await run([]), {
-    ok: false, calls: ['probe', 1000, 'probe', 2000, 'probe', 3000, 'probe'],
+    ok: false, calls: ['probe', 500, 'probe', 1000, 'probe'],
   });
 });
 

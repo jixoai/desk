@@ -229,7 +229,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     } finally {
       checking = false;
     }
-  }, 15000);
+  }, 5000);
   engineWatch.unref();
   if (rtc) rtc.onExit = () => {
     if (stopping) return;
