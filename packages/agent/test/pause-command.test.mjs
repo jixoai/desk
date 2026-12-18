@@ -70,8 +70,12 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   const results = await Promise.all(children);
   assert.equal(results.filter(result => result.code === 0).length, 1, JSON.stringify(results));
   assert.equal(results.filter(result => result.code === 1).length, 7, JSON.stringify(results));
-  await wait(1500);
-  assert.equal(existsSync(join(isolated, 'state', 'fde2e-desk', 'agent.pid')), false);
+  // Windows startup cleanup can include an ACL repair round-trip before the
+  // failed engine exits; await the daemon's eventual PID cleanup instead of a
+  // fixed 1.5s window.
+  const pidFile = join(isolated, 'state', 'fde2e-desk', 'agent.pid');
+  for (let attempt = 0; attempt < 300 && existsSync(pidFile); attempt++) await wait(50);
+  assert.equal(existsSync(pidFile), false);
 });
 
 test('down with a stale PID does not stop an engine owned outside this agent', async () => {
