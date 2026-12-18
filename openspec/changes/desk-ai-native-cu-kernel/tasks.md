@@ -17,7 +17,7 @@
 
 ## 2. 本地 CU 服务与 AI-native API
 
-- [ ] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）；进展：PR #9 已落地 Go 宿主/回环/endpoint/health/stdin EOF 回收/文档统一并测试；仍缺 Node agent 自动拉起/守护/打包接线
+- [x] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）；证据：PR #9（squash `ce42836`，head `d875833`）落地 Go 宿主/回环/endpoint/health/stdin EOF 回收与文档统一；PR #13（squash `aa27cbd`，head `5883b42`）落地 Node agent 自动拉起/常驻守护/重启退避、stdin 管道生命周期、外部健康服务采纳、打包与 `test-package` smoke，66 项 Node 测试与三平台 CI 通过，独立复核 `MERGE`（P0=0/P1=0）；P2 见 jixoai/desk#15
 - [x] 2.1a 本地 API 配对鉴权：首次生成/配对码、用户级安全存储、只绑回环、轮换/撤销/权限范围、Keel 同机获取流程；验收：鉴权缺失/重放/轮换/跨进程冒用负向测试；证据：PR #9（squash `ce42836`，head `d875833`），Crockford 一次性码/TTL/限速/SHA-256 摘要/scope/rotate/revoke/SSE 关闭与 Go 测试通过；P2 见 jixoai/desk#10
 - [x] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果；证据：PR #11（squash `997b3a2`，head `b4198b7`），observe/act/snapshots/frames/SSE（window/focus/user_takeover/stop/profile_changed/error）与 Windows GDI/SendInput 后端落地，单测/边界/DPI 冒烟通过；语义节点由 3.2/3.3 Provider 提供（当前 `semantic=null`）；当前窗口/焦点事件源为轮询，WinEventHook 优化留后续
 - [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试；进展：PR #11 已实现 AI 串行所有权、用户接管低层 hook/抢占、stop/resume、所有权互斥测试；remote_viewer/user holder 的写入方（远程 viewer 接入）尚未接线
