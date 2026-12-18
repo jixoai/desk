@@ -563,6 +563,8 @@ test('engine startup failure does not stop desk-cu or close its stdin', async ()
   });
   assert.equal(engine, null);
   assert.equal(attempts, 2);
+  const discovery = await h.discover();
+  assert.equal(discovery?.health.ok, true, 'CU health must stay available after engine failure');
   assert.equal(service.baseUrl, 'http://127.0.0.1:5001');
   assert.equal(h.spawned[0].child.stdin.ended, false);
   assert.equal(h.spawned[0].child.kills.length, 0);
