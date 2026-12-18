@@ -142,7 +142,7 @@ Desk 仓库当前没有宏执行引擎（仅有 16 字节原始输入与剪贴�
 - **UIA 检测**：对监听 UIA 的应用，配置中完全禁用 UIA；不自动探测。
 - **模型 grounding**：不设 OCR fallback；由 Keel 侧 Provider 契约（归一化 bbox/动作/验证）保证可替换性。
 - **任务固定 vs 实时**：新任务立即用新版本；在跑任务固定旧版本，用户可停止/重开切换。
-- **实施前待定**：本地小视觉模型候选与评测基准、Profile 存储位置与 UI 入口、宏 DSL 最小字段集、本地 CU 服务端口/宿主细节、现有 architecture/rtc-bridge 文档状态统一。
+- **实施前待定**：本地小视觉模型候选与评测基准、Profile 存储位置与 UI 入口、宏 DSL 最小字段集、本地 CU 服务端口/启动顺序细节、现有 architecture/rtc-bridge 文档状态统一。
 - **跨仓契约**：Desk 与 Keel 需冻结一份共享的 CU contract（端点、JSON schema、token/配对、错误码、事件、版本、幂等键、截图传输）。
 
 ## 验收

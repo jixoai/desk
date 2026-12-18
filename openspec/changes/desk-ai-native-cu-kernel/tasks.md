@@ -4,7 +4,7 @@
 
 - [x] 0.1 在 `jixoai/desk#5` 记录 Owner 2026-12-18 决策、证据与范围；与 `jixoai/keel#483` 互链
 - [x] 0.2 建立 OpenSpec change `desk-ai-native-cu-kernel`（proposal/design/specs/tasks）并通过 `validate --strict`
-- [x] 0.3 独立子代理复核 change 文档；修复 P0/P1 后再次独立复核
+- [x] 0.3 独立子代理复核 change 文档；修复 P0/P1 后再次独立复核（PASS）
 - [ ] 0.4 Owner 确认定稿（摘除 `await-owner`）；定稿前不开始实现
 - [ ] 0.5 与 Keel 冻结共享 CU contract（端点、JSON schema、配对 token、错误码、事件、版本、幂等键、截图传输）；Depends on 0.4；验收：双方文档/契约测试通过
 

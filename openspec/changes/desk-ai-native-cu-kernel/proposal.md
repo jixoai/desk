@@ -34,7 +34,7 @@ Owner 2026-12-18 确定：Desk 作为 CU（Computer Use）底座，同时提供�
 
 ## Impact
 
-- 影响代码：`go/internal/bridge`、`go/internal/engine`、`go/internal/nsli`、`packages/agent/src`、`packages/shared`、`apps/fde2e-desk`（后续设置面）、`docs/`；新增本地 CU 服务（建议 Go 侧，随 agent 生命周期）、宏引擎、Profile 注册表与 Provider/动作模块。
+- 影响代码：`go/internal/bridge`、`go/internal/engine`、`go/internal/nsli`、`packages/agent/src`、`packages/shared`、`apps/fde2e-desk`（后续设置面）、`docs/`；新增本地 CU 服务（宿主定为 Go 侧，随 agent 生命周期）、宏引擎、Profile 注册表与 Provider/动作模块。
 - 新接口：本地观察/动作/事件/Profile API（含配对 token、snapshot/动作 id、事件流、错误分类）；App Profile schema；动作结果与验证结构；参数化宏 DSL。
 - 跨仓契约：Desk↔Keel CU 契约（端点/schema/token/错误码/事件/版本/幂等键/截图传输）需在实现前冻结；Keel 负责模型 Provider 调用与 Captain 编排，Desk 负责像素/语义观测、坐标、执行与验证。
 - 部署拓扑：首期 Keel 与 Desk 同一台 Windows 11 机器，本地 API 只绑定回环；远程部署另行设计安全桥。
