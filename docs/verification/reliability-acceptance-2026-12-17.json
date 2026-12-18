@@ -1,5 +1,5 @@
 {
-  "reportAt": "2026-12-18T09:50:48.159Z",
+  "reportAt": "2026-12-18T09:57:18.870Z",
   "scope": {
     "repository": "desk",
     "screenRelayForkTouched": false
@@ -27,8 +27,8 @@
         "enginePids": [
           71067
         ],
-        "samples": 16512,
-        "elapsedSeconds": 83802,
+        "samples": 16615,
+        "elapsedSeconds": 84324,
         "healthFailures": 1,
         "topologyFailures": 0
       },
@@ -69,9 +69,11 @@
   "strictHealthProbeGate": {
     "passed": false,
     "failures": [
-      "2026-12-18T06:42:58.065Z"
+      {
+        "wall": "2026-12-18T06:42:58.065Z"
+      }
     ],
-    "postEventProbeEvidence": "docs/verification/bridge-health-probe-2026-12-18.json"
+    "strictVerifierPassed": false
   },
   "originalCriteriaStatus": [
     {
@@ -81,10 +83,10 @@
         "agentPid": 80049,
         "bridgePid": 80072,
         "bridgePort": 64180,
-        "baselineToEndSeconds": 84033,
-        "sampledTopologySeconds": 83934,
+        "baselineToEndSeconds": 84424,
+        "sampledTopologySeconds": 84324,
         "firstSampleDelaySeconds": 99.218,
-        "sampleCount": 16538,
+        "sampleCount": 16615,
         "maximumSampleGapSeconds": 6.718,
         "topologyFailureSamples": 0,
         "healthProbeFailureSamples": [
@@ -112,7 +114,7 @@
       "id": 3,
       "passed": false,
       "evidence": {
-        "baselineToEndSeconds": 84033,
+        "baselineToEndSeconds": 84424,
         "logOffsetBaselineCoversWindowStart": true,
         "logFileRotations": 0,
         "engineNotReadyLines": [],

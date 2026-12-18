@@ -1,6 +1,6 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-18 17:49（Asia/Shanghai）
+更新时间为 2026-12-18 17:55（Asia/Shanghai）
 
 ## 范围与结论
 
@@ -31,7 +31,7 @@
 
 | 标准 | 当前结果 | 证据和缺口 |
 |---|---|---|
-| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 最终包窗口已观测约 6 小时 19 分，未满 24 小时 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。基线始于 2026-12-17 10:30:11 UTC，agent PID `80049`、bridge PID `80072`、bridge 端口 `64180`、engine PID `71067`、engine 端口 `18994`。4,463 个样本中 PID 与端口未变，health 和拓扑异常为零。原始记录为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`，基线为 `/tmp/desk-engine-recovery-e2e/soak-baseline-5553d82.json`。 |
+| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 最终包已观测约 23 小时 24 分，采样窗口尚未满 24 小时 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 在所有样本中保持不变，拓扑异常为零。另有一次单样本 health 探测超时，见复核补充，不改变该样本记录到的 bridge 进程与端口。完整 24 小时采样目标为首样本 `2026-12-17 10:31:50 UTC` 的次日同一时刻。原始记录为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`。 |
 | viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机 H.264、合成 HEVC/AV1 trace 通过，公网未验证 | 最终包在 agent 重启后稳定窗口的 Chrome 158 trace 为 180/180 live、connected，3840×2160，候选对 `host->host`，零 stale/stalled。摘要和原始 trace 为 `verification/desk-final-5553d82-stable-browser.json` 与同前缀 JSONL。刚重启后的另一份 trace 保留了 4 个重新协商样本，未被用于稳定窗口结论。历史双 viewer、HEVC 与 AV1 bridge/browser trace 也均含非空 pairs。本机候选对不能证明公网 NAT 穿透。 |
 | 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 尚未通过 | 最终包窗口尚未满 24 小时。watcher 会检测 agent/engine 日志文件轮转、采样断档、PID/端口变化及两类目标字符串。旧包窗口已停止并单独标记为过期，不能替代最终包证据。 |
 
@@ -132,5 +132,5 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 - 2026-12-18 09:35 UTC 时，观察窗口已覆盖约 23 小时 5 分。共 16,353 个样本，最大间隔 6.718 秒，agent PID `80049`、bridge PID `80072`、端口 `64180` 和 engine PID `71067` 均未变化。agent 与 engine 日志无轮转，目标错误增量均为零。
 - 严格运行 verifier 额外将 2026-12-18 06:42:58 UTC 的单次 bridge health 探测超时列为 issue，因此严格 verifier 当前为 failed。该样本及前后样本的 agent/bridge/engine PID、listener 端口、engine ready 状态和 token 均保持不变，前后 health 探测分别在约 5 秒后成功。故障行完整保留在原始 JSONL 中。
 - 随后以 250 ms 间隔连续做了 60 次只读 health 探测，60/60 成功，p50 约 2.0 ms、p95 约 2.5 ms、最大约 38.1 ms。记录在 `verification/bridge-health-probe-2026-12-18.json`。这不能回溯证明先前 900 ms 探测超时的瞬时原因，也不覆盖公网。
-- `.agents/e2e/audit-acceptance-criteria.mjs` 按交接中的三条原始标准分别输出结果，并把 health 探测异常单独披露。当前快照在 `verification/reliability-audit-2026-12-18-current.json`。24 小时采样尚未达到首样本加 24 小时，第一和第三项仍 pending。
+- `.agents/e2e/audit-acceptance-criteria.mjs` 按交接中的三条原始标准分别输出结果，并把 health 探测异常单独披露。当前快照在 `verification/reliability-audit-2026-12-18-current.json`。24 小时采样尚未达到首样本加 24 小时，第一和第三项仍 pending。复核脚本、agent typecheck、48 项 agent 测试及 `openspec validate --all` 于 2026-12-18 09:54 UTC 全部通过，输出见 `verification/final-audit-check-2026-12-18.txt`。
 - 截至 2026-12-18 09:48:32 UTC，最终包已观测约 23 小时 18 分，16,512 个样本。agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 未变，拓扑异常为零，最大采样间隔 6.718 秒，日志轮转与目标日志均为零。单次 health timeout 仍在严格 verifier 结果中。首样本加 24 小时目标为 2026-12-18 10:31:50 UTC，需等该时点后的新样本再审计。
