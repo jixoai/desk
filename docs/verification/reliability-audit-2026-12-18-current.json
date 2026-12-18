@@ -6,7 +6,7 @@
   },
   "baselineStartedAt": "2026-12-17T10:30:11.159Z",
   "firstSampleAt": "2026-12-17T10:31:50.377Z",
-  "observationEndedAt": "2026-12-18T09:57:14.666Z",
+  "observationEndedAt": "2026-12-18T10:18:36.274Z",
   "strictHealthProbeFailures": [
     "2026-12-18T06:42:58.065Z"
   ],
@@ -19,10 +19,10 @@
         "agentPid": 80049,
         "bridgePid": 80072,
         "bridgePort": 64180,
-        "baselineToEndSeconds": 84424,
-        "sampledTopologySeconds": 84324,
+        "baselineToEndSeconds": 85705,
+        "sampledTopologySeconds": 85606,
         "firstSampleDelaySeconds": 99.218,
-        "sampleCount": 16615,
+        "sampleCount": 16867,
         "maximumSampleGapSeconds": 6.718,
         "topologyFailureSamples": 0,
         "healthProbeFailureSamples": [
@@ -52,7 +52,7 @@
       "statement": "zero engine not ready and zero 已失联 log lines for the full 24-hour window",
       "passed": false,
       "evidence": {
-        "baselineToEndSeconds": 84424,
+        "baselineToEndSeconds": 85705,
         "logOffsetBaselineCoversWindowStart": true,
         "logFileRotations": 0,
         "engineNotReadyLines": [],

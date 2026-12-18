@@ -1,5 +1,5 @@
 {
-  "reportAt": "2026-12-18T09:57:18.870Z",
+  "reportAt": "2026-12-18T10:19:23.629Z",
   "scope": {
     "repository": "desk",
     "screenRelayForkTouched": false
@@ -27,8 +27,8 @@
         "enginePids": [
           71067
         ],
-        "samples": 16615,
-        "elapsedSeconds": 84324,
+        "samples": 16867,
+        "elapsedSeconds": 85606,
         "healthFailures": 1,
         "topologyFailures": 0
       },
@@ -83,10 +83,10 @@
         "agentPid": 80049,
         "bridgePid": 80072,
         "bridgePort": 64180,
-        "baselineToEndSeconds": 84424,
-        "sampledTopologySeconds": 84324,
+        "baselineToEndSeconds": 85705,
+        "sampledTopologySeconds": 85606,
         "firstSampleDelaySeconds": 99.218,
-        "sampleCount": 16615,
+        "sampleCount": 16867,
         "maximumSampleGapSeconds": 6.718,
         "topologyFailureSamples": 0,
         "healthProbeFailureSamples": [
@@ -114,7 +114,7 @@
       "id": 3,
       "passed": false,
       "evidence": {
-        "baselineToEndSeconds": 84424,
+        "baselineToEndSeconds": 85705,
         "logOffsetBaselineCoversWindowStart": true,
         "logFileRotations": 0,
         "engineNotReadyLines": [],
