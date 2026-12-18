@@ -84,6 +84,12 @@ func (f *fakeDesktop) VirtualBounds() desktop.Rect {
 	return desktop.Rect{X: 0, Y: 0, W: 1920, H: 1080}
 }
 func (f *fakeDesktop) Capture(rect desktop.Rect, opts desktop.CaptureOptions) (desktop.Image, error) {
+	// Mirror the real provider: capture clips to the virtual desktop and returns
+	// the clipped rectangle in Image.Bounds.
+	rect = clipTestRect(rect, f.VirtualBounds())
+	if rect.Empty() {
+		return desktop.Image{}, desktop.ErrUnavailable
+	}
 	f.mu.Lock()
 	if f.captureErr != nil {
 		err := f.captureErr
@@ -145,6 +151,29 @@ func (f *fakeDesktop) bump() {
 	f.mu.Lock()
 	f.version++
 	f.mu.Unlock()
+}
+
+func clipTestRect(rect, bounds desktop.Rect) desktop.Rect {
+	x1 := rect.X
+	if bounds.X > x1 {
+		x1 = bounds.X
+	}
+	y1 := rect.Y
+	if bounds.Y > y1 {
+		y1 = bounds.Y
+	}
+	x2 := rect.X + rect.W
+	if bounds.X+bounds.W < x2 {
+		x2 = bounds.X + bounds.W
+	}
+	y2 := rect.Y + rect.H
+	if bounds.Y+bounds.H < y2 {
+		y2 = bounds.Y + bounds.H
+	}
+	if x2 <= x1 || y2 <= y1 {
+		return desktop.Rect{}
+	}
+	return desktop.Rect{X: x1, Y: y1, W: x2 - x1, H: y2 - y1}
 }
 
 type fakeInput struct {

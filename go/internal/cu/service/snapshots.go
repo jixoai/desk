@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/secure"
@@ -269,9 +267,9 @@ type snapshotRecord struct {
 	CaptureBounds  desktop.Rect
 	Monitors       []desktop.Monitor
 	Frame          *frameMeta
-	Semantic       *cdp.Snapshot
+	Semantic       *semanticSnapshot
 	SemanticBytes  int64
-	CDPHandle      *cdp.Handle
+	Generation     *semanticGeneration
 }
 
 // snapshotStore keeps snapshots in process memory for the 30 second window.
@@ -360,15 +358,11 @@ func (s *snapshotStore) removeLocked(id string) {
 	}
 }
 
-func semanticSize(snapshot *cdp.Snapshot) int64 {
+func semanticSize(snapshot *semanticSnapshot) int64 {
 	if snapshot == nil {
 		return 0
 	}
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		return 0
-	}
-	return int64(len(raw))
+	return snapshot.size()
 }
 
 func (s *snapshotStore) get(id string) (*snapshotRecord, bool) {

@@ -694,7 +694,7 @@ func TestMetaReportsOnlyImplementedCapabilities(t *testing.T) {
 	}
 	capabilities, _ := payload["capabilities"].(map[string]any)
 	allowed := map[string]map[string]bool{
-		"observers":     {"pixel": true, "cdp": true},
+		"observers":     {"pixel": true, "cdp": true, "uia": true},
 		"backends":      {"desk_input": true, "desk_macro": true},
 		"frame_formats": {"jpeg": true, "png": true},
 	}
@@ -712,7 +712,7 @@ func TestMetaReportsOnlyImplementedCapabilities(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		observers, _ := capabilities["observers"].([]any)
-		if len(observers) != 2 || observers[0] != "pixel" || observers[1] != "cdp" {
+		if len(observers) != 3 || observers[0] != "pixel" || observers[1] != "cdp" || observers[2] != "uia" {
 			t.Fatalf("windows observers = %+v", capabilities["observers"])
 		}
 	}

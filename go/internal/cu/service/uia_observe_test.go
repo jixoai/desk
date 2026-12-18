@@ -1,0 +1,671 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jixoai/desk/go/internal/cu/auth"
+	"github.com/jixoai/desk/go/internal/cu/desktop"
+	"github.com/jixoai/desk/go/internal/cu/profile"
+	"github.com/jixoai/desk/go/internal/cu/uia"
+)
+
+// fakeServiceUIA is an injectable UIA tree source. It counts every call so the
+// negative assertions can prove that default/WeChat/unmatched Profiles never
+// touch UIA.
+type fakeServiceUIA struct {
+	mu              sync.Mutex
+	available       bool
+	tree            *uia.Tree
+	err             error
+	generation      string
+	generationErr   error
+	observeCalls    int
+	generationCalls int
+	lastRequest     uia.Request
+}
+
+func newFakeServiceUIA() *fakeServiceUIA {
+	return &fakeServiceUIA{available: true, tree: serviceUIATree(), generation: "uia_g1"}
+}
+
+func (f *fakeServiceUIA) Available() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.available
+}
+
+func (f *fakeServiceUIA) Observe(_ context.Context, req uia.Request) (*uia.Tree, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.observeCalls++
+	f.lastRequest = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.tree, nil
+}
+
+func (f *fakeServiceUIA) Generation(_ context.Context, _ uia.Handle) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.generationCalls++
+	if f.generationErr != nil {
+		return "", f.generationErr
+	}
+	return f.generation, nil
+}
+
+func (f *fakeServiceUIA) setAvailable(available bool) {
+	f.mu.Lock()
+	f.available = available
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceUIA) setErr(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceUIA) setGeneration(generation string) {
+	f.mu.Lock()
+	f.generation = generation
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceUIA) setGenerationErr(err error) {
+	f.mu.Lock()
+	f.generationErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceUIA) counts() (observe, generation int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.observeCalls, f.generationCalls
+}
+
+func (f *fakeServiceUIA) request() uia.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastRequest
+}
+
+func serviceUIATree() *uia.Tree {
+	text := "hello"
+	secret := "correct horse battery staple"
+	return &uia.Tree{
+		Root: uia.Node{Role: "window", Name: "Untitled - Notepad", States: []string{"enabled"}},
+		Nodes: []uia.Node{
+			{
+				Role: "edit", Name: "Text editor", Value: &text,
+				AutomationID: "15", ClassName: "Edit",
+				Bounds:  &uia.Rect{X: 200, Y: 150, W: 400, H: 100},
+				States:  []string{"enabled", "focusable", "focused"},
+				Actions: []string{"set_value"},
+				Depth:   1,
+			},
+			{
+				Role: "button", Name: "Save",
+				AutomationID: "1", ClassName: "Button",
+				Bounds:  &uia.Rect{X: 700, Y: 100, W: 100, H: 50},
+				States:  []string{"enabled", "focusable"},
+				Actions: []string{"invoke"},
+				Depth:   1,
+			},
+			{
+				Role: "edit", Name: "Password", Value: &secret, Sensitive: true,
+				AutomationID: "16", ClassName: "Edit",
+				Bounds:  &uia.Rect{X: 200, Y: 300, W: 200, H: 30},
+				States:  []string{"enabled", "focusable"},
+				Actions: []string{"set_value"},
+				Depth:   1,
+			},
+		},
+		Generation: "uia_g1",
+	}
+}
+
+func startUIAServer(t *testing.T, fake *fakeServiceUIA, mutate func(*Config)) (*testServer, *fakeDesktop, *fakeInput) {
+	t.Helper()
+	desktop := newFakeDesktop()
+	desktop.window.Exe = `C:\Apps\notepad.exe`
+	desktop.window.Title = "Untitled - Notepad"
+	desktop.window.Class = "Notepad"
+	input := newFakeInput(desktop)
+	s := startTestServer(t, func(config *Config) {
+		config.Desktop = desktop
+		config.Input = input
+		config.UIA = uia.Config{Source: fake}
+		if mutate != nil {
+			mutate(config)
+		}
+	})
+	return s, desktop, input
+}
+
+func installNotepadProfile(t *testing.T, s *testServer) {
+	t.Helper()
+	registry := s.server.Registry()
+	if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
+		ID:      "notepad-uia",
+		Match:   profile.Match{Exe: []string{"notepad.exe"}},
+		Observe: []string{"uia"},
+		Act:     []string{"desk_input"},
+	}, registry.CurrentRevision(), "test", "", false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func observeUIABody(taskID string) map[string]any {
+	return map[string]any{
+		"task_id": taskID,
+		"app":     map[string]any{"exe": "notepad.exe"},
+		"options": map[string]any{"frame": "file", "frame_format": "jpeg", "frame_quality": 80},
+	}
+}
+
+func TestObserveNotepadUIAProfileReturnsSemanticSnapshot(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, _ := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia"), nil)
+	if status != 200 || payload["ok"] != true {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+	profilePayload, _ := payload["profile"].(map[string]any)
+	if profilePayload["id"] != "notepad-uia" {
+		t.Fatalf("profile = %+v", profilePayload)
+	}
+	observers, _ := payload["observers"].([]any)
+	if len(observers) != 2 || observers[0] != "pixel" || observers[1] != "uia" {
+		t.Fatalf("observers = %+v", payload["observers"])
+	}
+	if payload["frame"] == nil {
+		t.Fatal("the pixel provider must remain the frame source for a uia-only profile")
+	}
+	snapshotID := payload["snapshot_id"].(string)
+	semantic, ok := payload["semantic"].(map[string]any)
+	if !ok || semantic == nil {
+		t.Fatalf("semantic = %+v", payload["semantic"])
+	}
+	if semantic["provider"] != "uia" || semantic["snapshot_id"] != snapshotID {
+		t.Fatalf("semantic header = %+v", semantic)
+	}
+	if semantic["complete"] != true || semantic["truncated"] != false {
+		t.Fatalf("complete/truncated = %+v/%+v", semantic["complete"], semantic["truncated"])
+	}
+	root, _ := semantic["root"].(map[string]any)
+	if root["ref"] != snapshotID+":e0" || root["role"] != "window" {
+		t.Fatalf("root = %+v", root)
+	}
+	elements, _ := semantic["elements"].([]any)
+	if len(elements) != 3 {
+		t.Fatalf("elements = %+v", semantic["elements"])
+	}
+	first, _ := elements[0].(map[string]any)
+	if first["ref"] != snapshotID+":e1" || first["role"] != "edit" || first["name"] != "Text editor" {
+		t.Fatalf("element[0] = %+v", first)
+	}
+	bounds, _ := first["bounds"].(map[string]any)
+	if bounds["space"] != "normalized_0_1" {
+		t.Fatalf("bounds = %+v", bounds)
+	}
+	assertBoundsFloat(t, "x", bounds["x"], 0.125)
+	assertBoundsFloat(t, "y", bounds["y"], 100.0/600.0)
+	assertBoundsFloat(t, "w", bounds["w"], 0.5)
+	assertBoundsFloat(t, "h", bounds["h"], 100.0/600.0)
+	password, _ := elements[2].(map[string]any)
+	if password["value"] != nil {
+		t.Fatalf("password value must be nil: %+v", password)
+	}
+	states, _ := password["states"].([]any)
+	foundSensitive := false
+	for _, state := range states {
+		if state == "sensitive" {
+			foundSensitive = true
+		}
+	}
+	if !foundSensitive {
+		t.Fatalf("password must be marked sensitive: %+v", states)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "correct horse battery staple") {
+		t.Fatal("secret text leaked into the observe response")
+	}
+	focus, _ := semantic["focus"].(map[string]any)
+	if focus["ref"] != snapshotID+":e1" {
+		t.Fatalf("focus = %+v", semantic["focus"])
+	}
+
+	request := fake.request()
+	if request.WindowID != 4242 || request.CaptureX != 100 || request.CaptureY != 50 ||
+		request.CaptureW != 800 || request.CaptureH != 600 {
+		t.Fatalf("UIA request = %+v", request)
+	}
+
+	status, stored, _ := s.request(t, http.MethodGet, "/cu/v1/snapshots/"+snapshotID, token, nil, nil)
+	if status != 200 {
+		t.Fatalf("snapshot = %d %+v", status, stored)
+	}
+	storedSemantic, _ := stored["semantic"].(map[string]any)
+	storedElements, _ := storedSemantic["elements"].([]any)
+	if len(storedElements) != 3 {
+		t.Fatalf("stored semantic = %+v", storedSemantic)
+	}
+	storedFirst, _ := storedElements[0].(map[string]any)
+	if storedFirst["ref"] != snapshotID+":e1" {
+		t.Fatalf("refs must stay stable within a snapshot: %+v", storedFirst)
+	}
+	if observe, _ := fake.counts(); observe != 1 {
+		t.Fatalf("UIA observe calls = %d", observe)
+	}
+}
+
+func TestObserveDefaultWechatUnmatchedAndSemanticNoneNeverProbeUIA(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, desktop, _ := startUIAServer(t, fake, nil)
+	token := s.token(t, auth.ScopeObserve)
+
+	// Unmatched application -> default profile.
+	desktop.mu.Lock()
+	desktop.window.Exe = `C:\Apps\Random.exe`
+	desktop.window.Title = "Random"
+	desktop.mu.Unlock()
+	body := observeUIABody("task-unmatched")
+	body["app"] = map[string]any{"exe": "Random.exe"}
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != 200 || payload["semantic"] != nil {
+		t.Fatalf("default observe = %d %+v", status, payload["semantic"])
+	}
+	if observe, generation := fake.counts(); observe != 0 || generation != 0 {
+		t.Fatalf("default profile probed UIA: observe=%d generation=%d", observe, generation)
+	}
+
+	// Explicit pixel-only WeChat profile.
+	registry := s.server.Registry()
+	if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
+		ID:      "wechat",
+		Match:   profile.Match{Exe: []string{"WeChat.exe"}},
+		Observe: []string{"pixel"},
+		Act:     []string{"desk_input", "desk_macro"},
+	}, registry.CurrentRevision(), "test", "", false); err != nil {
+		t.Fatal(err)
+	}
+	desktop.mu.Lock()
+	desktop.window.Exe = `C:\Apps\WeChat.exe`
+	desktop.window.Title = "微信"
+	desktop.mu.Unlock()
+	body = observeUIABody("task-wechat")
+	body["app"] = map[string]any{"exe": "WeChat.exe"}
+	status, payload, _ = s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != 200 || payload["semantic"] != nil {
+		t.Fatalf("wechat observe = %d %+v", status, payload["semantic"])
+	}
+	if profilePayload, _ := payload["profile"].(map[string]any); profilePayload["id"] != "wechat" {
+		t.Fatalf("wechat profile = %+v", payload["profile"])
+	}
+	if observe, generation := fake.counts(); observe != 0 || generation != 0 {
+		t.Fatalf("wechat profile probed UIA: observe=%d generation=%d", observe, generation)
+	}
+
+	// UIA-enabled Profile with semantic=none.
+	installNotepadProfile(t, s)
+	desktop.mu.Lock()
+	desktop.window.Exe = `C:\Apps\notepad.exe`
+	desktop.window.Title = "Untitled - Notepad"
+	desktop.mu.Unlock()
+	body = observeUIABody("task-semantic-none")
+	body["options"] = map[string]any{"frame": "none", "semantic": "none"}
+	status, payload, _ = s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != 200 || payload["semantic"] != nil {
+		t.Fatalf("semantic=none observe = %d %+v", status, payload["semantic"])
+	}
+	if observe, generation := fake.counts(); observe != 0 || generation != 0 {
+		t.Fatalf("semantic=none probed UIA: observe=%d generation=%d", observe, generation)
+	}
+}
+
+func TestObserveUIAUnavailableIsGraceful(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setAvailable(false)
+	s, _, _ := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-down"), nil)
+	if status != 200 || payload["ok"] != true {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+	if payload["semantic"] != nil {
+		t.Fatalf("semantic must be null when UIA is unavailable: %+v", payload["semantic"])
+	}
+	observers, _ := payload["observers"].([]any)
+	if len(observers) != 1 || observers[0] != "pixel" {
+		t.Fatalf("observers = %+v", payload["observers"])
+	}
+	if payload["frame"] == nil {
+		t.Fatal("the pixel frame must survive a UIA failure")
+	}
+	if observe, generation := fake.counts(); observe != 0 || generation != 0 {
+		t.Fatalf("unavailable UIA was probed: observe=%d generation=%d", observe, generation)
+	}
+}
+
+func TestObserveUIAProviderErrorDegradesToNull(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setErr(errors.New("uia provider failed"))
+	s, _, _ := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-err"), nil)
+	if status != 200 || payload["semantic"] != nil {
+		t.Fatalf("observe = %d %+v", status, payload["semantic"])
+	}
+	observers, _ := payload["observers"].([]any)
+	if len(observers) != 1 || observers[0] != "pixel" {
+		t.Fatalf("observers = %+v", payload["observers"])
+	}
+	if payload["frame"] == nil {
+		t.Fatal("the pixel frame must survive a UIA provider error")
+	}
+	if observe, _ := fake.counts(); observe != 1 {
+		t.Fatalf("UIA observe calls = %d", observe)
+	}
+}
+
+func TestActRejectsCrossSnapshotUIARef(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, input := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-ref"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	body := actBody("4c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-uia-ref", "task-uia-ref:step-1:click", snapshotID, version)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": "snap_other:e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "stale_snapshot" || details["reason"] != "stale_ref" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("cross-snapshot ref must not inject input: %d clicks", clicks)
+	}
+}
+
+func TestActRejectsStaleUIAGeneration(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, input := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-gen"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	fake.setGeneration("uia_g2")
+
+	body := actBody("5c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-uia-gen", "task-uia-gen:step-1:click", snapshotID, version)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "stale_snapshot" || details["reason"] != "semantic_generation_changed" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("stale snapshot must not inject input: %d clicks", clicks)
+	}
+}
+
+func TestActRejectsUIAWhenGenerationUnavailable(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, input := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-gen-down"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	fake.setGenerationErr(uia.ErrUnavailable)
+
+	body := actBody("6c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-uia-gen-down", "task-uia-gen-down:step-1:click", snapshotID, version)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "stale_snapshot" || details["reason"] != "semantic_generation_unavailable" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("stale snapshot must not inject input: %d clicks", clicks)
+	}
+}
+
+func TestActUIARefWithoutActionBackendIsUnsupported(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, input := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-unsupported"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	body := actBody("7c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-uia-unsupported", "task-uia-unsupported:step-1:click", snapshotID, version)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "unsupported_capability" || details["provider"] != "uia" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("unsupported ref target must not inject input: %d clicks", clicks)
+	}
+}
+
+func TestObserveUIACaptureBasisIsClippedToVirtualDesktop(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.mu.Lock()
+	fake.tree = &uia.Tree{
+		Root: uia.Node{Role: "window", Name: "Offscreen"},
+		Nodes: []uia.Node{
+			{
+				Role: "button", Name: "Visible", Bounds: &uia.Rect{X: 100, Y: 50, W: 200, H: 100},
+				States: []string{"enabled"}, Depth: 1,
+			},
+			{
+				Role: "button", Name: "Partial", Bounds: &uia.Rect{X: -50, Y: 50, W: 100, H: 100},
+				States: []string{"enabled"}, Depth: 1,
+			},
+		},
+		Generation: "uia_off",
+	}
+	fake.mu.Unlock()
+	s, windowDesktop, _ := startUIAServer(t, fake, nil)
+	windowDesktop.mu.Lock()
+	windowDesktop.window.Bounds = desktop.Rect{X: -400, Y: -300, W: 800, H: 600}
+	windowDesktop.mu.Unlock()
+	installNotepadProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-offscreen"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+	capture, _ := payload["capture_bounds"].(map[string]any)
+	if capture["x"] != float64(0) || capture["y"] != float64(0) || capture["w"] != float64(400) || capture["h"] != float64(300) {
+		t.Fatalf("capture_bounds = %+v", capture)
+	}
+	semantic, _ := payload["semantic"].(map[string]any)
+	elements, _ := semantic["elements"].([]any)
+	if len(elements) != 2 {
+		t.Fatalf("elements = %+v", elements)
+	}
+	visible, _ := elements[0].(map[string]any)
+	visibleBounds, _ := visible["bounds"].(map[string]any)
+	assertBoundsFloat(t, "x", visibleBounds["x"], 0.25)
+	assertBoundsFloat(t, "y", visibleBounds["y"], 50.0/300.0)
+	assertBoundsFloat(t, "w", visibleBounds["w"], 0.5)
+	assertBoundsFloat(t, "h", visibleBounds["h"], 100.0/300.0)
+	partial, _ := elements[1].(map[string]any)
+	partialBounds, _ := partial["bounds"].(map[string]any)
+	assertBoundsFloat(t, "x", partialBounds["x"], 0)
+	assertBoundsFloat(t, "w", partialBounds["w"], 0.125)
+	request := fake.request()
+	if request.CaptureX != 0 || request.CaptureY != 0 || request.CaptureW != 400 || request.CaptureH != 300 {
+		t.Fatalf("UIA request must use the clipped capture bounds: %+v", request)
+	}
+}
+
+func TestMetaAdvertisesUIAWithoutProbing(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, _ := startUIAServer(t, fake, nil)
+	token := s.token(t)
+	status, payload, _ := s.request(t, http.MethodGet, "/cu/v1/meta", token, nil, nil)
+	if status != 200 {
+		t.Fatalf("meta = %d %+v", status, payload)
+	}
+	capabilities, _ := payload["capabilities"].(map[string]any)
+	observers, _ := capabilities["observers"].([]any)
+	found := false
+	for _, observer := range observers {
+		if observer == "uia" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("meta observers = %+v", observers)
+	}
+	if observe, generation := fake.counts(); observe != 0 || generation != 0 {
+		t.Fatalf("meta must not probe UIA: observe=%d generation=%d", observe, generation)
+	}
+}
+
+func TestObserveResponseBudgetTrimsUIASemantic(t *testing.T) {
+	fake := newFakeServiceUIA()
+	nodes := make([]uia.Node, 0, 200)
+	for index := 0; index < 200; index++ {
+		nodes = append(nodes, uia.Node{
+			Role: "text", Name: strings.Repeat("x", 400),
+			Bounds: &uia.Rect{X: 100, Y: 50, W: 10, H: 10}, Depth: 1,
+		})
+	}
+	fake.mu.Lock()
+	fake.tree = &uia.Tree{Root: uia.Node{Role: "window", Name: "Bulk"}, Nodes: nodes, Generation: "uia_bulk"}
+	fake.mu.Unlock()
+	const limit = 8 << 10
+	s, _, _ := startUIAServer(t, fake, func(config *Config) {
+		config.MaxObserveResponseBytes = limit
+	})
+	installNotepadProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+	body := observeUIABody("task-uia-budget")
+	body["options"] = map[string]any{"frame": "none", "semantic": "auto"}
+	encoded, _ := json.Marshal(body)
+	request, _ := http.NewRequest(http.MethodPost, s.base+"/cu/v1/observe", bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Desk-CU-Contract", "1")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
+	if response.StatusCode != 200 {
+		t.Fatalf("observe = %d %s", response.StatusCode, raw)
+	}
+	if len(raw) > limit {
+		t.Fatalf("observe response = %d bytes, limit %d", len(raw), limit)
+	}
+	payload := map[string]any{}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	semantic, _ := payload["semantic"].(map[string]any)
+	if semantic == nil || semantic["truncated"] != true {
+		t.Fatalf("semantic must be trimmed and marked truncated: %+v", semantic)
+	}
+	elements, _ := semantic["elements"].([]any)
+	if len(elements) >= 200 {
+		t.Fatalf("semantic elements were not trimmed: %d", len(elements))
+	}
+}
+
+func TestSnapshotStoreEnforcesUIASemanticBudget(t *testing.T) {
+	fixed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	store := newSnapshotStore(func() time.Time { return fixed }, 3000)
+	for index := 0; index < 12; index++ {
+		store.add(&snapshotRecord{
+			ID:        fmt.Sprintf("snap-%02d", index),
+			CreatedAt: fixed,
+			Semantic: semanticFromUIA(&uia.Snapshot{
+				Provider: "uia",
+				Elements: []uia.Element{{Ref: strings.Repeat("y", 500), Role: "text"}},
+			}),
+		})
+	}
+	if store.semanticBytes > 3000 {
+		t.Fatalf("semantic bytes = %d, budget 3000", store.semanticBytes)
+	}
+	if _, ok := store.get("snap-00"); ok {
+		t.Fatal("oldest UIA snapshot must be evicted")
+	}
+	if _, ok := store.get("snap-11"); !ok {
+		t.Fatal("newest UIA snapshot must be retained")
+	}
+}

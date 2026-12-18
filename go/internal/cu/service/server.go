@@ -23,6 +23,7 @@ import (
 	"github.com/jixoai/desk/go/internal/cu/macro"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/secure"
+	"github.com/jixoai/desk/go/internal/cu/uia"
 )
 
 // Config configures the CU service host.
@@ -44,6 +45,10 @@ type Config struct {
 	// CDP configures the read-only browser semantic observer. It is lazy and
 	// is only used when a Profile's observe chain explicitly contains "cdp".
 	CDP cdp.Config
+	// UIA configures the read-only Windows UI Automation observer. It is lazy
+	// and is only used when a Profile's observe chain explicitly contains
+	// "uia"; default, WeChat and unmatched Profiles never touch COM.
+	UIA uia.Config
 	// SemanticMemoryBudget bounds the aggregate semantic bytes retained by the
 	// snapshot store. Defaults to 64 MiB and never drops below one snapshot cap.
 	SemanticMemoryBudget int64
@@ -74,6 +79,7 @@ type Server struct {
 	input        desktop.InputBackend
 	inputMonitor desktop.InputMonitor
 	cdp          *cdp.Provider
+	uia          *uia.Provider
 	snapshots    *snapshotStore
 	frames       *frameStore
 	ownership    *ownershipState
@@ -164,6 +170,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure CDP provider: %w", err)
 	}
+	uiaProvider, err := uia.New(cfg.UIA)
+	if err != nil {
+		return nil, fmt.Errorf("configure UIA provider: %w", err)
+	}
 	semanticBudget := cfg.SemanticMemoryBudget
 	if semanticBudget <= 0 {
 		semanticBudget = defaultSemanticMemoryBudget
@@ -195,6 +205,7 @@ func New(cfg Config) (*Server, error) {
 		input:        cfg.Input,
 		inputMonitor: cfg.InputMonitor,
 		cdp:          cdpProvider,
+		uia:          uiaProvider,
 		snapshots:    newSnapshotStore(now, semanticBudget),
 		frames:       newFrameStore(cudirs.FramesDir(stateDir), now),
 		ownership:    newOwnershipState(),

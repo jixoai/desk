@@ -669,10 +669,10 @@ func TestSnapshotStoreEnforcesSemanticBudget(t *testing.T) {
 		store.add(&snapshotRecord{
 			ID:        fmt.Sprintf("snap-%02d", index),
 			CreatedAt: fixed,
-			Semantic: &cdp.Snapshot{
+			Semantic: semanticFromCDP(&cdp.Snapshot{
 				Provider: "cdp",
 				Elements: []cdp.Element{{Ref: strings.Repeat("x", 500), Role: "button"}},
-			},
+			}),
 		})
 	}
 	if store.semanticBytes > 3000 {
