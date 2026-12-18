@@ -4,6 +4,7 @@ import { arch, hostname, platform, release } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BRAND, PACKAGE_NAME, type AgentHello } from '@fde2e/desk-shared';
 import { loadConfig, requireConfig } from './config.js';
+import { startCuService, type CuService } from './cu.js';
 import { claimAgentPid, daemonStatus, readPid, removePidFile, startDaemon, stopDaemon } from './daemon.js';
 import { runDoctor } from './doctor.js';
 import { checkEngine, ensureEngine, recoverEngine } from './engine.js';
@@ -126,7 +127,12 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   const config = requireConfig();
   claimAgentPid();
   process.once('exit', () => { if (readPid() === process.pid) removePidFile(); });
+  // Start CU independently of engine/bridge: an engine failure must not block
+  // or kill the CU API. The child is reaped in shutdown().
+  const cuStarting: Promise<CuService | null> = startCuService({ log })
+    .catch((error: unknown) => { log.warn('CU 服务启动失败: ' + (error as Error).message); return null; });
   const engine = await ensureEngine({ port }, log);
+  const cu = await cuStarting;
   log.info(`screen-relay 就绪: 127.0.0.1:${engine.port}${engine.token ? '（已生成 token）' : ''}`);
   const rtc = await startRtcBridge({
     enginePort: engine.port,
@@ -200,13 +206,20 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     onFatal: (message) => { log.error(message); shutdown(1); },
   });
 
+  let engineWatch: ReturnType<typeof setInterval> | undefined;
+
   function shutdown(code: number): void {
     if (stopping) return;
     stopping = true;
-    clearInterval(engineWatch);
+    if (engineWatch) clearInterval(engineWatch);
     tunnel.stop();
     rtc?.stop();
-    process.exit(code);
+    // Reap desk-cu before exiting. Its stdin pipe is the graceful path: the
+    // service exits and removes endpoint.json on EOF (SIGKILL of the agent is
+    // covered by the OS closing the pipe).
+    const finish = () => process.exit(code);
+    if (cu) void cu.stop().then(finish, finish);
+    else finish();
   }
 
   process.once('SIGINT', () => { log.info('收到 SIGINT，正在退出…'); shutdown(0); });
@@ -216,7 +229,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   // A slow status command may outlast an interval. Never let overlapping checks decide
   // the fate of the same process independently.
   let checking = false;
-  const engineWatch = setInterval(async () => {
+  engineWatch = setInterval(async () => {
     if (stopping || checking) return;
     checking = true;
     try {

@@ -87,6 +87,9 @@ try {
     ['darwin-arm64', 'desk-rtc'], ['darwin-x64', 'desk-rtc'],
     ['linux-arm64', 'desk-rtc'], ['linux-x64', 'desk-rtc'],
     ['win32-arm64', 'desk-rtc.exe'], ['win32-x64', 'desk-rtc.exe'],
+    ['darwin-arm64', 'desk-cu'], ['darwin-x64', 'desk-cu'],
+    ['linux-arm64', 'desk-cu'], ['linux-x64', 'desk-cu'],
+    ['win32-arm64', 'desk-cu.exe'], ['win32-x64', 'desk-cu.exe'],
   ];
   for (const [target, executable] of supportedTargets) {
     assert.ok(existsSync(join(packageRoot, 'bin', target, executable)), `package is missing ${target}/${executable}`);

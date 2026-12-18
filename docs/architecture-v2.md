@@ -193,9 +193,24 @@ agent 启动引擎时默认请求硬件 HEVC：
 - **父进程回收**：与 `desk-rtc` 相同的 stdin 管道看门狗。agent 以管道打开 stdin 拉起
   `desk-cu serve`；agent 退出（包括被强杀）导致 EOF，服务优雅关闭并删除发现文件。
 - **自启动策略**：不安装 Windows session 0 服务（session 0 无法采集桌面或注入输入）。
-  v1 由登录用户的 agent（或用户级登录启动项/计划任务）在交互式会话内拉起并守护；
-  崩溃由 agent 重启，重启时覆盖发现文件。本切片只提供宿主与生命周期，agent 侧的
-  拉起/守护接线属于后续任务。
+  v1 由登录用户的 agent 在交互式会话内拉起并守护。Windows 的用户级登录启动继续由
+  agent 既有安装方式负责（用户级启动项/计划任务），CU 自身不注册任何服务。
+- **agent 接线（`packages/agent/src/cu.ts`）**：`desk up`（后台模式同样走
+  `up --foreground`）在 `claimAgentPid()` 之后、engine 启动之前**并行**拉起
+  `desk-cu serve`；CU 不等待 engine/rtc 就绪，engine/bridge 启动失败或运行中退出只影响
+  各自能力，不会阻止 CU 启动；agent 整体退出时按下文规则一并回收 CU。二进制定位顺序为 `DESK_CU_BIN` → 发布包
+  `bin/<platform>-<arch>/desk-cu[.exe]` → 仓库 `go/bin/desk-cu[.exe]` → `PATH`；
+  找不到时只记一条可读 warning，`desk` 其余能力照常运行。
+- **崩溃恢复**：非预期退出从 500ms 起指数退避（上限 30s）重启，连续 8 次未恢复则停止
+  自动重启并记 error；重启后由服务自己重写 `endpoint.json`。启动或重启前先读取发现
+  文件并做 `health` 探测，健康的既有服务直接接续使用，不重复拉起。
+- **退出回收**：收到 `SIGINT`/`SIGTERM`、`desk down` 或内部 fatal 时，agent 先关闭
+  子进程 stdin（服务端优雅退出并删除发现文件），等待宽限后依次 `SIGTERM`、`SIGKILL`，
+  不留下孤儿；agent 被强杀时由 OS 关闭 stdin 管道触发同一看门狗。
+- **日志与凭据**：`desk-cu` 的 stdout/stderr 写入 `<stateDir>/cu/desk-cu.log`，写入前
+  对 Bearer token、`dcu1_` 密钥、`token=`/`secret=`/`pairing_code=` 等做脱敏。
+  子进程环境走白名单，只传路径/临时目录/`DESK_CU_*` 等必要变量，不传 relay/engine
+  token、`lan.key` 或任何 provider key。
 - **状态位置**：CU 可变状态在 `<stateDir>/cu/`（profiles、idempotency、frames、control），
   鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即 `~/.config/fde2e-desk`）。
   `control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机用户可写。

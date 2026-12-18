@@ -197,3 +197,14 @@ SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
 - viewer 的 trace 按实际采样间隔计算 fps 和码率，并记录 RTT、RTP 抖动、jitter buffer、解码耗时与桥端发帧率。首个样本没有增量时使用 null。摘要包含 p50、p95、最大值和连续停帧长度。
 - rttMs 是 ICE 候选对的往返时间，不能当作单向网络延迟。上游未提供的 networkMs、latencyMs、captureMs 和 encodeMs 保持 null。
 - 上游 screen-relay 没有 lanes 能力信息时按旧协议打开默认 H.264 流，不附加 codec 查询参数。桥不会对旧宿主宣告 HEVC 或 AV1。
+
+## 13. CU 服务不可用（desk-cu 未启动 / health 失败）
+
+- `desk logs` 出现「未找到 desk-cu」：构建 `go/bin/desk-cu`（`go -C go build ./cmd/desk-cu`）或用
+  `DESK_CU_BIN` 指向可执行文件。CU 缺失只影响 AI 观察/操作，不影响远程控制。
+- 查看发现文件 `~/.local/state/fde2e-desk/cu/endpoint.json`，再用其中的 `base_url` 请求
+  `GET /cu/v1/health`。health 失败说明文件已过期；下次 `desk up` 会覆盖，崩溃时 agent 会自动重启服务。
+- 子进程日志在 `~/.local/state/fde2e-desk/cu/desk-cu.log`（token/配对码已脱敏）。连续重启失败会
+  在 agent 日志里写 error；先修二进制或权限，再 `desk down && desk up -d`。
+- 不要给 `desk-cu` 安装 Windows 服务：session 0 无法采集桌面或注入输入。自启动只走登录用户的
+  agent（LaunchAgent / systemd user unit / 用户级启动项）。

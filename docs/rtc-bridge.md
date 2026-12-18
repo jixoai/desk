@@ -31,6 +31,10 @@ CU 服务是另一个独立二进制：
   看门狗随 agent 退出；它与 `desk-rtc` 的端口、token、生命周期状态互不复用。
 - CU 的 observe/act 不经过 viewer、relay 或本桥的 WebRTC 解码回路；远程 viewer 行为不变。
 - 两者都由登录用户会话内的 agent 拉起并守护；都不安装 session 0 Windows 服务。
+  agent 在 engine 之前**并行**启动 `desk-cu serve`，CU 不等待 engine 就绪；engine 或本桥
+  启动失败只影响各自能力，不会阻止 CU 启动。`desk-cu` 非预期退出按退避重启，重启前
+  先探测既有健康服务，避免重复拉起；agent 退出时关闭 stdin 并等待服务删除发现文件，
+  超时再升级到 `SIGTERM`/`SIGKILL`。子进程日志在 `<stateDir>/cu/desk-cu.log`（脱敏）。
 - 状态描述以 `docs/architecture-v2.md` 的「CU 服务（desk-cu）宿主与生命周期」为准。
 
 ## 桥的 HTTP 契约

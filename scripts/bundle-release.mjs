@@ -39,8 +39,9 @@ if (existsSync(join(webDist, 'index.html'))) {
   console.warn('警告: packages/web/dist 不存在，控制台将不可用（先 pnpm build）');
 }
 
-// Publish native bridge binaries for the Node platforms supported by the CLI.
-const rtcTargets = [
+// Publish native binaries (WebRTC bridge + CU service) for the Node platforms
+// supported by the CLI.
+const nativeTargets = [
   { platform: 'darwin', arch: 'arm64', goos: 'darwin', goarch: 'arm64' },
   { platform: 'darwin', arch: 'x64', goos: 'darwin', goarch: 'amd64' },
   { platform: 'linux', arch: 'arm64', goos: 'linux', goarch: 'arm64' },
@@ -60,19 +61,31 @@ const ldflags = [
   '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildCommit=' + commit,
   '-X', 'github.com/jixoai/desk/go/internal/bridge.BuildBuiltAt=' + new Date().toISOString(),
 ].join(' ');
-for (const target of rtcTargets) {
+const nativeBinaries = [
+  // Go source package -> shipped filename -> linker flags (bridge version stamp only).
+  ['./cmd/desk-rtc', 'desk-rtc', ldflags],
+  // desk-cu uses syscalls only; CGO stays disabled so cross-builds are portable.
+  ['./cmd/desk-cu', 'desk-cu', null],
+];
+for (const target of nativeTargets) {
   const targetDir = join(out, 'bin', `${target.platform}-${target.arch}`);
   mkdirSync(targetDir, { recursive: true });
-  const rtcBin = join(targetDir, `desk-rtc${target.ext ?? ''}`);
-  const built = spawnSync('go', ['-C', join(root, 'go'), 'build', '-ldflags', ldflags, '-o', rtcBin, './cmd/desk-rtc'], {
-    stdio: 'inherit',
-    env: { ...process.env, GOOS: target.goos, GOARCH: target.goarch, CGO_ENABLED: '0' },
-  });
-  if (built.error || built.status !== 0) {
-    const detail = built.error?.message ?? (built.signal ? `signal ${built.signal}` : `exit code ${built.status}`);
-    throw new Error(`desk-rtc 构建失败：${target.platform}-${target.arch} (${detail})`);
+  for (const [entry, name, linkFlags] of nativeBinaries) {
+    const binary = join(targetDir, `${name}${target.ext ?? ''}`);
+    const built = spawnSync('go', [
+      '-C', join(root, 'go'), 'build',
+      ...(linkFlags ? ['-ldflags', linkFlags] : []),
+      '-o', binary, entry,
+    ], {
+      stdio: 'inherit',
+      env: { ...process.env, GOOS: target.goos, GOARCH: target.goarch, CGO_ENABLED: '0' },
+    });
+    if (built.error || built.status !== 0) {
+      const detail = built.error?.message ?? (built.signal ? `signal ${built.signal}` : `exit code ${built.status}`);
+      throw new Error(`${name} 构建失败：${target.platform}-${target.arch} (${detail})`);
+    }
+    chmodSync(binary, 0o755);
   }
-  chmodSync(rtcBin, 0o755);
 }
 
 const pkg = {
@@ -100,4 +113,4 @@ for (const file of ['README.md', 'LICENSE']) {
 }
 for (const file of ['desk.js', 'desk-relay.js']) chmodSync(join(dist, file), 0o755);
 
-console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${rtcTargets.length} 个平台桥接二进制，依赖仅 ws）`);
+console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${nativeTargets.length * 2} 个平台二进制：desk-rtc/desk-cu，依赖仅 ws）`);
