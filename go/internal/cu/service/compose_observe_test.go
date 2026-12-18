@@ -344,7 +344,14 @@ func TestComposePartialProviderFailureIsHonest(t *testing.T) {
 		if firstPayload == nil {
 			t.Fatalf("provider_payloads = %+v", providerPayloads)
 		}
+		if providerPayloads["uia"] != nil {
+			t.Fatalf("a failed provider must not have a payload: %+v", providerPayloads)
+		}
 		assertV1SemanticMatchesFirst(t, semantic, firstPayload)
+		if semantic["all_complete"] != false || semantic["any_truncated"] != false ||
+			semantic["total_nodes_observed"] != float64(3) {
+			t.Fatalf("additive aggregates = %+v", semantic)
+		}
 	})
 
 	t.Run("cdp-fails", func(t *testing.T) {

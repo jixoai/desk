@@ -513,9 +513,11 @@ func (s *execSession) observeCapture(fields map[string]json.RawMessage, stdout i
 			"nodes_observed": semantic["nodes_observed"],
 		}
 		for _, key := range []string{
-			"generation", "composed", "providers", "generations",
-			"provider_limitations", "all_limitations", "total_nodes_observed",
-			"all_complete", "any_truncated",
+			"generation", "composed", "providers", "provider_payloads",
+			"all_elements", "roots", "focuses", "all_limitations",
+			"provider_limitations", "generations", "total_nodes_observed",
+			"all_complete", "any_truncated", "unavailable_providers",
+			"skipped_providers",
 		} {
 			if value, exists := semantic[key]; exists {
 				detailSemantic[key] = value
@@ -752,16 +754,11 @@ func semanticElements(semantic map[string]any) []map[string]any {
 	if semantic == nil {
 		return nil
 	}
-	// Composed observations keep the v1 `elements` field equal to the first
-	// contributor. The adapter additionally exposes all contributors through the
-	// additive `all_elements` list so Keel can see per-element provenance.
+	// The frozen computer-adapter contract indexes observe.capture mode=som by
+	// semantic.elements. Mixed-chain responses keep that v1 list equal to the
+	// first contributor; additive all_elements/provider_payloads are surfaced
+	// separately in detail.semantic for explicit consumption.
 	raw, _ := semantic["elements"].([]any)
-	if boolField(semantic["composed"], false) {
-		if merged, ok := semantic["all_elements"].([]any); ok && len(merged) > 0 {
-			raw = merged
-		}
-	}
-	provider := stringFieldValue(semantic["provider"])
 	elements := make([]map[string]any, 0, len(raw))
 	for index, item := range raw {
 		element, ok := item.(map[string]any)
@@ -780,8 +777,6 @@ func semanticElements(semantic map[string]any) []map[string]any {
 		}
 		if source := stringFieldValue(element["source"]); source != "" {
 			entry["source"] = source
-		} else if provider != "" {
-			entry["source"] = provider
 		}
 		elements = append(elements, entry)
 	}

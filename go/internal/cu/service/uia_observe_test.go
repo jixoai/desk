@@ -915,6 +915,25 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		if generations["cdp"] == nil || generations["uia"] == nil {
 			t.Fatalf("generations = %+v", generations)
 		}
+		secondPayload, _ := providerPayloads["cdp"].(map[string]any)
+		if secondPayload == nil {
+			t.Fatalf("provider_payloads must include the second contributor: %+v", providerPayloads)
+		}
+		if secondElements, _ := secondPayload["elements"].([]any); len(secondElements) != 2 {
+			t.Fatalf("second provider payload elements = %+v", secondPayload["elements"])
+		}
+		for _, raw := range roots {
+			root, _ := raw.(map[string]any)
+			if root["source"] != "uia" && root["source"] != "cdp" {
+				t.Fatalf("root source attribution = %+v", root)
+			}
+		}
+		for _, raw := range focuses {
+			focus, _ := raw.(map[string]any)
+			if focus["source"] != "uia" && focus["source"] != "cdp" {
+				t.Fatalf("focus source attribution = %+v", focus)
+			}
+		}
 		if semantic["total_nodes_observed"] != float64(7) || semantic["all_complete"] != true || semantic["any_truncated"] != false {
 			t.Fatalf("additive aggregate = %+v", semantic)
 		}
