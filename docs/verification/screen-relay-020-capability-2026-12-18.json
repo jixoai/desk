@@ -1,0 +1,31 @@
+{
+  "checkedAt": "2026-12-18T13:01:07Z",
+  "scope": "desk compatibility evidence only",
+  "repository": "desk",
+  "screenRelayForkTouched": false,
+  "source": "npm screen-relay@0.2.0",
+  "isolatedBuild": {
+    "platform": "darwin-arm64",
+    "binary": "/tmp/desk-upstream-engine-build/screen-relay/engine/0.2.0/relay-engine",
+    "sha256": "669f935c8b2b7ccf179a60007618c391a1a8e0c0a1768123bc5a4c05d722aa06",
+    "backendCheck": "passed",
+    "compiledBackends": [
+      "macos"
+    ]
+  },
+  "cliEvidence": {
+    "codecFlag": "absent",
+    "encoderOptions": [
+      "auto",
+      "x264",
+      "NAME"
+    ],
+    "helpOutputDoesNotAdvertiseCodecSelection": true
+  },
+  "implication": "The npm engine used by the desk package does not expose a codec-selection flag or HEVC/AV1 lane in this build. desk therefore exercises H.264 with this engine and keeps HEVC/AV1 browser coverage in the isolated synthetic bridge regression.",
+  "evidenceLimits": [
+    "This is an upstream npm engine check, not a production relay test.",
+    "It does not validate the user's local screen-relay fork.",
+    "A real HEVC/AV1 engine/browser test requires a separately published engine build with those lanes."
+  ]
+}

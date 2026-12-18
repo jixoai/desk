@@ -118,6 +118,8 @@ trace 位于 `verification/desk-current-final-package-controls.jsonl`，脚本�
 
 SafariDriver 拒绝创建会话，要求启用 Safari 的「允许远程自动化」。系统命令要求管理员密码。本轮没有输入密码，Safari 设置保持原样，Safari 测试缺失。Windows 无硬解 Chrome、M6 AV1 硬件编码、真实 screen-relay 4K HEVC/AV1 链路仍未测。
 
+额外核对了 desk 依赖的 npm `screen-relay@0.2.0`。在隔离目录按 macOS backend 重编后，`relay-engine --backend macos --check` 通过，帮助输出只有 `auto`、`x264` 和通用 encoder 名称，没有 `--codec` 选项，编译后端为 `macos`。因此本发布包使用该上游 engine 时会按 agent 的兼容逻辑回退到 H.264，HEVC/AV1 的浏览器证据仍然只代表合成 bridge 回归。机器可读证据见 `verification/screen-relay-020-capability-2026-12-18.json`。这次核对没有读取或修改用户的 screen-relay fork。
+
 OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change 仍保留 Safari/Windows 实测、重新编译 engine 后的 RTC 回归、真实 engine 的 H.265 输入/剪贴板/光标/ACK/码率控制、M6 AV1 硬件编码、fork 包发布和真实 screen-relay HEVC 浏览器画面。合成 bridge/browser 回归没有把这些任务标为完成。
 
 ## 工作区和环境状态
