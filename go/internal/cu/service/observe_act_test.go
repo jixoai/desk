@@ -145,6 +145,9 @@ type fakeInput struct {
 	mu          sync.Mutex
 	clicks      int
 	typeCalls   int
+	presses     int
+	scrolls     int
+	calls       []string
 	lastPoint   desktop.Point
 	released    int
 	blockDrag   bool
@@ -169,6 +172,7 @@ func (f *fakeInput) Click(point desktop.Point, button string, count int) error {
 	}
 	f.mu.Lock()
 	f.clicks += count
+	f.calls = append(f.calls, "click")
 	f.lastPoint = point
 	f.mu.Unlock()
 	f.desktop.bump()
@@ -183,23 +187,39 @@ func (f *fakeInput) TypeText(ctx context.Context, text string) error {
 	}
 	f.mu.Lock()
 	f.typeCalls++
+	f.calls = append(f.calls, "type_text")
 	f.mu.Unlock()
 	f.desktop.bump()
 	return nil
 }
 func (f *fakeInput) Press([]string) error {
+	f.mu.Lock()
+	f.presses++
+	f.calls = append(f.calls, "press")
+	f.mu.Unlock()
 	f.desktop.bump()
 	return nil
 }
 func (f *fakeInput) Hotkey([]string) error {
+	f.mu.Lock()
+	f.presses++
+	f.calls = append(f.calls, "hotkey")
+	f.mu.Unlock()
 	f.desktop.bump()
 	return nil
 }
 func (f *fakeInput) Scroll(desktop.Point, string, int) error {
+	f.mu.Lock()
+	f.scrolls++
+	f.calls = append(f.calls, "scroll")
+	f.mu.Unlock()
 	f.desktop.bump()
 	return nil
 }
 func (f *fakeInput) Drag(ctx context.Context, from, to desktop.Point, duration time.Duration) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, "drag")
+	f.mu.Unlock()
 	if f.blockDrag {
 		select {
 		case <-f.dragStarted:

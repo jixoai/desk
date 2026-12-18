@@ -279,6 +279,9 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if s.input.Available() {
 		backends = append(backends, "desk_input")
 	}
+	if s.desktop.Available() && s.input.Available() {
+		backends = append(backends, "desk_macro")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"contract_version": ContractVersion,
