@@ -10,8 +10,8 @@
 
 ## 1. App Capability Profile
 
-- [ ] 1.1 定义 Profile schema（match、observe、act、constraints、fallback、version）与匹配优先级；default 不含 UIA；Owner: agent；Files: `packages/shared/src`、Profile 模块；验收：schema/匹配单测（含 default 与具体 Profile 非法 UIA 链被拒、default 不探测 UIA 负向用例）；证据：`test-results/...`
-- [ ] 1.2 实现 Profile 读取/写入/版本/乐观并发/回滚与热更新；任务启动时 pin 版本、新任务用新版本；运行中不切版本；验收：单测覆盖运行中更新不影响旧任务、新任务取新版本
+- [x] 1.1 定义 Profile schema（match、observe、act、constraints、fallback、version）与匹配优先级；default 不含 UIA；Owner: agent；Files: `packages/shared/src`、Profile 模块；验收：schema/匹配单测（含 default 与具体 Profile 非法 UIA 链被拒、default 不探测 UIA 负向用例）；证据：PR #6（squash `4fabb03`），`pnpm --filter @fde2e/desk-shared test` 54 passed；P2 见 jixoai/desk#7
+- [x] 1.2 实现 Profile 读取/写入/版本/乐观并发/回滚与热更新；任务启动时 pin 版本、新任务用新版本；运行中不切版本；验收：单测覆盖运行中更新不影响旧任务、新任务取新版本（含 remove→re-add version 单调/tombstone、reload changedIds 内容比较）；证据：PR #6（squash `4fabb03`），54 passed；P2 见 jixoai/desk#7
 - [ ] 1.3 提供用户与 AI 可修改的 Profile API/入口；带审计与校验；首期内置微信/浏览器/标准 UIA/无 AX 示例；验收：CRUD/热更新/校验/审计测试
 - [ ] 1.4 存储位置与首期 UI/配置入口定稿并实现（本地配置/数据库）；验收：重启恢复/版本保留
 
