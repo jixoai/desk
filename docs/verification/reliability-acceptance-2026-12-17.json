@@ -1,5 +1,5 @@
 {
-  "reportAt": "2026-12-18T10:19:23.629Z",
+  "reportAt": "2026-12-18T12:03:56Z",
   "scope": {
     "repository": "desk",
     "screenRelayForkTouched": false
@@ -7,32 +7,47 @@
   "candidate": {
     "commit": "5553d82",
     "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
-    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e"
+    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+    "runtimeSoakWindow": {
+      "baseline": "2026-12-18T11:29:52.680Z",
+      "firstSample": "2026-12-18T11:30:17.301Z",
+      "stoppedAt": "2026-12-18T11:42:56.789Z",
+      "elapsedSeconds": 759,
+      "sampleCount": 150,
+      "status": "stopped by user before 24h"
+    }
   },
   "criteria": [
     {
       "id": 1,
       "statement": "one agent has exactly one desk-rtc and the port remains stable for the session",
-      "status": "pending_24h",
+      "status": "not_strictly_established",
       "evidence": {
-        "agentPids": [
-          80049
+        "baselineStartedAt": "2026-12-17T10:30:11.159Z",
+        "firstSampleAt": "2026-12-17T10:31:50.377Z",
+        "lastSampleAt": "2026-12-18T11:28:05.261Z",
+        "baselineToLastSampleSeconds": 89874,
+        "sampleCount": 17053,
+        "maximumSampleGapSeconds": 3227.632,
+        "largestGapSeconds": 3227.632,
+        "healthProbeFailures": [
+          {
+            "wall": "2026-12-18T06:42:58.065Z"
+          }
         ],
-        "bridgePids": [
-          80072
-        ],
-        "bridgePorts": [
-          64180
-        ],
-        "enginePids": [
-          71067
-        ],
-        "samples": 16867,
-        "elapsedSeconds": 85606,
-        "healthFailures": 1,
-        "topologyFailures": 0
+        "topologyFailureSamples": 0,
+        "logRotations": 0,
+        "engineNotReadyLines": 0,
+        "disconnectedLines": 0,
+        "interpretation": {
+          "criterion1": "not established because of the 53m47s sampling gap and no sample at first-sample+24h boundary",
+          "criterion2": "passed locally",
+          "criterion3": "passed from byte-offset scan of unrotated logs"
+        },
+        "strictVerifierPassed": false,
+        "rawJsonl": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl"
       },
-      "gap": "final package window is shorter than 24 hours"
+      "gap": "0.304s short of the strict first-sample-plus-24h boundary, followed by a monitoring-agent gap. User requested no further 24h run."
     },
     {
       "id": 2,
@@ -44,14 +59,15 @@
     {
       "id": 3,
       "statement": "zero engine not ready and zero 已失联 for 24 hours",
-      "status": "pending_24h",
+      "status": "passed_log_scan",
       "evidence": {
+        "logRotations": 0,
         "engineNotReadyLines": 0,
         "disconnectedLines": 0,
-        "logRotations": 0,
-        "sampleCoverageComplete": true
+        "fullByteOffsetIntervalScanned": true,
+        "source": "unrotated agent.log and engine.log from baseline byte offsets"
       },
-      "gap": "final package window is shorter than 24 hours"
+      "gap": "log scan passed. This does not repair criterion 1 sample continuity."
     }
   ],
   "reliabilityAccepted": false,
@@ -67,12 +83,8 @@
     "real screen-relay 4K HEVC/AV1 browser path not tested"
   ],
   "strictHealthProbeGate": {
-    "passed": false,
-    "failures": [
-      {
-        "wall": "2026-12-18T06:42:58.065Z"
-      }
-    ],
+    "passed": true,
+    "failures": [],
     "strictVerifierPassed": false
   },
   "originalCriteriaStatus": [
@@ -83,15 +95,13 @@
         "agentPid": 80049,
         "bridgePid": 80072,
         "bridgePort": 64180,
-        "baselineToEndSeconds": 85705,
-        "sampledTopologySeconds": 85606,
-        "firstSampleDelaySeconds": 99.218,
-        "sampleCount": 16867,
-        "maximumSampleGapSeconds": 6.718,
+        "baselineToEndSeconds": 397,
+        "sampledTopologySeconds": 372,
+        "firstSampleDelaySeconds": 24.621,
+        "sampleCount": 74,
+        "maximumSampleGapSeconds": 5.106,
         "topologyFailureSamples": 0,
-        "healthProbeFailureSamples": [
-          "2026-12-18T06:42:58.065Z"
-        ]
+        "healthProbeFailureSamples": []
       }
     },
     {
@@ -114,7 +124,7 @@
       "id": 3,
       "passed": false,
       "evidence": {
-        "baselineToEndSeconds": 85705,
+        "baselineToEndSeconds": 397,
         "logOffsetBaselineCoversWindowStart": true,
         "logFileRotations": 0,
         "engineNotReadyLines": [],
@@ -122,5 +132,38 @@
         "sampleCoverageComplete": true
       }
     }
-  ]
+  ],
+  "previousFinalCandidateWindow": {
+    "baselineStartedAt": "2026-12-17T10:30:11.159Z",
+    "firstSampleAt": "2026-12-17T10:31:50.377Z",
+    "lastSampleAt": "2026-12-18T11:28:05.261Z",
+    "baselineToLastSampleSeconds": 89874,
+    "sampleCount": 17053,
+    "maximumSampleGapSeconds": 3227.632,
+    "largestGapSeconds": 3227.632,
+    "healthProbeFailures": [
+      {
+        "wall": "2026-12-18T06:42:58.065Z"
+      }
+    ],
+    "topologyFailureSamples": 0,
+    "logRotations": 0,
+    "engineNotReadyLines": 0,
+    "disconnectedLines": 0,
+    "interpretation": {
+      "criterion1": "strong positive evidence. The longest continuous topology segment was 86399.696s, 0.304s below 24h. A 53m47s monitoring-agent gap followed. User attributed the gap to the monitoring side and requested stopping further 24h monitoring. Strict acceptance remains not established.",
+      "criterion2": "passed locally",
+      "criterion3": "passed from byte-offset scan of unrotated logs"
+    },
+    "strictVerifierPassed": false,
+    "rawJsonl": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl"
+  },
+  "userRequestedStopOfFurther24hMonitoring": true,
+  "stopDecision": {
+    "userRequested": true,
+    "watcherStopped": true,
+    "isolatedDeskAgentStopped": true,
+    "isolatedScreenRelayEngineStopped": true
+  },
+  "decision": "User-directed stop. Report strong positive local evidence and preserve the strict acceptance gap."
 }

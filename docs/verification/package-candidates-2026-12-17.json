@@ -85,14 +85,26 @@
     "packageSmoke": "verification/package-smoke-5553d82-2026-12-17.txt",
     "browserEvidence": "verification/desk-final-5553d82-stable-browser.json",
     "runtimeSoak": {
-      "baselineStartedAt": "2026-12-17T10:30:11.159Z",
-      "firstSampleAt": "2026-12-17T10:31:50.377Z",
-      "watcher": "Rex window 5553d82 24h runtime watcher",
+      "baselineStartedAt": "2026-12-18T11:29:52.680Z",
+      "firstSampleAt": "2026-12-18T11:30:17.301Z",
+      "watcher": "Rex window 5553d82 clean 24h watcher 20261218",
       "sampleIntervalSeconds": 5,
-      "output": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl",
-      "expectedFullSampleWindowAt": "2026-12-18T10:31:50.377Z",
+      "output": "/tmp/desk-engine-recovery-e2e/5553d82-clean-24h-20261218.jsonl",
+      "baseline": "/tmp/desk-engine-recovery-e2e/soak-baseline-5553d82-clean24.json",
+      "expectedFullSampleWindowAt": "2026-12-19T11:30:17.301Z",
       "currentSummary": "verification/soak-5553d82-package-current.json",
-      "reliabilityAudit": "verification/reliability-audit-2026-12-18-current.json"
+      "status": "in progress, fresh window after excluding superseded gap"
     }
+  },
+  "superseded5553d82Soak": {
+    "packageSha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+    "baselineStartedAt": "2026-12-17T10:30:11.159Z",
+    "firstSampleAt": "2026-12-17T10:31:50.377Z",
+    "boundarySampleAt": "2026-12-18T10:31:50.073Z",
+    "sampledSpanSeconds": 86400,
+    "gapBeforeSupplementalSamplingSeconds": 3227.632,
+    "strictHealthTimeoutAt": "2026-12-18T06:42:58.065Z",
+    "status": "superseded. The watcher stopped before a sample at firstSampleAt + 24h, and supplemental sampling resumed after a 53m47s gap. Do not count this as a continuous 24h soak.",
+    "evidence": "verification/reliability-audit-2026-12-18-current.json"
   }
 }

@@ -1,0 +1,192 @@
+{
+  "updatedAt": "2026-12-18T11:55:01.446Z",
+  "scope": "desk only. User-directed monitoring stop honored. screen-relay fork untouched.",
+  "candidate": {
+    "commit": "5553d82",
+    "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e"
+  },
+  "acceptance": {
+    "reliabilityAccepted": false,
+    "reason": "criterion 1 is not established continuously across a gap-free 24h topology sample window. Strict runtime verifier also flags one transient 900ms bridge health probe timeout. Do not claim reliability acceptance passed."
+  },
+  "firstWindow": {
+    "baselineStartedAt": "2026-12-17T10:30:11.159Z",
+    "firstSampleAt": "2026-12-17T10:31:50.377Z",
+    "lastSampleAt": "2026-12-18T11:28:05.261Z",
+    "baselineToLastSampleSeconds": 89874,
+    "sampleCount": 17053,
+    "maximumSampleGapSeconds": 3227.632,
+    "largestGapSeconds": 3227.632,
+    "healthProbeFailures": [
+      {
+        "wall": "2026-12-18T06:42:58.065Z"
+      }
+    ],
+    "topologyFailureSamples": 0,
+    "logRotations": 0,
+    "engineNotReadyLines": 0,
+    "disconnectedLines": 0,
+    "interpretation": {
+      "criterion1": "not established because of the 53m47s sampling gap and no sample at first-sample+24h boundary",
+      "criterion2": "passed locally",
+      "criterion3": "passed from byte-offset scan of unrotated logs"
+    },
+    "strictVerifierPassed": false,
+    "rawJsonl": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl"
+  },
+  "secondWindow": {
+    "baselineStartedAt": "2026-12-18T11:29:52.680Z",
+    "firstSampleAt": "2026-12-18T11:30:17.301Z",
+    "stoppedAt": "2026-12-18T11:42:56.789Z",
+    "elapsedSeconds": 759,
+    "sampleCount": 150,
+    "maximumSampleGapSeconds": 5.112,
+    "userRequestedStop": true,
+    "passed24h": false,
+    "healthFailures": 0,
+    "issues": 0,
+    "agentPids": [
+      80049
+    ],
+    "bridgePids": [
+      80072
+    ],
+    "bridgePorts": [
+      64180
+    ],
+    "agentLogRotations": 0,
+    "engineLogRotations": 0,
+    "engineNotReadyLines": 0,
+    "disconnectedLines": 0
+  },
+  "originalCriteriaFirstWindow": [
+    {
+      "id": 1,
+      "statement": "one agent has exactly one desk-rtc child and the bridge PID/port stay fixed",
+      "passed": false,
+      "evidence": {
+        "agentPid": 80049,
+        "bridgePid": 80072,
+        "bridgePort": 64180,
+        "baselineToEndSeconds": 89874,
+        "sampledTopologySeconds": 89775,
+        "firstSampleDelaySeconds": 99.218,
+        "sampleCount": 17053,
+        "maximumSampleGapSeconds": 3227.632,
+        "topologyFailureSamples": 0,
+        "healthProbeFailureSamples": [
+          "2026-12-18T06:42:58.065Z"
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "statement": "viewer trace contains rtc-live, peerConnection connected, and non-empty pairs",
+      "passed": true,
+      "evidence": {
+        "packageSha256Matches": true,
+        "samples": 180,
+        "liveSamples": 180,
+        "connectedSamples": 180,
+        "pairs": [
+          "host->host"
+        ],
+        "resolutions": [
+          "3840x2160"
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "statement": "zero engine not ready and zero 已失联 log lines for the full 24-hour window",
+      "passed": true,
+      "evidence": {
+        "baselineToEndSeconds": 89874,
+        "logBaselineComplete": true,
+        "baselineLogByteOffsets": {
+          "agent": 3305,
+          "engine": 648
+        },
+        "logFileRotations": 0,
+        "engineNotReadyLines": [],
+        "disconnectedLines": [],
+        "processSampleCoverageComplete": false
+      }
+    }
+  ],
+  "originalCriteriaStoppedWindow": [
+    {
+      "id": 1,
+      "statement": "one agent has exactly one desk-rtc child and the bridge PID/port stay fixed",
+      "passed": false,
+      "evidence": {
+        "agentPid": 80049,
+        "bridgePid": 80072,
+        "bridgePort": 64180,
+        "baselineToEndSeconds": 784,
+        "sampledTopologySeconds": 759,
+        "firstSampleDelaySeconds": 24.621,
+        "sampleCount": 150,
+        "maximumSampleGapSeconds": 5.112,
+        "topologyFailureSamples": 0,
+        "healthProbeFailureSamples": []
+      }
+    },
+    {
+      "id": 2,
+      "statement": "viewer trace contains rtc-live, peerConnection connected, and non-empty pairs",
+      "passed": true,
+      "evidence": {
+        "packageSha256Matches": true,
+        "samples": 180,
+        "liveSamples": 180,
+        "connectedSamples": 180,
+        "pairs": [
+          "host->host"
+        ],
+        "resolutions": [
+          "3840x2160"
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "statement": "zero engine not ready and zero 已失联 log lines for the full 24-hour window",
+      "passed": false,
+      "evidence": {
+        "baselineToEndSeconds": 784,
+        "logBaselineComplete": true,
+        "baselineLogByteOffsets": {
+          "agent": 3305,
+          "engine": 648
+        },
+        "logFileRotations": 0,
+        "engineNotReadyLines": [],
+        "disconnectedLines": [],
+        "processSampleCoverageComplete": true
+      }
+    }
+  ],
+  "additionalHealthProbe": {
+    "failureAt": "2026-12-18T06:42:58.065Z",
+    "agentBridgeEnginePidStable": true,
+    "bridgePortStable": true,
+    "engineStateReady": true,
+    "healthAfter60of60": true,
+    "followupProbe": "verification/bridge-health-probe-2026-12-18.json"
+  },
+  "publicRelay": {
+    "health": "HTTP 200",
+    "browserWebRTC": "unverified",
+    "credentialsUsed": false
+  },
+  "hardwareAndCompatibilityGaps": [
+    "Safari browser automation not performed",
+    "Windows Chrome without hardware decode not measured",
+    "M6 AV1 hardware encoding not measured",
+    "production/public NAT/TURN WebRTC not verified",
+    "real screen-relay 4K HEVC/AV1 control chain not verified"
+  ],
+  "decision": "No further 24h monitoring was performed after the user explicitly requested stopping it."
+}

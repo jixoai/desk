@@ -4,11 +4,11 @@
     "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
     "buildCommit": "5553d82"
   },
-  "observationStartedAt": "2026-12-17T10:31:50.377Z",
-  "observationEndedAt": "2026-12-18T10:18:36.274Z",
-  "elapsedSeconds": 85606,
-  "sampleCount": 16867,
-  "maximumSampleGapSeconds": 6.718,
+  "observationStartedAt": "2026-12-18T11:30:17.301Z",
+  "observationEndedAt": "2026-12-18T11:42:56.789Z",
+  "elapsedSeconds": 759,
+  "sampleCount": 150,
+  "maximumSampleGapSeconds": 5.112,
   "agentPids": [
     80049
   ],
@@ -28,8 +28,8 @@
   "engineStates": [
     "ready"
   ],
-  "failedHealthSamples": 1,
-  "issueSamples": 1,
+  "failedHealthSamples": 0,
+  "issueSamples": 0,
   "agentLogRotations": 0,
   "engineLogRotations": 0,
   "engineNotReadyLines": 0,
@@ -38,7 +38,7 @@
   "meets24HourWindow": false,
   "sampleCoverageComplete": true,
   "baseline": {
-    "startedAt": "2026-12-17T10:30:11.159Z",
+    "startedAt": "2026-12-18T11:29:52.680Z",
     "windowSeconds": 86400,
     "package": {
       "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",

@@ -50,6 +50,7 @@ while(Date.now()-started<Number(duration)*1000&&!existsSync(root+'/'+run+'.stop'
  const wall=new Date().toISOString();
  const processes=processRows();
  const engineBridges=processes.filter(p=>/desk-rtc/.test(p.comm+' '+p.args)&&new RegExp('(?:^|\\s)--engine-port\\s+'+enginePort+'(?:\\s|$)').test(p.args)).map(p=>({pid:p.pid,ppid:p.ppid,port:listenerPort(p.pid)}));
+ const agentRtcChildren=processes.filter(p=>p.ppid===parent&&/desk-rtc/.test(p.comm+' '+p.args)).map(p=>({pid:p.pid,args:p.args,port:listenerPort(p.pid)}));
  const children=engineBridges.filter(p=>p.ppid===parent).map(p=>({pid:p.pid,port:p.port}));
  let session=null,sessionError=null;
  try{session=JSON.parse(readFileSync(sessionFile,'utf8'));}catch(error){sessionError=error.message;}
@@ -60,10 +61,10 @@ while(Date.now()-started<Number(duration)*1000&&!existsSync(root+'/'+run+'.stop'
  const bridge=children[0];
  if(bridge?.port)try{const response=await fetch('http://127.0.0.1:'+bridge.port+'/healthz',{signal:AbortSignal.timeout(900)});health=response.ok&&(await response.json()).ok===true;}catch{}
  const logs=[readLog(agentLog),readLog(engineLog)];
- const row={wall,parent,children,engineBridges,engine:{pid:enginePid,state:session?.state??null,port:session?.port??null,tokenSha256:tokenHash,sessionError},health,logs,
+ const row={wall,parent,agentRtcChildren,children,engineBridges,engine:{pid:enginePid,state:session?.state??null,port:session?.port??null,tokenSha256:tokenHash,sessionError},health,logs,
   changes:{bridgePid:lastBridgePid!==null&&bridge?.pid!==lastBridgePid,bridgePort:lastBridgePort!==null&&bridge?.port!==lastBridgePort,
    enginePid:lastEnginePid!==null&&enginePid!==lastEnginePid,token:lastTokenHash!==null&&tokenHash!==lastTokenHash}};
- row.issue=!health||children.length!==1||engineBridges.length!==1||engineBridges[0]?.pid!==bridge?.pid||engineBridges[0]?.ppid!==parent;
+ row.issue=!health||agentRtcChildren.length!==1||agentRtcChildren[0]?.pid!==bridge?.pid||children.length!==1||engineBridges.length!==1||engineBridges[0]?.pid!==bridge?.pid||engineBridges[0]?.ppid!==parent;
  appendFileSync(watchPath,JSON.stringify(row)+String.fromCharCode(10));
  lastBridgePid=bridge?.pid??null;lastBridgePort=bridge?.port??null;lastEnginePid=enginePid;lastTokenHash=tokenHash;
  await delay(5000);

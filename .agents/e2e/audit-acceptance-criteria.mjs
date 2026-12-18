@@ -29,6 +29,10 @@ const topologyFailures = rows.filter(row => row.parent !== baseline.agent?.pid |
   row.engine.state !== 'ready').map(row => row.wall);
 const logRows = rows.flatMap(row => row.logs.map(log => ({wall:row.wall, ...log})));
 const rotations = logRows.filter(log => log.rotated || log.missing);
+const expectedLogPaths = [baseline.agent?.path, baseline.engine?.path].filter(Boolean);
+const observedLogPaths = new Set(logRows.map(log => log.path));
+const logBaselineComplete = expectedLogPaths.length === 2 && expectedLogPaths.every(path =>
+  observedLogPaths.has(path) && logRows.filter(log => log.path === path).every(log => !log.missing && !log.rotated));
 const engineNotReadyLines = logRows.filter(log => log.engineNotReady > 0)
   .map(log => ({wall:log.wall, path:log.path, count:log.engineNotReady}));
 const disconnectedLines = logRows.filter(log => log.disconnected > 0)
@@ -80,15 +84,16 @@ const criteria = [
   {
     id: 3,
     statement: 'zero engine not ready and zero 已失联 log lines for the full 24-hour window',
-    passed: baselineToEndSeconds >= 86_400 && coverageComplete && rotations.length === 0 &&
+    passed: baselineToEndSeconds >= 86_400 && logBaselineComplete && rotations.length === 0 &&
       engineNotReadyLines.length === 0 && disconnectedLines.length === 0,
     evidence: {
       baselineToEndSeconds: Math.round(baselineToEndSeconds),
-      logOffsetBaselineCoversWindowStart: true,
+      logBaselineComplete,
+      baselineLogByteOffsets: {agent:baseline.agent?.byteOffset ?? null, engine:baseline.engine?.byteOffset ?? null},
       logFileRotations: rotations.length,
       engineNotReadyLines,
       disconnectedLines,
-      sampleCoverageComplete: coverageComplete,
+      processSampleCoverageComplete: coverageComplete,
     },
   },
 ];

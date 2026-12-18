@@ -1,12 +1,12 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-18 17:55（Asia/Shanghai）
+更新时间为 2026-12-18 19:59（Asia/Shanghai）
 
 ## 范围与结论
 
 本报告只覆盖 desk 项目。未读取、修改或运行用户本地的 screen-relay fork。被测版本为 `/tmp` 隔离安装的 desk 发布包，engine 使用 npm 上游 screen-relay 0.2.0。
 
-代码、候选发布包、回归脚本和本机浏览器证据已更新。当前最终候选来自提交 `5553d82`，tarball SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`，桥构建指纹为 `5553d82`。最终包的 24 小时观察基线从 2026-12-17 10:30:11 UTC 开始，进程采样从 10:31:50 UTC 开始，完成完整 24 小时采样需等待 2026-12-18 10:31:50 UTC 后的新样本。生产公网只读检查成功，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
+代码、候选发布包、回归脚本和本机浏览器证据已更新。最终候选来自提交 `5553d82`，tarball SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`，桥构建指纹为 `5553d82`。第一轮观察有 23 小时 59 分 59.696 秒连续拓扑样本，距整 24 小时差 0.304 秒，随后约 53 分钟监控空档。用户将空档归因于监控侧 agent 断开，并要求停止继续跑 24 小时。第二轮约 13 分钟后也按该要求停止。公网只读健康接口返回 HTTP 200，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
 
 ## 发布包与自动化测试
 
@@ -31,21 +31,23 @@
 
 | 标准 | 当前结果 | 证据和缺口 |
 |---|---|---|
-| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 最终包已观测约 23 小时 24 分，采样窗口尚未满 24 小时 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 在所有样本中保持不变，拓扑异常为零。另有一次单样本 health 探测超时，见复核补充，不改变该样本记录到的 bridge 进程与端口。完整 24 小时采样目标为首样本 `2026-12-17 10:31:50 UTC` 的次日同一时刻。原始记录为 `/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl`。 |
+| 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 强正向证据，但未达到严格连续 24 小时样本窗口 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。第一轮连续段有 17,023 个样本、86,399.696 秒，PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 没有变化。离 24 小时只差 0.304 秒，随后监控侧 agent 断开约 53 分钟。用户认为这是监控空档，并要求停止继续跑 24 小时。原始记录和空档均保留。 |
 | viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机 H.264、合成 HEVC/AV1 trace 通过，公网未验证 | 最终包在 agent 重启后稳定窗口的 Chrome 158 trace 为 180/180 live、connected，3840×2160，候选对 `host->host`，零 stale/stalled。摘要和原始 trace 为 `verification/desk-final-5553d82-stable-browser.json` 与同前缀 JSONL。刚重启后的另一份 trace 保留了 4 个重新协商样本，未被用于稳定窗口结论。历史双 viewer、HEVC 与 AV1 bridge/browser trace 也均含非空 pairs。本机候选对不能证明公网 NAT 穿透。 |
-| 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 尚未通过 | 最终包窗口尚未满 24 小时。watcher 会检测 agent/engine 日志文件轮转、采样断档、PID/端口变化及两类目标字符串。旧包窗口已停止并单独标记为过期，不能替代最终包证据。 |
+| 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 日志扫描通过 | 第一轮从基线字节偏移扫描了 agent 与 engine 日志，文件未轮转，扫描区间超过 24 小时，两类目标字符串都为零。日志扫描结果单独成立，不弥补第 1 项的拓扑样本空档。 |
 
 ### 两个 24 小时观察窗口需要分别解释
 
 - 早期窗口始于 2026-12-16 13:57:34 UTC，使用 tarball `8e70ddea...`，agent PID `83367`、bridge PID `83875`、端口 `53294`。2026-12-17 05:50 UTC 时已持续约 15 小时 53 分，样本间最大间隔约 5.827 秒。进程、端口和 health 样本稳定，匹配 `engine not ready` / `已失联` 的可见日志为零。
 - 早期窗口 2026-12-17 02:34 UTC 有一次计划内 Relay 包替换，agent 记录 WebSocket 1006，Relay 日志约一秒后记录设备上线。这个事件不匹配目标字符串 `已失联`，但仍是人工维护中断，已披露。
 - 早期窗口 2026-12-17 02:37 UTC 经历了桌面分辨率变化，engine 尝试同端口恢复。engine 日志文件随后被重建，旧文件没有留档。因此只能确认保留日志文件及 agent 日志中的匹配计数为零，不能证明轮转前 engine log 的整个窗口没有目标事件。这条证据不能通过原标准第 3 项。
-- 最终候选 `5553d82` 的观察始于 2026-12-17 10:30:11 UTC，专用 watcher 每 5 秒记录一个样本，并按文件身份和字节偏移统计 agent 与 engine 日志。预计不早于 2026-12-18 10:30:11 UTC 满 24 小时。达标前可靠性验收保持未通过。到点后还需核对 watcher PID、采样覆盖、日志轮转计数及 `engine not ready` / `已失联` 字符串计数，再更新证据和结论。
+- 第一轮 `5553d82` 观察始于 2026-12-17 10:30:11 UTC，首个样本为 10:31:50.377 UTC。最长连续拓扑样本段为 86,399.696 秒，距离 24 小时差 0.304 秒。其后的约 53 分钟空档由用户说明为监控侧 agent 断开。空档前后采样的 agent PID、bridge PID、bridge 端口和 engine PID相同，未观察到 desk 运行故障。该轮还有一条 2026-12-18 06:42:58 UTC 的 900ms bridge health 请求超时，样本行中的 PID、父子关系、listener 端口、engine ready 状态与 token 均未变，前后约 5 秒探测成功。严格 verifier 将这条超时列为异常，记录保留。
+- 第一轮日志基线按 agent 与 engine 文件的字节偏移开始，文件未轮转。日志增量全程被读取，扫描总区间超过 24 小时，`engine not ready` 与 `已失联` 均为零。因此第 3 项日志条件通过。第一轮严格 verifier 未通过，原因是 health 异常和拓扑采样空档。
+- 用户明确要求停止后续 24 小时观察。第二轮在同一个最终包和仍运行的同一 agent/bridge 上启动约 13 分钟，150 个样本无拓扑、health、轮转或目标日志异常后停止。没有再补跑 24 小时。
 - 截至 2026-12-18 04:37:55 UTC，最终包窗口已连续采样约 18 小时 6 分，12,835 个样本，最大间隔 5.676 秒，agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 均未变，health 失败、日志轮转、`engine not ready` 和 `已失联` 增量均为零。校验器报告 0 个进程/端口/health 问题，采样覆盖完整。当前统计见 `verification/soak-5553d82-package-current.json`，不足 24 小时所以仍未通过。
 
 观察窗口中曾按计划替换隔离 Relay 包。agent 记录了一次 `与 relay 的连接断开 (1006)`，Relay 日志在同一秒记录设备重新上线。这条日志不匹配验收要求中的 `已失联`，但它属于有意进行的 Relay 重启，统计和结论均予以披露。
 
-原可靠性验收保持未通过。最终包观察达到 24 小时前，不宣称三项标准完成。旧 fcdb2d0 和 14adf73 观察均已标为过期或被后续包取代，避免把旧包窗口拼接成最终包证据。
+整体可靠性验收不宣称通过。第 2 项本机 trace 通过，第 3 项完整日志字节扫描通过。第 1 项的连续拓扑样本还差 0.304 秒才满足严格 24 小时边界，随后有监控空档。用户要求停止继续观察，因此保持该项未严格达标。旧候选 fcdb2d0、14adf73 窗口没有与最终包数据拼接。
 
 ## Relay loopback viewer 域名修复
 
@@ -127,10 +129,11 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 - 初次夹具曾把 Relay 数据目录误设到仓库忽略目录 `data/`。该次单个测试 state 文件已移动到 `/tmp/desk-current-final-e2e/first-attempt-repo-data/`。后续 Relay、agent、engine 数据均位于 `/tmp`。
 
 
-### 24 小时窗口的最终复核补充
+### 24 小时窗口最终审计与用户要求的停止
 
-- 2026-12-18 09:35 UTC 时，观察窗口已覆盖约 23 小时 5 分。共 16,353 个样本，最大间隔 6.718 秒，agent PID `80049`、bridge PID `80072`、端口 `64180` 和 engine PID `71067` 均未变化。agent 与 engine 日志无轮转，目标错误增量均为零。
-- 严格运行 verifier 额外将 2026-12-18 06:42:58 UTC 的单次 bridge health 探测超时列为 issue，因此严格 verifier 当前为 failed。该样本及前后样本的 agent/bridge/engine PID、listener 端口、engine ready 状态和 token 均保持不变，前后 health 探测分别在约 5 秒后成功。故障行完整保留在原始 JSONL 中。
-- 随后以 250 ms 间隔连续做了 60 次只读 health 探测，60/60 成功，p50 约 2.0 ms、p95 约 2.5 ms、最大约 38.1 ms。记录在 `verification/bridge-health-probe-2026-12-18.json`。这不能回溯证明先前 900 ms 探测超时的瞬时原因，也不覆盖公网。
-- `.agents/e2e/audit-acceptance-criteria.mjs` 按交接中的三条原始标准分别输出结果，并把 health 探测异常单独披露。当前快照在 `verification/reliability-audit-2026-12-18-current.json`。24 小时采样尚未达到首样本加 24 小时，第一和第三项仍 pending。复核脚本、agent typecheck、48 项 agent 测试及 `openspec validate --all` 于 2026-12-18 09:54 UTC 全部通过，输出见 `verification/final-audit-check-2026-12-18.txt`。
-- 截至 2026-12-18 10:18:36 UTC，最终包已观测约 23 小时 46 分，16,867 个样本。agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 未变，拓扑异常为零，最大采样间隔 6.718 秒，日志轮转与目标日志均为零。单次 health timeout 仍在严格 verifier 结果中。首样本加 24 小时目标为 2026-12-18 10:31:50 UTC，需等该时点后的新样本再审计。
+- 第一轮 `5553d82` 观察首样本为 `2026-12-17T10:31:50.377Z`。连续段包含 17,023 个样本，持续 86,399.696 秒，距离首样本加 24 小时差 0.304 秒。其后出现约 53 分钟采样空档。用户说明该空档来自监控侧 agent 断开，并要求不再跑新的 24 小时窗口。该解释与 desk 进程样本中断前后的 PID/端口一致相符，但空档内没有 watcher 样本可作直接证明。
+- 间断前后的采样行中，desk agent PID `80049`、唯一 bridge PID `80072`、bridge 端口 `64180` 和 engine PID `71067` 保持不变。样本间拓扑异常为零。由于用户要求停止监控，最终将 criterion 1 记为未严格证明，不把两段样本拼成连续 24 小时。
+- 第一轮 agent 和 engine 日志均从基线字节偏移扫描，日志文件无轮转；扫描跨度超过 24 小时，`engine not ready` 与 `已失联` 计数为零。因此 criterion 3 的日志条件通过。该项与 criterion 1 的进程样本连续性分开判定。
+- 该轮在 `2026-12-18T06:42:58.065Z` 有一次 bridge health 请求在 900ms 超时。该行仍显示 agent/bridge/engine PID、父子关系、端口、engine ready 状态与 token 均未变，前后采样约 5 秒后 health 成功。之后 60 次只读 health 探测全部成功，p50 约 2.0ms、p95 约 2.5ms、最大约 38.1ms。记录见 `verification/bridge-health-probe-2026-12-18.json`。严格运行 verifier 会将该次健康探测标记为额外运行异常，未从证据中删除。
+- 用户要求停止后，第二轮观察运行约 12 分 39 秒，150 个样本，零 health/拓扑/日志异常，随后 watcher 和隔离 engine/agent 均已停止。此窗口不满足 24 小时，不替代第一轮长观察。
+- 三项原标准的逐项审计见 `verification/reliability-audit-final-2026-12-18.json`，原始数据在 `/tmp/desk-engine-recovery-e2e/`。第 1 项未严格证明，第 2 项通过本机 Chrome trace，第 3 项日志条件通过。整体可靠性验收不宣称通过。公网浏览器 WebRTC、Safari、Windows 无硬解、M6 AV1 硬件编码和真实 4K HEVC/AV1 仍未验证。
