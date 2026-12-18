@@ -209,15 +209,15 @@ func (r *Registry) Reload() (ChangeEvent, bool, error) {
 
 // UpsertApp creates or replaces an application profile. ensure compares
 // semantic content and returns changed=false without a new revision on a no-op.
-func (r *Registry) UpsertApp(draft AppProfileDraft, expectedRevision int, actor, note string, ensure bool) (AppProfile, bool, error) {
+func (r *Registry) UpsertApp(draft AppProfileDraft, expectedRevision int, actor, note string, ensure bool) (AppProfile, int, bool, error) {
 	if err := ValidateAppDraft(draft); err != nil {
-		return AppProfile{}, false, err
+		return AppProfile{}, 0, false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	actor, note, err := r.prepareWrite(expectedRevision, actor, note)
 	if err != nil {
-		return AppProfile{}, false, err
+		return AppProfile{}, 0, false, err
 	}
 
 	next := r.document.Clone()
@@ -233,7 +233,7 @@ func (r *Registry) UpsertApp(draft AppProfileDraft, expectedRevision int, actor,
 		existing = &next.Apps[existingIndex]
 	}
 	if ensure && existing != nil && AppDraftContentEquals(draft, *existing) {
-		return *existing, false, nil
+		return *existing, r.document.Revision, false, nil
 	}
 
 	versionFloor := r.lastVersions[draft.ID]
@@ -258,27 +258,27 @@ func (r *Registry) UpsertApp(draft AppProfileDraft, expectedRevision int, actor,
 	}
 	next.Revision = r.document.Revision + 1
 	if err := ValidateDocument(next); err != nil {
-		return AppProfile{}, false, err
+		return AppProfile{}, 0, false, err
 	}
 	if err := r.commit(next, actor, note); err != nil {
-		return AppProfile{}, false, err
+		return AppProfile{}, 0, false, err
 	}
-	return stored, true, nil
+	return stored, next.Revision, true, nil
 }
 
 // UpsertDefault replaces the default chain.
-func (r *Registry) UpsertDefault(draft DefaultProfileDraft, expectedRevision int, actor, note string, ensure bool) (DefaultProfile, bool, error) {
+func (r *Registry) UpsertDefault(draft DefaultProfileDraft, expectedRevision int, actor, note string, ensure bool) (DefaultProfile, int, bool, error) {
 	if err := ValidateDefaultDraft(draft); err != nil {
-		return DefaultProfile{}, false, err
+		return DefaultProfile{}, 0, false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	actor, note, err := r.prepareWrite(expectedRevision, actor, note)
 	if err != nil {
-		return DefaultProfile{}, false, err
+		return DefaultProfile{}, 0, false, err
 	}
 	if ensure && DefaultDraftContentEquals(draft, r.document.Default) {
-		return r.document.Default, false, nil
+		return r.document.Default, r.document.Revision, false, nil
 	}
 
 	next := r.document.Clone()
@@ -297,26 +297,26 @@ func (r *Registry) UpsertDefault(draft DefaultProfileDraft, expectedRevision int
 	}
 	next.Revision = r.document.Revision + 1
 	if err := ValidateDocument(next); err != nil {
-		return DefaultProfile{}, false, err
+		return DefaultProfile{}, 0, false, err
 	}
 	if err := r.commit(next, actor, note); err != nil {
-		return DefaultProfile{}, false, err
+		return DefaultProfile{}, 0, false, err
 	}
-	return next.Default, true, nil
+	return next.Default, next.Revision, true, nil
 }
 
 // RemoveApp deletes an application profile. The high-water version mark stays,
 // so re-creating the same id continues to increase.
-func (r *Registry) RemoveApp(id string, expectedRevision int, actor, note string) (AppProfile, error) {
+func (r *Registry) RemoveApp(id string, expectedRevision int, actor, note string) (AppProfile, int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	actor, note, err := r.prepareWrite(expectedRevision, actor, note)
 	if err != nil {
-		return AppProfile{}, err
+		return AppProfile{}, 0, err
 	}
 	existing, ok := r.document.FindApp(id)
 	if !ok {
-		return AppProfile{}, &ProfileNotFoundError{ID: id}
+		return AppProfile{}, 0, &ProfileNotFoundError{ID: id}
 	}
 	next := r.document.Clone()
 	apps := make([]AppProfile, 0, len(next.Apps)-1)
@@ -328,12 +328,12 @@ func (r *Registry) RemoveApp(id string, expectedRevision int, actor, note string
 	next.Apps = apps
 	next.Revision = r.document.Revision + 1
 	if err := ValidateDocument(next); err != nil {
-		return AppProfile{}, err
+		return AppProfile{}, 0, err
 	}
 	if err := r.commit(next, actor, note); err != nil {
-		return AppProfile{}, err
+		return AppProfile{}, 0, err
 	}
-	return existing, nil
+	return existing, next.Revision, nil
 }
 
 // Rollback writes a historical document's content as a new revision. Versions

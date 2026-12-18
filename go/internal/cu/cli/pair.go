@@ -37,8 +37,8 @@ func runPair(args []string, stdout, stderr io.Writer) int {
 		writeCLIError(stdout, "E_CU_AUTH", err.Error(), map[string]any{}, *jsonOutput)
 		return 2
 	}
-	if *ttl <= 0 {
-		writeCLIError(stdout, "E_CU_AUTH", "ttl must be positive", map[string]any{}, *jsonOutput)
+	if *ttl <= 0 || *ttl > 600 {
+		writeCLIError(stdout, "E_CU_AUTH", "ttl must be between 1 and 600 seconds", map[string]any{}, *jsonOutput)
 		return 2
 	}
 

@@ -200,10 +200,13 @@ agent 启动引擎时默认请求硬件 HEVC：
   鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即 `~/.config/fde2e-desk`）。
   `control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机用户可写。
 - **与 engine 解耦**：服务启动顺序不依赖 engine；engine/bridge 不可用时 `health` 仍然
-  可用，后续像素 Provider 返回 `backend_unavailable`。CU 不经过 viewer/WebRTC 解码回路。
+  可用，像素 Provider 返回 `backend_unavailable`。CU 不经过 viewer/WebRTC 解码回路。
 - **当前切片边界**：已实现 health/meta、配对与 token、Profile API/存储/热更新/审计、
-  任务 pin 查询与释放、事件流（`profile_changed`、`stop`）与本地 stop/resume；
-  `observe` / `act` / frames / snapshots 返回 `unsupported_capability`，不伪造能力。
+  任务 pin、事件流（window/focus/user_takeover/stop/profile_changed）、本地 stop/resume、
+  `observe`（Windows GDI 像素帧 + 窗口/显示器/DPI 元数据 + 快照/帧读取）、`act`
+  （desk_input 键鼠/文本/快捷键/滚动/拖拽、before/after、像素/窗口验证、幂等与取消）
+  以及机器级输入所有权。未实现：UIA/CDP Provider、宏引擎、动作后语义验证（`ref`
+  目标），这些返回结构化 `unsupported_capability`，不伪造能力。
 
 ## 4. 仓库结构（Go 重写）
 
@@ -216,7 +219,7 @@ internal/tunnel/     隧道协议编解码、流复用、背压
 internal/nsli/       NSL1 报文解析与构造（20 字节头 + 各类型）
 internal/rtc/        pion 桥、信令、PLI/ACK 映射
 internal/engine/     引擎定位/下载/校验/守护/参数
-internal/cu/         CU 宿主、配对鉴权、Profile 存储/版本、幂等存储（contract v1）
+internal/cu/         CU 宿主、配对鉴权、Profile、幂等、observe/act 与输入所有权（contract v1）
 internal/app/        macOS .app 生成与签名；launchd；systemd；Windows 服务
 internal/viewer/     go:embed 的前端产物
 web/                 viewer 源码（无框架、原生 JS）

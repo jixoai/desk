@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -77,6 +79,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case rest == "meta":
 		s.handleMeta(w, r)
 	case rest == "events":
+		if r.Method != http.MethodGet {
+			writeAPIError(w, newUUID(), invalidArgument("method not allowed"))
+			return
+		}
 		token, ok := s.authenticate(w, r)
 		if !ok {
 			return
@@ -90,11 +96,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleProfiles(w, r, rest)
 	case rest == "tasks" || strings.HasPrefix(rest, "tasks/"):
 		s.handleTasks(w, r, rest)
-	case rest == "observe" || rest == "act" || strings.HasPrefix(rest, "act/") ||
-		rest == "snapshots" || strings.HasPrefix(rest, "snapshots/") ||
-		rest == "frames" || strings.HasPrefix(rest, "frames/"):
-		writeAPIError(w, newUUID(), newAPIError(http.StatusBadRequest, "unsupported_capability",
-			"this endpoint is not implemented in the current Desk CU slice"))
+	case rest == "observe":
+		s.handleObserve(w, r)
+	case rest == "act":
+		s.handleAct(w, r)
+	case strings.HasPrefix(rest, "act/") && strings.HasSuffix(rest, "/cancel"):
+		actionID := strings.TrimSuffix(strings.TrimPrefix(rest, "act/"), "/cancel")
+		if actionID == "" || strings.Contains(actionID, "/") {
+			writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown endpoint"))
+			return
+		}
+		s.handleActCancel(w, r, actionID)
+	case strings.HasPrefix(rest, "snapshots/"):
+		snapshotID := strings.TrimPrefix(rest, "snapshots/")
+		if snapshotID == "" || strings.Contains(snapshotID, "/") {
+			writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown snapshot"))
+			return
+		}
+		s.handleSnapshotByID(w, r, snapshotID)
+	case strings.HasPrefix(rest, "frames/"):
+		frameID := strings.TrimPrefix(rest, "frames/")
+		if frameID == "" || strings.Contains(frameID, "/") {
+			writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown frame"))
+			return
+		}
+		s.handleFrameByID(w, r, frameID)
+	case rest == "snapshots" || rest == "frames":
+		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown endpoint"))
 	default:
 		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown endpoint"))
 	}
@@ -144,25 +172,25 @@ func (s *Server) remoteKey(r *http.Request) string {
 }
 
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Token, bool) {
-	key := "auth:" + s.remoteKey(r)
-	if blocked, retryAfter := s.limiter.Blocked(key, s.now()); blocked {
-		failure := newAPIError(http.StatusTooManyRequests, "too_many_attempts", "too many failed authentication attempts")
-		failure.RetryAfter = retryAfter
-		writeAPIError(w, newUUID(), failure)
-		return auth.Token{}, false
-	}
-
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, secret, found := strings.Cut(header, " ")
-	if !found || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(secret) == "" {
-		s.limiter.Fail(key, s.now())
+	secret = strings.TrimSpace(secret)
+	if !found || !strings.EqualFold(scheme, "Bearer") || secret == "" {
+		if s.authRateLimited(w, r, "") {
+			return auth.Token{}, false
+		}
 		writeAPIError(w, newUUID(), unauthenticated())
 		return auth.Token{}, false
 	}
-	token, err := s.auth.Authenticate(strings.TrimSpace(secret))
+
+	// Verify the token before consulting the failure limiter: a flood of bad
+	// requests must never lock out a valid token.
+	token, err := s.auth.Authenticate(secret)
 	if err != nil {
 		if errors.Is(err, auth.ErrUnauthenticated) {
-			s.limiter.Fail(key, s.now())
+			if s.authRateLimited(w, r, secret) {
+				return auth.Token{}, false
+			}
 			writeAPIError(w, newUUID(), unauthenticated())
 			return auth.Token{}, false
 		}
@@ -170,9 +198,34 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Toke
 		writeAPIError(w, newUUID(), internalError("the local auth store is unreadable"))
 		return auth.Token{}, false
 	}
-	s.limiter.Succeed(key)
+	s.limiter.Succeed(authLimiterKey(s.remoteKey(r), secret))
 	go s.auth.Touch(token.ID)
 	return token, true
+}
+
+// authRateLimited applies the per-token failure budget. It returns true when
+// the response has already been written (429 too_many_attempts).
+func (s *Server) authRateLimited(w http.ResponseWriter, r *http.Request, secret string) bool {
+	key := authLimiterKey(s.remoteKey(r), secret)
+	if blocked, retryAfter := s.limiter.Blocked(key, s.now()); blocked {
+		failure := newAPIError(http.StatusTooManyRequests, "too_many_attempts", "too many failed authentication attempts")
+		failure.RetryAfter = retryAfter
+		writeAPIError(w, newUUID(), failure)
+		return true
+	}
+	s.limiter.Fail(key, s.now())
+	return false
+}
+
+// authLimiterKey keys failures by the presented bearer secret so invalid
+// traffic cannot consume a valid token's budget. Requests without a bearer
+// fall back to the source address.
+func authLimiterKey(remoteKey, secret string) string {
+	if secret == "" {
+		return "auth:src:" + remoteKey
+	}
+	digest := sha256.Sum256([]byte(secret))
+	return "auth:token:" + hex.EncodeToString(digest[:])
 }
 
 func requireScope(token auth.Token, scope string) *apiError {
@@ -216,6 +269,16 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, newUUID(), internalError("profile store is unreadable"))
 		return
 	}
+	observers := []string{}
+	backends := []string{}
+	formats := []string{}
+	if s.desktop.Available() {
+		observers = append(observers, "pixel")
+		formats = append(formats, "jpeg", "png")
+	}
+	if s.input.Available() {
+		backends = append(backends, "desk_input")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"contract_version": ContractVersion,
@@ -225,9 +288,9 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 			"version":  osVersion(),
 		},
 		"capabilities": map[string]any{
-			"observers":     []string{},
-			"backends":      []string{},
-			"frame_formats": []string{},
+			"observers":     observers,
+			"backends":      backends,
+			"frame_formats": formats,
 		},
 		"profile_revision": s.profiles.CurrentRevision(),
 		"token": map[string]any{

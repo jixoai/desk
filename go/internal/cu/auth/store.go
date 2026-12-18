@@ -196,7 +196,7 @@ func (s *Store) Claim(code string, client Client, requested []string) (string, T
 		}
 
 		scopes := requested
-		if len(scopes) == 0 {
+		if scopes == nil {
 			scopes = pairing.Scopes
 		}
 		normalized, err := NormalizeScopes(scopes)

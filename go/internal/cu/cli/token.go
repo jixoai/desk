@@ -18,7 +18,9 @@ func resetTokenCache(stateDir, tokenID string) {
 	if _, err := os.Stat(path); err != nil {
 		return
 	}
-	_ = idempotency.Open(path, time.Now).ResetToken(tokenID)
+	// Reset only this token's entries. Opening the store would run crash
+	// recovery and rewrite every other token's in-flight markers.
+	_ = idempotency.ResetTokenFile(path, tokenID)
 }
 
 func sanitizedToken(token auth.Token) map[string]any {

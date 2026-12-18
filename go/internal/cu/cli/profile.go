@@ -118,11 +118,15 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 			writeCLIError(stdout, "E_CU_PROFILE", "the default profile cannot be deleted", map[string]any{}, *jsonOutput)
 			return 2
 		}
+		if profile.RouteReservedIDs[positional[0]] {
+			writeCLIError(stdout, "E_CU_PROFILE", "this profile id is reserved by the HTTP router", map[string]any{}, *jsonOutput)
+			return 2
+		}
 		target := *expected
 		if target < 0 {
 			target = registry.CurrentRevision()
 		}
-		deleted, err := registry.RemoveApp(positional[0], target, *updatedBy, *note)
+		deleted, revision, err := registry.RemoveApp(positional[0], target, *updatedBy, *note)
 		if err != nil {
 			writeCLIError(stdout, "E_CU_PROFILE", cliProfileError(err), map[string]any{}, *jsonOutput)
 			return 1
@@ -130,7 +134,7 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		writeJSONOutput(stdout, map[string]any{
 			"ok":       true,
 			"changed":  true,
-			"revision": registry.CurrentRevision(),
+			"revision": revision,
 			"deleted":  deleted,
 		})
 		return 0
@@ -237,12 +241,16 @@ func setProfileFile(path string, registry *profile.Registry, expected int, mode,
 			writeJSONOutput(stdout, map[string]any{"ok": false, "valid": false, "issues": issuesOf(err)})
 			return 1
 		}
-		stored, changed, err := registry.UpsertApp(draft, expectedRevision, updatedBy, note, ensure)
+		if draft.ID != "" && profile.RouteReservedIDs[draft.ID] {
+			writeCLIError(stdout, "E_CU_PROFILE", "this profile id is reserved by the HTTP router", map[string]any{}, jsonOutput)
+			return 2
+		}
+		stored, revision, changed, err := registry.UpsertApp(draft, expectedRevision, updatedBy, note, ensure)
 		if err != nil {
 			writeCLIError(stdout, "E_CU_PROFILE", cliProfileError(err), map[string]any{}, jsonOutput)
 			return 1
 		}
-		writeJSONOutput(stdout, map[string]any{"ok": true, "changed": changed, "revision": registry.CurrentRevision(), "profile": stored})
+		writeJSONOutput(stdout, map[string]any{"ok": true, "changed": changed, "revision": revision, "profile": stored})
 		return 0
 	}
 	draft, err := profile.ParseDefaultDraft(raw)
@@ -250,12 +258,12 @@ func setProfileFile(path string, registry *profile.Registry, expected int, mode,
 		writeJSONOutput(stdout, map[string]any{"ok": false, "valid": false, "issues": issuesOf(err)})
 		return 1
 	}
-	stored, changed, err := registry.UpsertDefault(draft, expectedRevision, updatedBy, note, ensure)
+	stored, revision, changed, err := registry.UpsertDefault(draft, expectedRevision, updatedBy, note, ensure)
 	if err != nil {
 		writeCLIError(stdout, "E_CU_PROFILE", cliProfileError(err), map[string]any{}, jsonOutput)
 		return 1
 	}
-	writeJSONOutput(stdout, map[string]any{"ok": true, "changed": changed, "revision": registry.CurrentRevision(), "profile": stored})
+	writeJSONOutput(stdout, map[string]any{"ok": true, "changed": changed, "revision": revision, "profile": stored})
 	return 0
 }
 

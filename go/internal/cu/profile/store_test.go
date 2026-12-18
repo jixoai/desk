@@ -15,11 +15,11 @@ func TestFileStorePersistsAndRecoversAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "first", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "first", false); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(time.Second)
-	if _, _, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "second", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "second", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -63,7 +63,7 @@ func TestFileStoreRejectsStaleCAS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := store.Read()

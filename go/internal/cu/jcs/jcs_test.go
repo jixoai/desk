@@ -70,3 +70,32 @@ func TestDecodeRejectsTrailingContent(t *testing.T) {
 		t.Fatal("expected trailing content to be rejected")
 	}
 }
+
+func canonicalNumber(t *testing.T, raw string) string {
+	t.Helper()
+	canonical, err := CanonicalizeJSON([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(canonical)
+}
+
+func TestNumberFormattingMatchesRFC8785(t *testing.T) {
+	cases := map[string]string{
+		"1e30":                 "1e+30",
+		"1e+30":                "1e+30",
+		"1e21":                 "1e+21",
+		"1e20":                 "100000000000000000000",
+		"1e-7":                 "1e-7",
+		"0.000001":             "0.000001",
+		"9007199254740991":     "9007199254740991",
+		"9007199254740992":     "9007199254740992",
+		"9007199254740993":     "9007199254740992",
+		"18446744073709551616": "18446744073709552000",
+	}
+	for raw, want := range cases {
+		if got := canonicalNumber(t, raw); got != want {
+			t.Fatalf("canonical(%s) = %s, want %s", raw, got, want)
+		}
+	}
+}

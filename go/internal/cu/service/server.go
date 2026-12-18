@@ -17,6 +17,7 @@ import (
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
+	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/idempotency"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/secure"
@@ -32,6 +33,14 @@ type Config struct {
 	Now          func() time.Time
 	ParentPipe   io.Reader
 	AllowOrigins string
+
+	// Desktop and Input default to the platform implementation. Tests inject
+	// fakes so observe/act never touch a real desktop.
+	Desktop      desktop.Provider
+	Input        desktop.InputBackend
+	InputMonitor desktop.InputMonitor
+	// DisableInputMonitor is used by tests and headless hosts.
+	DisableInputMonitor bool
 }
 
 // Server is the desk-cu loopback service.
@@ -50,6 +59,15 @@ type Server struct {
 	limiter      *auth.Limiter
 	allowOrigins map[string]bool
 
+	desktop      desktop.Provider
+	input        desktop.InputBackend
+	inputMonitor desktop.InputMonitor
+	snapshots    *snapshotStore
+	frames       *frameStore
+	ownership    *ownershipState
+	actions      *actionRegistry
+	unsubscribe  func()
+
 	endpointPath string
 	controlPath  string
 
@@ -66,9 +84,10 @@ type Server struct {
 	served  chan error
 	once    sync.Once
 
-	stateMu   sync.RWMutex
-	stopped   bool
-	stopEpoch int
+	stateMu      sync.RWMutex
+	stopped      bool
+	stopEpoch    int
+	lastWindowID uint64
 }
 
 // New prepares directories, stores and the HTTP handler. It does not bind.
@@ -136,12 +155,28 @@ func New(cfg Config) (*Server, error) {
 		events:       NewHub(now),
 		limiter:      auth.NewLimiter(),
 		allowOrigins: allowOrigins,
+		desktop:      cfg.Desktop,
+		input:        cfg.Input,
+		inputMonitor: cfg.InputMonitor,
+		snapshots:    newSnapshotStore(now),
+		frames:       newFrameStore(cudirs.FramesDir(stateDir), now),
+		ownership:    newOwnershipState(),
+		actions:      newActionRegistry(now),
 		endpointPath: cudirs.EndpointPath(stateDir),
 		controlPath:  cudirs.ControlPath(stateDir),
 		parent:       cfg.ParentPipe,
 		port:         cfg.Port,
 		done:         make(chan struct{}),
 		served:       make(chan error, 1),
+	}
+	if server.desktop == nil {
+		server.desktop = desktop.NewProvider()
+	}
+	if server.input == nil {
+		server.input = desktop.NewInput()
+	}
+	if server.inputMonitor == nil && !cfg.DisableInputMonitor {
+		server.inputMonitor = desktop.NewInputMonitor()
 	}
 
 	control := ReadControl(server.controlPath)
@@ -159,6 +194,7 @@ func New(cfg Config) (*Server, error) {
 	server.http = &http.Server{
 		Handler:           server,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	return server, nil
@@ -233,6 +269,14 @@ func (s *Server) Start() error {
 	}
 
 	s.started = true
+	if s.inputMonitor != nil {
+		unsubscribe, err := s.inputMonitor.Subscribe(s.handleUserInput)
+		if err != nil {
+			s.logger.Warn("input takeover monitor unavailable", "err", err)
+		} else {
+			s.unsubscribe = unsubscribe
+		}
+	}
 	go s.pollLoop()
 	go s.serveLoop()
 	s.watchParent()
@@ -265,6 +309,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.once.Do(func() {
 		close(s.done)
 		s.events.CloseAll()
+		s.interruptActions("stopped")
+		if s.unsubscribe != nil {
+			s.unsubscribe()
+			s.unsubscribe = nil
+		}
 		// Remove discovery before waiting for connections: a slow SSE handler
 		// must not leave a "live" endpoint behind.
 		RemoveEndpointIfOwned(s.endpointPath, os.Getpid(), s.startedAt)
@@ -277,8 +326,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return shutdownErr
 }
 
-// StopAI raises the global stop gate and publishes a stop event.
+// StopAI raises the global stop gate, interrupts active actions and publishes a
+// stop event.
 func (s *Server) StopAI() (Control, error) {
+	s.interruptActions("stopped")
 	control, err := RequestStop(s.controlPath)
 	if err != nil {
 		return Control{}, err
@@ -287,14 +338,38 @@ func (s *Server) StopAI() (Control, error) {
 	return control, nil
 }
 
-// ResumeAI clears the stop gate.
+// ResumeAI clears the stop gate and the user takeover latch.
 func (s *Server) ResumeAI() (Control, error) {
 	control, err := RequestResume(s.controlPath)
 	if err != nil {
 		return Control{}, err
 	}
+	s.ownership.ClearTakeover()
 	s.applyControl(control)
 	return control, nil
+}
+
+// handleUserInput is invoked by the low-level input monitor for physical input.
+// It only takes over when an AI action currently holds input.
+func (s *Server) handleUserInput() {
+	if !s.ownership.HasAIOwner() {
+		return
+	}
+	s.ownership.MarkTakeover()
+	s.interruptActions("user_takeover")
+	windowID := uint64(0)
+	if window, err := s.desktop.Foreground(); err == nil {
+		windowID = window.ID
+	}
+	s.events.Publish("user_takeover", map[string]any{
+		"scope":     "machine",
+		"reason":    "user_input",
+		"window_id": windowID,
+	})
+}
+
+func (s *Server) interruptActions(reason string) {
+	s.actions.cancelAll(reason)
 }
 
 func (s *Server) serveLoop() {
@@ -325,8 +400,10 @@ func (s *Server) watchParent() {
 func (s *Server) pollLoop() {
 	controlTicker := time.NewTicker(250 * time.Millisecond)
 	profileTicker := time.NewTicker(time.Second)
+	windowTicker := time.NewTicker(500 * time.Millisecond)
 	defer controlTicker.Stop()
 	defer profileTicker.Stop()
+	defer windowTicker.Stop()
 	for {
 		select {
 		case <-s.done:
@@ -334,13 +411,44 @@ func (s *Server) pollLoop() {
 		case <-controlTicker.C:
 			s.applyControl(ReadControl(s.controlPath))
 		case <-profileTicker.C:
-			if _, changed, err := s.profiles.Reload(); err != nil {
+			if event, changed, err := s.profiles.Reload(); err != nil {
 				s.logger.Warn("profile reload failed", "err", err)
 			} else if changed {
 				s.logger.Info("profile document reloaded")
+				_ = s.idem.InvalidateProfileEverywhere(event.ChangedIDs...)
 			}
+		case <-windowTicker.C:
+			s.pollWindowEvents()
 		}
 	}
+}
+
+func (s *Server) pollWindowEvents() {
+	window, err := s.desktop.Foreground()
+	if err != nil || window.ID == 0 {
+		return
+	}
+	if window.ID == s.lastWindowID {
+		return
+	}
+	previous := s.lastWindowID
+	s.lastWindowID = window.ID
+	s.events.Publish("window", map[string]any{
+		"window": map[string]any{
+			"window_id":    window.ID,
+			"pid":          window.PID,
+			"exe":          window.Exe,
+			"window_class": window.Class,
+			"window_title": window.Title,
+			"bounds":       rectWire(window.Bounds),
+		},
+		"previous_window_id": previous,
+	})
+	s.events.Publish("focus", map[string]any{
+		"window_id": window.ID,
+		"focused":   true,
+		"source":    "poll",
+	})
 }
 
 func (s *Server) applyControl(control Control) {
@@ -352,6 +460,7 @@ func (s *Server) applyControl(control Control) {
 	s.stateMu.Unlock()
 
 	if control.Stopped && (!previousStopped || previousEpoch != control.Epoch) {
+		s.interruptActions("stopped")
 		s.events.Publish("stop", map[string]any{
 			"reason": "user",
 			"epoch":  control.Epoch,
