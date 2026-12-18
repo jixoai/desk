@@ -362,8 +362,8 @@ func (s *Server) checkSnapshotGeneration(ctx context.Context, record *snapshotRe
 	defer cancel()
 	generation, err := s.cdp.Generation(checkCtx, *record.CDPHandle)
 	if err != nil {
-		s.logger.Warn("CDP snapshot generation check failed; relying on snapshot TTL", "err", err)
-		return nil
+		s.logger.Warn("CDP snapshot generation check failed", "err", err)
+		return staleSnapshot("semantic_generation_unavailable")
 	}
 	if generation != record.CDPHandle.Generation {
 		return staleSnapshot("semantic_generation_changed")
@@ -682,7 +682,15 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 		rect := desktop.Rect{X: point.X, Y: point.Y, W: 1, H: 1}
 		return &rect, nil, nil
 	case "ref":
-		return nil, nil, unsupportedCapability("ref targets require a semantic snapshot, which is not available in this slice", "uia")
+		if record.Semantic != nil && record.Semantic.RefPrefix != "" &&
+			!strings.HasPrefix(target.Ref, record.Semantic.RefPrefix) {
+			return nil, nil, staleSnapshot("stale_ref")
+		}
+		provider := "uia"
+		if record.Semantic != nil && record.Semantic.Provider == "cdp" {
+			provider = "cdp"
+		}
+		return nil, nil, unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", provider)
 	default:
 		return nil, nil, invalidArgument("target.kind must be box, bbox or point")
 	}

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,29 +23,39 @@ type fakeCDP struct {
 	server *httptest.Server
 	wsBase string
 
-	mu          sync.Mutex
-	tabs        []targetInfo
-	frameTree   frameTree
-	evals       map[string]evalResult
-	delay       time.Duration
-	wsOverride  string
-	versionHits int
-	listHits    int
-	wsHits      int
-	methods     []string
-	contexts    map[int]string
-	nextContext int
-	conns       []*websocket.Conn
+	mu             sync.Mutex
+	tabs           []targetInfo
+	frameTree      frameTree
+	evals          map[string]evalResult
+	delay          time.Duration
+	wsOverride     string
+	versionBrowser string
+	visibility     map[string]string
+	focused        map[string]bool
+	errorMethods   map[string]string
+	redirectList   string
+	rawList        []byte
+	versionHits    int
+	listHits       int
+	wsHits         int
+	methods        []string
+	contexts       map[int]string
+	nextContext    int
+	conns          []*websocket.Conn
 }
 
 func newFakeCDP(t *testing.T, frameTree frameTree, evals map[string]evalResult) *fakeCDP {
 	t.Helper()
 	fake := &fakeCDP{
-		t:           t,
-		frameTree:   frameTree,
-		evals:       evals,
-		contexts:    map[int]string{},
-		nextContext: 100,
+		t:              t,
+		frameTree:      frameTree,
+		evals:          evals,
+		contexts:       map[int]string{},
+		nextContext:    100,
+		versionBrowser: "Chrome/120.0",
+		visibility:     map[string]string{},
+		focused:        map[string]bool{},
+		errorMethods:   map[string]string{},
 	}
 	fake.tabs = []targetInfo{{
 		ID: "tab-1", Title: "Example App", URL: "https://example.com/app", Type: "page",
@@ -52,9 +64,10 @@ func newFakeCDP(t *testing.T, frameTree frameTree, evals map[string]evalResult) 
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
 		fake.mu.Lock()
 		fake.versionHits++
+		browser := fake.versionBrowser
 		fake.mu.Unlock()
 		writeFakeJSON(w, map[string]any{
-			"Browser":              "Chrome/120.0",
+			"Browser":              browser,
 			"webSocketDebuggerUrl": fake.browserWS(),
 		})
 	})
@@ -63,7 +76,18 @@ func newFakeCDP(t *testing.T, frameTree frameTree, evals map[string]evalResult) 
 		fake.listHits++
 		tabs := append([]targetInfo(nil), fake.tabs...)
 		override := fake.wsOverride
+		redirect := fake.redirectList
+		raw := append([]byte(nil), fake.rawList...)
 		fake.mu.Unlock()
+		if redirect != "" {
+			http.Redirect(w, r, redirect, http.StatusFound)
+			return
+		}
+		if raw != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+			return
+		}
 		out := make([]map[string]any, 0, len(tabs))
 		for _, tab := range tabs {
 			wsURL := override
@@ -130,6 +154,43 @@ func (f *fakeCDP) setWSOverride(raw string) {
 	f.mu.Unlock()
 }
 
+func (f *fakeCDP) setVersionBrowser(browser string) {
+	f.mu.Lock()
+	f.versionBrowser = browser
+	f.mu.Unlock()
+}
+
+func (f *fakeCDP) setVisibility(tabID, visible string, focused bool) {
+	f.mu.Lock()
+	f.visibility[tabID] = visible
+	f.focused[tabID] = focused
+	f.mu.Unlock()
+}
+
+func (f *fakeCDP) setErrorMethod(method, message string) {
+	f.mu.Lock()
+	f.errorMethods[method] = message
+	f.mu.Unlock()
+}
+
+func (f *fakeCDP) setRedirectTo(target string) {
+	f.mu.Lock()
+	f.redirectList = target
+	f.mu.Unlock()
+}
+
+func (f *fakeCDP) setRawList(raw []byte) {
+	f.mu.Lock()
+	f.rawList = raw
+	f.mu.Unlock()
+}
+
+func (f *fakeCDP) setEval(frameID string, eval evalResult) {
+	f.mu.Lock()
+	f.evals[frameID] = eval
+	f.mu.Unlock()
+}
+
 func (f *fakeCDP) counts() (version, list, ws int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -143,6 +204,7 @@ func (f *fakeCDP) methodCalls() []string {
 }
 
 func (f *fakeCDP) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	tabID := strings.TrimPrefix(r.URL.Path, "/devtools/page/")
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -170,9 +232,20 @@ func (f *fakeCDP) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		delay := f.delay
 		tree := f.frameTree
 		evals := f.evals
+		errorMessage := f.errorMethods[message.Method]
+		visible := f.visibility[tabID]
+		focused := f.focused[tabID]
 		f.mu.Unlock()
 		if delay > 0 {
 			time.Sleep(delay)
+		}
+		if errorMessage != "" {
+			response, _ := json.Marshal(map[string]any{
+				"id":    message.ID,
+				"error": map[string]any{"code": -32000, "message": errorMessage},
+			})
+			_ = conn.Write(context.Background(), websocket.MessageText, response)
+			continue
 		}
 		result := map[string]any{}
 		switch message.Method {
@@ -194,6 +267,14 @@ func (f *fakeCDP) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				ContextID int `json:"contextId"`
 			}
 			_ = json.Unmarshal(message.Params, &params)
+			if params.ContextID == 0 {
+				// Activity probe used by active-tab selection.
+				result = map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{
+					"visible": visible,
+					"focused": focused,
+				}}}
+				break
+			}
 			f.mu.Lock()
 			frameID := f.contexts[params.ContextID]
 			eval := evals[frameID]
@@ -294,8 +375,11 @@ func TestObserveBuildsTabsFramesScrollRefsAndBounds(t *testing.T) {
 	if !snapshot.Complete || snapshot.Truncated {
 		t.Fatalf("complete/truncated = %v/%v", snapshot.Complete, snapshot.Truncated)
 	}
-	if len(snapshot.Tabs) != 2 || !snapshot.Tabs[1].Selected || snapshot.Tabs[0].Selected {
+	if len(snapshot.Tabs) != 2 || snapshot.Tabs[0].Active || snapshot.Tabs[1].Active {
 		t.Fatalf("tabs = %+v", snapshot.Tabs)
+	}
+	if snapshot.Handle == nil || snapshot.Handle.TargetID != "tab-2" {
+		t.Fatalf("selected target = %+v", snapshot.Handle)
 	}
 	if len(snapshot.Frames) != 2 {
 		t.Fatalf("frames = %+v", snapshot.Frames)
@@ -313,7 +397,7 @@ func TestObserveBuildsTabsFramesScrollRefsAndBounds(t *testing.T) {
 	if len(snapshot.Elements) != 3 {
 		t.Fatalf("elements = %+v", snapshot.Elements)
 	}
-	wantRefs := []string{"e1", "e2", "e3"}
+	wantRefs := []string{"snap_test:e1", "snap_test:e2", "snap_test:e3"}
 	for index, want := range wantRefs {
 		if snapshot.Elements[index].Ref != want {
 			t.Fatalf("ref[%d] = %q, want %q", index, snapshot.Elements[index].Ref, want)
@@ -322,7 +406,7 @@ func TestObserveBuildsTabsFramesScrollRefsAndBounds(t *testing.T) {
 	if snapshot.Elements[0].FrameID != "F-main" || snapshot.Elements[2].FrameID != "F-child" {
 		t.Fatalf("element frame ids = %+v", snapshot.Elements)
 	}
-	if snapshot.Focus == nil || snapshot.Focus.Ref != "e1" {
+	if snapshot.Focus == nil || snapshot.Focus.Ref != "snap_test:e1" {
 		t.Fatalf("focus = %+v", snapshot.Focus)
 	}
 	bounds := snapshot.Elements[0].Bounds
@@ -333,7 +417,7 @@ func TestObserveBuildsTabsFramesScrollRefsAndBounds(t *testing.T) {
 	assertClose(t, "y", bounds.Y, 1.0/6.0)
 	assertClose(t, "w", bounds.W, 0.25)
 	assertClose(t, "h", bounds.H, 1.0/12.0)
-	if snapshot.Root == nil || snapshot.Root.Ref != "e0" || snapshot.Root.Name != "Example App" {
+	if snapshot.Root == nil || snapshot.Root.Ref != "snap_test:e0" || snapshot.Root.Name != "Example App" {
 		t.Fatalf("root = %+v", snapshot.Root)
 	}
 	if snapshot.NodesObserved != 4 {
@@ -356,10 +440,20 @@ func TestObserveBuildsTabsFramesScrollRefsAndBounds(t *testing.T) {
 		if again.Elements[index].Ref != snapshot.Elements[index].Ref {
 			t.Fatalf("refs changed: %q vs %q", again.Elements[index].Ref, snapshot.Elements[index].Ref)
 		}
-		if again.Elements[index].Bounds == nil || snapshot.Elements[index].Bounds == nil ||
-			*again.Elements[index].Bounds != *snapshot.Elements[index].Bounds {
+		firstBounds := snapshot.Elements[index].Bounds
+		secondBounds := again.Elements[index].Bounds
+		if (firstBounds == nil) != (secondBounds == nil) {
+			t.Fatalf("bounds presence changed at %d", index)
+		}
+		if firstBounds != nil && *firstBounds != *secondBounds {
 			t.Fatalf("bounds changed at %d", index)
 		}
+	}
+	if snapshot.Elements[2].Bounds != nil {
+		t.Fatalf("iframe element must be frame-local without global bounds: %+v", snapshot.Elements[2])
+	}
+	if !contains(snapshot.Elements[2].States, "frame_local") {
+		t.Fatalf("iframe element states = %+v", snapshot.Elements[2].States)
 	}
 }
 
@@ -379,6 +473,202 @@ func TestObserveRejectsNonLoopbackEndpointAndWebSocket(t *testing.T) {
 	if _, err := provider.Observe(context.Background(), Request{CaptureW: 10, CaptureH: 10}); !errors.Is(err, ErrNotLoopback) {
 		t.Fatalf("non-loopback websocket error = %v", err)
 	}
+}
+
+func TestObserveRejectsNonLoopbackRedirect(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	fake.setRedirectTo("http://10.0.0.1:9222/json/list")
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Observe(context.Background(), Request{CaptureW: 10, CaptureH: 10}); !errors.Is(err, ErrNotLoopback) {
+		t.Fatalf("redirect error = %v", err)
+	}
+}
+
+func TestRedirectRequiresExplicitLoopbackPort(t *testing.T) {
+	parsed, err := url.Parse("http://127.0.0.1/json/list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateLoopbackURL(parsed); !errors.Is(err, ErrNotLoopback) {
+		t.Fatalf("portless redirect error = %v", err)
+	}
+}
+
+func TestObservePayloadTooLarge(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	raw := make([]byte, (64<<10)+1024)
+	for index := range raw {
+		raw[index] = 'x'
+	}
+	fake.setRawList(raw)
+	provider, err := New(Config{Endpoint: fake.endpoint(), MaxResponseBytes: 64 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Observe(context.Background(), Request{CaptureW: 10, CaptureH: 10}); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("payload error = %v", err)
+	}
+}
+
+func TestObserveProtocolError(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	fake.setErrorMethod("Page.getFrameTree", "tree exploded")
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Observe(context.Background(), Request{CaptureW: 10, CaptureH: 10}); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("protocol error = %v", err)
+	}
+}
+
+func TestObserveMainFrameDomFailureReturnsError(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	fake.setErrorMethod("Runtime.evaluate", "dom unavailable")
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Observe(context.Background(), Request{
+		SnapshotID: "snap-fail", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	}); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("main DOM failure error = %v", err)
+	}
+}
+
+func TestSelectTargetTitleNormalizationAndFailClosed(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	fake.setTabs(
+		targetInfo{ID: "tab-1", Title: "Example App", URL: "https://example.com/app", Type: "page"},
+		targetInfo{ID: "tab-2", Title: "Other", URL: "https://other.example/", Type: "page"},
+	)
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := provider.Observe(context.Background(), Request{
+		SnapshotID: "snap-title", Title: "Example App - Google Chrome", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	})
+	if err != nil {
+		t.Fatalf("title observe: %v", err)
+	}
+	if snapshot.Handle.TargetID != "tab-1" {
+		t.Fatalf("title selected %s", snapshot.Handle.TargetID)
+	}
+	if _, err := provider.Observe(context.Background(), Request{
+		SnapshotID: "snap-miss", Title: "Nonexistent Page", CaptureW: 800, CaptureH: 600,
+	}); !errors.Is(err, ErrNoTarget) {
+		t.Fatalf("mismatched title error = %v", err)
+	}
+	snapshot, err = provider.Observe(context.Background(), Request{
+		SnapshotID: "snap-domain", Domain: "other.example", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	})
+	if err != nil {
+		t.Fatalf("domain observe: %v", err)
+	}
+	if snapshot.Handle.TargetID != "tab-2" {
+		t.Fatalf("domain selected %s", snapshot.Handle.TargetID)
+	}
+}
+
+func TestSelectTargetPrefersActiveTab(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	fake.setTabs(
+		targetInfo{ID: "tab-1", Title: "One", URL: "https://one.example/", Type: "page"},
+		targetInfo{ID: "tab-2", Title: "Two", URL: "https://two.example/", Type: "page"},
+	)
+	fake.setVisibility("tab-1", "hidden", false)
+	fake.setVisibility("tab-2", "visible", true)
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := provider.Observe(context.Background(), Request{
+		SnapshotID: "snap-active", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	})
+	if err != nil {
+		t.Fatalf("active observe: %v", err)
+	}
+	if snapshot.Handle.TargetID != "tab-2" {
+		t.Fatalf("active selected %s", snapshot.Handle.TargetID)
+	}
+	if !snapshot.Tabs[1].Active || snapshot.Tabs[0].Active {
+		t.Fatalf("active flags = %+v", snapshot.Tabs)
+	}
+}
+
+func TestDiscoverSelectsBrowserEndpointByExe(t *testing.T) {
+	chrome := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	chrome.setVersionBrowser("Chrome/120.0")
+	chrome.setTabs(targetInfo{ID: "tab-chrome", Title: "Chrome App", URL: "https://chrome.example/", Type: "page"})
+	edge := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	edge.setVersionBrowser("Edg/120.0")
+	edge.setTabs(targetInfo{ID: "tab-edge", Title: "Edge App", URL: "https://edge.example/", Type: "page"})
+
+	ports := []int{portOfEndpoint(t, chrome.server.URL), portOfEndpoint(t, edge.server.URL)}
+	provider, err := New(Config{Ports: ports})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chromeSnapshot, err := provider.Observe(context.Background(), Request{
+		Exe: "chrome.exe", SnapshotID: "snap-chrome", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	})
+	if err != nil {
+		t.Fatalf("chrome observe: %v", err)
+	}
+	if chromeSnapshot.Tabs[0].Title != "Chrome App" {
+		t.Fatalf("chrome endpoint = %+v", chromeSnapshot.Tabs)
+	}
+	edgeSnapshot, err := provider.Observe(context.Background(), Request{
+		Exe: "msedge.exe", SnapshotID: "snap-edge", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	})
+	if err != nil {
+		t.Fatalf("edge observe: %v", err)
+	}
+	if edgeSnapshot.Tabs[0].Title != "Edge App" {
+		t.Fatalf("edge endpoint = %+v", edgeSnapshot.Tabs)
+	}
+	onlyEdge, err := New(Config{Ports: []int{portOfEndpoint(t, edge.server.URL)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := onlyEdge.Observe(context.Background(), Request{
+		Exe: "chrome.exe", SnapshotID: "snap-wrong", CaptureW: 800, CaptureH: 600,
+	}); !errors.Is(err, ErrNoTarget) {
+		t.Fatalf("cross-browser fail-closed error = %v", err)
+	}
+}
+
+func TestDiscoverExplicitEndpointSkipsVersionProbe(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Observe(context.Background(), Request{
+		SnapshotID: "snap-explicit", CaptureX: 0, CaptureY: 0, CaptureW: 800, CaptureH: 600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if version, _, _ := fake.counts(); version != 0 {
+		t.Fatalf("explicit endpoint must not probe /json/version, got %d", version)
+	}
+}
+
+func portOfEndpoint(t *testing.T, raw string) int {
+	t.Helper()
+	index := strings.LastIndex(raw, ":")
+	if index < 0 {
+		t.Fatalf("endpoint has no port: %s", raw)
+	}
+	port, err := strconv.Atoi(raw[index+1:])
+	if err != nil {
+		t.Fatalf("endpoint port: %v", err)
+	}
+	return port
 }
 
 func TestObserveUnavailableIsFastAndTyped(t *testing.T) {
@@ -428,8 +718,11 @@ func TestObserveTruncatesNodeBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Elements) != 2 {
-		t.Fatalf("elements = %d", len(snapshot.Elements))
+	if len(snapshot.Elements) != 1 {
+		t.Fatalf("elements = %d, want 1 (root reserves one node)", len(snapshot.Elements))
+	}
+	if snapshot.NodesObserved != 2 {
+		t.Fatalf("nodes observed = %d", snapshot.NodesObserved)
 	}
 	if !snapshot.Truncated || snapshot.Complete {
 		t.Fatalf("truncated/complete = %v/%v", snapshot.Truncated, snapshot.Complete)

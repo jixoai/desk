@@ -121,7 +121,7 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.ObserveTimeout)
 	defer cancel()
 
-	endpoint, err := p.discover(ctx)
+	endpoint, err := p.discover(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 	if err != nil {
 		return nil, err
 	}
-	index, err := selectTarget(targets, req)
+	index, err := p.selectTarget(ctx, targets, req)
 	if err != nil {
 		return nil, err
 	}
@@ -162,12 +162,21 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 	if maxNodes > MaxNodesLimit {
 		maxNodes = MaxNodesLimit
 	}
-	script := buildScript(maxNodes)
+	if maxNodes < 1 {
+		maxNodes = 1
+	}
+	// The root node counts against max_nodes; reserve it before building the
+	// element budget so nodes_observed can never exceed the request.
+	elementBudget := maxNodes - 1
+	script := buildScript(elementBudget)
 	frameBudgetExceeded := len(frames) > defaultMaxFrames
 	if frameBudgetExceeded {
 		frames = frames[:defaultMaxFrames]
 	}
-
+	refPrefix := ""
+	if req.SnapshotID != "" {
+		refPrefix = req.SnapshotID + ":"
+	}
 	snapshot := &Snapshot{
 		Provider:      "cdp",
 		SnapshotID:    req.SnapshotID,
@@ -179,6 +188,7 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 		Frames:        frames,
 		Limitations:   []string{"file_dialog", "native_popup", "browser_chrome"},
 		NodesObserved: 1,
+		RefPrefix:     refPrefix,
 	}
 	mainFrameID := ""
 	for _, frame := range frames {
@@ -187,7 +197,10 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 			break
 		}
 	}
-	if mainFrameID == "" && len(frames) > 0 {
+	if mainFrameID == "" {
+		if len(frames) == 0 {
+			return nil, fmt.Errorf("%w: empty frame tree", ErrProtocol)
+		}
 		mainFrameID = frames[0].FrameID
 		frames[0].Main = true
 	}
@@ -196,18 +209,23 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 	var rootTitle string
 	for index := range frames {
 		frame := &frames[index]
-		if index >= defaultMaxFrames {
-			frame.Observed = false
-			frame.Error = "frame tree exceeds the observation budget"
-			snapshot.Truncated = true
-			snapshot.Complete = false
-			continue
+		frameLocal := frame.FrameID != mainFrameID
+		if frameLocal {
+			frame.CoordinateSpace = "frame_local"
+		} else {
+			frame.CoordinateSpace = "capture"
 		}
 		eval, evalErr := p.evaluateFrame(ctx, client, frame.FrameID, script)
 		if evalErr != nil {
 			frame.Observed = false
 			frame.Error = truncateText(evalErr.Error(), 180)
 			snapshot.Complete = false
+			if frame.FrameID == mainFrameID {
+				// A page whose main DOM cannot be read has no usable semantic
+				// snapshot. The service must return semantic=null rather than a
+				// fake provider=cdp payload with an empty element list.
+				return nil, fmt.Errorf("%w: main frame evaluation failed: %v", ErrProtocol, evalErr)
+			}
 			continue
 		}
 		frame.Observed = true
@@ -224,7 +242,7 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 			DocumentHeight: eval.Scroll.DocumentHeight,
 		}
 		frame.Scroll = scroll
-		if frame.FrameID == mainFrameID {
+		if !frameLocal {
 			snapshot.Scroll = scroll
 		}
 		if eval.Truncated {
@@ -232,14 +250,18 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 			snapshot.Complete = false
 		}
 		for elementIndex, raw := range eval.Elements {
-			if len(snapshot.Elements) >= maxNodes {
+			if len(snapshot.Elements) >= elementBudget {
 				snapshot.Truncated = true
 				snapshot.Complete = false
 				break
 			}
-			bounds, ok := normalizeBounds(raw.Rect, eval.Metrics, req)
-			if !ok {
-				continue
+			var bounds *Bounds
+			if !frameLocal {
+				normalized, ok := normalizeBounds(raw.Rect, eval.Metrics, req)
+				if !ok {
+					continue
+				}
+				bounds = &normalized
 			}
 			value := raw.Value
 			if value != nil {
@@ -250,19 +272,26 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 			if raw.Password && !contains(states, "sensitive") {
 				states = append(states, "sensitive")
 			}
+			if frameLocal && !contains(states, "frame_local") {
+				states = append(states, "frame_local")
+			}
+			ref := "e" + strconv.Itoa(nextRef)
+			if refPrefix != "" {
+				ref = refPrefix + ref
+			}
 			element := Element{
-				Ref:     "e" + strconv.Itoa(nextRef),
+				Ref:     ref,
 				FrameID: frame.FrameID,
 				Role:    truncateText(raw.Role, 64),
 				Name:    truncateText(raw.Name, maxTextChars),
 				Value:   value,
-				Bounds:  &bounds,
+				Bounds:  bounds,
 				States:  states,
 				Actions: dedupeActions(raw.Actions),
 				Scroll:  elementScroll(raw.Scroll),
 			}
 			if elementIndex == eval.FocusIndex {
-				snapshot.Focus = &Focus{Ref: element.Ref, FrameID: frame.FrameID, Bounds: &bounds}
+				snapshot.Focus = &Focus{Ref: element.Ref, FrameID: frame.FrameID, Bounds: bounds}
 			}
 			snapshot.Elements = append(snapshot.Elements, element)
 			nextRef++
@@ -271,7 +300,11 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 	if rootTitle == "" {
 		rootTitle = target.Title
 	}
-	snapshot.Root = &RootNode{Ref: "e0", Role: "document", Name: truncateText(rootTitle, maxTextChars)}
+	rootRef := "e0"
+	if refPrefix != "" {
+		rootRef = refPrefix + rootRef
+	}
+	snapshot.Root = &RootNode{Ref: rootRef, Role: "document", Name: truncateText(rootTitle, maxTextChars)}
 	snapshot.NodesObserved = len(snapshot.Elements) + 1
 	if snapshot.Focus != nil && !refExists(snapshot.Elements, snapshot.Focus.Ref) {
 		snapshot.Focus = nil
@@ -313,33 +346,117 @@ func (p *Provider) Generation(ctx context.Context, handle Handle) (string, error
 	return generation, nil
 }
 
-func (p *Provider) discover(ctx context.Context) (string, error) {
+// browserVersion is the subset of /json/version used to identify a browser.
+type browserVersion struct {
+	Browser              string `json:"Browser"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+}
+
+func (p *Provider) discover(ctx context.Context, req Request) (string, error) {
 	if p.cfg.Endpoint != "" {
 		return p.cfg.Endpoint, nil
 	}
 	if p.cfg.DisableDiscovery {
 		return "", ErrUnavailable
 	}
+	type candidate struct {
+		endpoint string
+		port     int
+		family   string
+		score    int
+	}
+	exeFamily := exeBrowserFamily(req.Exe)
+	candidates := make([]candidate, 0, len(p.cfg.Ports))
 	for _, port := range p.cfg.Ports {
 		endpoint := "http://127.0.0.1:" + strconv.Itoa(port)
-		if p.probe(ctx, endpoint) {
-			return endpoint, nil
+		version, ok := p.probe(ctx, endpoint)
+		if !ok {
+			continue
 		}
+		family := browserFamily(version.Browser, port)
+		score := 0
+		if exeFamily != "" {
+			if family == exeFamily {
+				score += 10
+			} else {
+				score -= 10
+			}
+		}
+		// Conventional port affinity is a tie-breaker, not the source of truth.
+		if exeFamily == "chrome" && port == DefaultDiscoveryPorts {
+			score++
+		}
+		if exeFamily == "edge" && port == DefaultDiscoveryPorts+1 {
+			score++
+		}
+		candidates = append(candidates, candidate{endpoint: endpoint, port: port, family: family, score: score})
 	}
-	return "", fmt.Errorf("%w: no Chrome/Edge debugging endpoint on ports %v", ErrUnavailable, p.cfg.Ports)
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("%w: no Chrome/Edge debugging endpoint on ports %v", ErrUnavailable, p.cfg.Ports)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		return candidates[i].port < candidates[j].port
+	})
+	best := candidates[0]
+	if exeFamily != "" && best.score < 10 {
+		// The window says Chrome but only Edge was reachable (or vice versa).
+		// Do not borrow another browser's DOM.
+		return "", fmt.Errorf("%w: no %s debugging endpoint matches %s", ErrNoTarget, exeFamily, req.Exe)
+	}
+	return best.endpoint, nil
 }
 
-func (p *Provider) probe(ctx context.Context, endpoint string) bool {
-	var version struct {
-		Browser              string `json:"Browser"`
-		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-	}
+func (p *Provider) probe(ctx context.Context, endpoint string) (browserVersion, bool) {
+	var version browserVersion
 	probeCtx, cancel := context.WithTimeout(ctx, p.cfg.HTTPTimeout)
 	defer cancel()
 	if err := p.getJSON(probeCtx, endpoint+"/json/version", &version); err != nil {
-		return false
+		return browserVersion{}, false
 	}
-	return version.Browser != "" || version.WebSocketDebuggerURL != ""
+	if version.Browser == "" && version.WebSocketDebuggerURL == "" {
+		return browserVersion{}, false
+	}
+	return version, true
+}
+
+// exeBrowserFamily maps a window executable to a browser family.
+func exeBrowserFamily(exe string) string {
+	name := strings.ToLower(strings.TrimSpace(exe))
+	name = strings.ReplaceAll(name, "\\", "/")
+	if index := strings.LastIndex(name, "/"); index >= 0 {
+		name = name[index+1:]
+	}
+	switch name {
+	case "chrome.exe", "chrome", "chromium.exe", "chromium", "google-chrome", "google-chrome-stable":
+		return "chrome"
+	case "msedge.exe", "msedge", "microsoft-edge", "microsoft-edge-stable", "edge.exe":
+		return "edge"
+	default:
+		return ""
+	}
+}
+
+// browserFamily classifies the /json/version Browser string. When the string
+// is inconclusive, conventional default ports are used as a last resort.
+func browserFamily(browser string, port int) string {
+	lower := strings.ToLower(browser)
+	switch {
+	case strings.Contains(lower, "edg/"), strings.Contains(lower, "edge"), strings.Contains(lower, "msedge"):
+		return "edge"
+	case strings.Contains(lower, "chrome"), strings.Contains(lower, "chromium"):
+		return "chrome"
+	}
+	switch port {
+	case DefaultDiscoveryPorts:
+		return "chrome"
+	case DefaultDiscoveryPorts + 1:
+		return "edge"
+	default:
+		return ""
+	}
 }
 
 func (p *Provider) listTargets(ctx context.Context, endpoint string) ([]Tab, error) {
@@ -624,6 +741,9 @@ func transportError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, ErrNotLoopback) || errors.Is(err, ErrPayloadTooLarge) || errors.Is(err, ErrProtocol) {
+		return err
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: %v", ErrTimeout, err)
 	}
@@ -640,36 +760,181 @@ func transportError(err error) error {
 	return fmt.Errorf("%w: %v", ErrUnavailable, err)
 }
 
-func selectTarget(tabs []Tab, req Request) (int, error) {
-	urlHint := strings.ToLower(strings.TrimSpace(req.URL))
+func (p *Provider) selectTarget(ctx context.Context, tabs []Tab, req Request) (int, error) {
+	candidates := targetCandidates(tabs, req)
+	hasHint := strings.TrimSpace(req.URL) != "" || strings.TrimSpace(req.Domain) != "" || strings.TrimSpace(req.Title) != ""
+	if len(candidates) == 0 {
+		if hasHint {
+			// A hint that matches nothing must fail closed. Returning the first
+			// tab would observe an unrelated page.
+			return 0, fmt.Errorf("%w: no page target matches the window hints", ErrNoTarget)
+		}
+		for index, tab := range tabs {
+			if tab.Type == "" || tab.Type == "page" {
+				candidates = append(candidates, index)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, ErrNoTarget
+	}
+	if len(candidates) > 1 {
+		if active := p.detectActiveTab(ctx, tabs, candidates); active >= 0 {
+			tabs[active].Active = true
+			return active, nil
+		}
+	}
+	return candidates[0], nil
+}
+
+func targetCandidates(tabs []Tab, req Request) []int {
+	urlHint := normalizeURLHint(req.URL)
 	domainHint := strings.ToLower(strings.TrimSpace(req.Domain))
-	titleHint := strings.ToLower(strings.TrimSpace(req.Title))
-	best := -1
-	bestScore := -1
+	titleHint := normalizeTitle(req.Title)
+	hasHint := urlHint != "" || domainHint != "" || titleHint != ""
+	urlOrDomainHint := urlHint != "" || domainHint != ""
+	var candidates []int
 	for index, tab := range tabs {
 		if tab.Type != "" && tab.Type != "page" {
 			continue
 		}
-		score := 0
-		if urlHint != "" && strings.Contains(strings.ToLower(tab.URL), urlHint) {
-			score += 4
+		if !hasHint {
+			candidates = append(candidates, index)
+			continue
 		}
-		if domainHint != "" && urlDomain(tab.URL) == domainHint {
-			score += 4
+		urlOrDomainMatched := (urlHint != "" && urlHintMatches(tab.URL, urlHint)) ||
+			(domainHint != "" && urlDomain(tab.URL) == domainHint)
+		if urlOrDomainHint && !urlOrDomainMatched {
+			// An explicit URL/domain hint that does not match must fail closed,
+			// even if the title happens to look similar.
+			continue
 		}
-		if titleHint != "" && strings.Contains(strings.ToLower(tab.Title), titleHint) {
-			score += 2
+		titleMatched := titleHint != "" && titlesMatch(req.Title, tab.Title)
+		if !urlOrDomainHint && titleHint != "" && !titleMatched {
+			continue
 		}
+		candidates = append(candidates, index)
+	}
+	return candidates
+}
+
+// detectActiveTab asks a bounded set of candidate pages whether they are the
+// visible/focused tab. It is best-effort: on any failure the tab is simply not
+// marked active and selection falls back to the first candidate.
+func (p *Provider) detectActiveTab(ctx context.Context, tabs []Tab, candidates []int) int {
+	best := -1
+	bestScore := 0
+	limit := len(candidates)
+	if limit > 8 {
+		limit = 8
+	}
+	for _, index := range candidates[:limit] {
+		score := p.tabActivity(ctx, tabs[index])
 		if score > bestScore {
-			best = index
 			bestScore = score
+			best = index
 		}
 	}
-	if best < 0 {
-		return 0, ErrNoTarget
+	if bestScore == 0 {
+		return -1
 	}
-	tabs[best].Selected = true
-	return best, nil
+	return best
+}
+
+func (p *Provider) tabActivity(ctx context.Context, tab Tab) int {
+	wsURL, err := validateWebSocketURL(tab.WebSocketURL)
+	if err != nil {
+		return 0
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	conn, err := p.dial(probeCtx, wsURL)
+	if err != nil {
+		return 0
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "activity probe complete")
+	client := &wsClient{conn: conn, timeout: 400 * time.Millisecond}
+	var response struct {
+		Result struct {
+			Value struct {
+				Visible string `json:"visible"`
+				Focused bool   `json:"focused"`
+			} `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *json.RawMessage `json:"exceptionDetails"`
+	}
+	if err := client.call(probeCtx, "Runtime.evaluate", map[string]any{
+		"expression":    "({visible: (typeof document !== 'undefined' && document.visibilityState) || '', focused: (typeof document !== 'undefined' && document.hasFocus ? document.hasFocus() : false)})",
+		"returnByValue": true,
+	}, &response); err != nil {
+		return 0
+	}
+	if response.ExceptionDetails != nil {
+		return 0
+	}
+	switch {
+	case response.Result.Value.Visible == "visible" && response.Result.Value.Focused:
+		return 3
+	case response.Result.Value.Visible == "visible":
+		return 2
+	case response.Result.Value.Focused:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func normalizeURLHint(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	return strings.TrimSuffix(value, "/")
+}
+
+func urlHintMatches(tabURL, hint string) bool {
+	tab := normalizeURLHint(tabURL)
+	if tab == "" || hint == "" {
+		return false
+	}
+	return tab == hint || strings.Contains(tab, hint)
+}
+
+func normalizeTitle(raw string) string {
+	title := strings.ToLower(strings.TrimSpace(raw))
+	title = strings.Join(strings.Fields(title), " ")
+	suffixes := []string{
+		" - google chrome",
+		" - microsoft edge",
+		" - chromium",
+		" - chrome",
+		" - edge",
+		" - brave",
+		" - opera",
+		" - vivaldi",
+	}
+	for {
+		trimmed := false
+		for _, suffix := range suffixes {
+			if strings.HasSuffix(title, suffix) {
+				title = strings.TrimSpace(strings.TrimSuffix(title, suffix))
+				trimmed = true
+			}
+		}
+		if !trimmed {
+			return title
+		}
+	}
+}
+
+// titlesMatch compares a window title with a tab title in both directions.
+// Browser window titles normally append " - Google Chrome"/" - Microsoft Edge";
+// normalizeTitle removes that suffix so "Example App - Chrome" matches
+// "Example App". Mutual containment covers pages that add a site suffix.
+func titlesMatch(windowTitle, tabTitle string) bool {
+	window := normalizeTitle(windowTitle)
+	tab := normalizeTitle(tabTitle)
+	if window == "" || tab == "" {
+		return false
+	}
+	return window == tab || strings.Contains(window, tab) || strings.Contains(tab, window)
 }
 
 func urlDomain(raw string) string {
@@ -835,24 +1100,49 @@ func contains(values []string, wanted string) bool {
 func (p *Provider) boundSnapshot(snapshot *Snapshot) {
 	for {
 		raw, err := json.Marshal(snapshot)
-		if err != nil || int64(len(raw)) <= p.cfg.MaxResponseBytes {
+		if err != nil {
+			snapshot.SizeBytes = 0
 			return
 		}
-		if len(snapshot.Elements) == 0 {
+		size := int64(len(raw))
+		if size <= p.cfg.MaxResponseBytes {
+			snapshot.SizeBytes = size
+			return
+		}
+		if len(snapshot.Elements) > 0 {
+			keep := len(snapshot.Elements) / 2
+			snapshot.Elements = snapshot.Elements[:keep]
+			snapshot.Truncated = true
+			snapshot.Complete = false
+			snapshot.NodesObserved = len(snapshot.Elements) + 1
+			if snapshot.Focus != nil && !refExists(snapshot.Elements, snapshot.Focus.Ref) {
+				snapshot.Focus = nil
+			}
+			continue
+		}
+		if len(snapshot.Tabs) > 0 || len(snapshot.Frames) > 0 {
 			snapshot.Tabs = nil
 			snapshot.Frames = nil
-			snapshot.Complete = false
 			snapshot.Truncated = true
-			return
+			snapshot.Complete = false
+			continue
 		}
-		keep := len(snapshot.Elements) / 2
-		snapshot.Elements = snapshot.Elements[:keep]
-		snapshot.Truncated = true
-		snapshot.Complete = false
-		snapshot.NodesObserved = len(snapshot.Elements) + 1
-		if snapshot.Focus != nil && !refExists(snapshot.Elements, snapshot.Focus.Ref) {
+		if snapshot.Scroll != nil {
+			snapshot.Scroll = nil
+			continue
+		}
+		if snapshot.Focus != nil {
 			snapshot.Focus = nil
+			continue
 		}
+		if len(snapshot.Limitations) > 0 {
+			snapshot.Limitations = nil
+			continue
+		}
+		// Nothing else can be safely dropped; the service's aggregate response
+		// budget will decide whether to drop the semantic payload entirely.
+		snapshot.SizeBytes = size
+		return
 	}
 }
 

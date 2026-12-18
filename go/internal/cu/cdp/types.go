@@ -94,6 +94,12 @@ type Snapshot struct {
 	Focus         *Focus    `json:"focus,omitempty"`
 	Limitations   []string  `json:"limitations,omitempty"`
 	Handle        *Handle   `json:"-"`
+	// RefPrefix is the snapshot-scoped prefix every ref carries. It lets the
+	// service reject a ref minted by another snapshot with 410 stale_snapshot.
+	RefPrefix string `json:"-"`
+	// SizeBytes is the marshaled semantic size used by the aggregate memory
+	// budget. It is never serialized.
+	SizeBytes int64 `json:"-"`
 }
 
 // RootNode is the document root of a semantic snapshot.
@@ -155,23 +161,30 @@ type Focus struct {
 
 // Tab is one page target returned by /json/list.
 type Tab struct {
-	TargetID     string `json:"target_id"`
-	Title        string `json:"title"`
-	URL          string `json:"url"`
-	Type         string `json:"type"`
-	Selected     bool   `json:"selected"`
+	TargetID string `json:"target_id"`
+	Title    string `json:"title"`
+	URL      string `json:"url"`
+	Type     string `json:"type"`
+	// Active is best-effort: true only when the page reported
+	// document.visibilityState="visible" (and preferably focus) during this
+	// observation. It is not a self-assigned "the observer picked this tab".
+	Active       bool   `json:"active"`
 	WebSocketURL string `json:"-"`
 }
 
 // Frame is one frame in the page's frame tree.
 type Frame struct {
-	FrameID  string  `json:"frame_id"`
-	ParentID string  `json:"parent_frame_id,omitempty"`
-	URL      string  `json:"url"`
-	Name     string  `json:"name,omitempty"`
-	LoaderID string  `json:"loader_id,omitempty"`
-	Main     bool    `json:"main"`
-	Observed bool    `json:"observed"`
-	Error    string  `json:"error,omitempty"`
-	Scroll   *Scroll `json:"scroll,omitempty"`
+	FrameID  string `json:"frame_id"`
+	ParentID string `json:"parent_frame_id,omitempty"`
+	URL      string `json:"url"`
+	Name     string `json:"name,omitempty"`
+	LoaderID string `json:"loader_id,omitempty"`
+	Main     bool   `json:"main"`
+	Observed bool   `json:"observed"`
+	// CoordinateSpace is "capture" for the main frame and "frame_local" for
+	// nested frames, whose elements intentionally omit global bounds until the
+	// iframe offset is verified on real Chrome/Edge (task 5.1).
+	CoordinateSpace string  `json:"coordinate_space,omitempty"`
+	Error           string  `json:"error,omitempty"`
+	Scroll          *Scroll `json:"scroll,omitempty"`
 }

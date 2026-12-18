@@ -110,6 +110,14 @@ func validateLoopbackURL(parsed *url.URL) error {
 	if parsed.User != nil {
 		return fmt.Errorf("%w: redirect must not contain userinfo", ErrNotLoopback)
 	}
+	port := parsed.Port()
+	if port == "" {
+		return fmt.Errorf("%w: redirect must include an explicit port", ErrNotLoopback)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return fmt.Errorf("%w: redirect port is invalid", ErrNotLoopback)
+	}
 	if _, err := loopbackHost(parsed.Hostname()); err != nil {
 		return err
 	}

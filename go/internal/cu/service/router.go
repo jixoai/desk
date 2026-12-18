@@ -276,6 +276,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		observers = append(observers, "pixel")
 		formats = append(formats, "jpeg", "png")
 	}
+	if s.cdp != nil && s.cdp.Available() {
+		// Static capability advertisement only: this never opens a socket and
+		// never probes a Profile that has not enabled cdp.
+		observers = append(observers, "cdp")
+	}
 	if s.input.Available() {
 		backends = append(backends, "desk_input")
 	}

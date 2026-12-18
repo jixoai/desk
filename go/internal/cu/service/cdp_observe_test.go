@@ -1,8 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -25,25 +28,29 @@ type fakeServiceCDP struct {
 	server *httptest.Server
 	wsBase string
 
-	mu          sync.Mutex
-	loaderID    string
-	versionHits int
-	listHits    int
-	wsHits      int
-	evalHits    int
-	methods     []string
-	contexts    map[int]string
-	nextContext int
-	conns       []*websocket.Conn
+	mu               sync.Mutex
+	loaderID         string
+	evalElementCount int
+	evalElementName  string
+	versionHits      int
+	listHits         int
+	wsHits           int
+	evalHits         int
+	methods          []string
+	contexts         map[int]string
+	nextContext      int
+	conns            []*websocket.Conn
 }
 
 func newFakeServiceCDP(t *testing.T) *fakeServiceCDP {
 	t.Helper()
 	fake := &fakeServiceCDP{
-		t:           t,
-		loaderID:    "L-main-1",
-		contexts:    map[int]string{},
-		nextContext: 10,
+		t:                t,
+		loaderID:         "L-main-1",
+		evalElementCount: 1,
+		evalElementName:  "Submit",
+		contexts:         map[int]string{},
+		nextContext:      10,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
@@ -153,9 +160,11 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 			_ = json.Unmarshal(message.Params, &params)
 			f.mu.Lock()
 			frameID := f.contexts[params.ContextID]
+			count := f.evalElementCount
+			name := f.evalElementName
 			f.evalHits++
 			f.mu.Unlock()
-			result = map[string]any{"result": map[string]any{"type": "object", "value": serviceEvalFor(frameID)}}
+			result = map[string]any{"result": map[string]any{"type": "object", "value": serviceEvalFor(frameID, count, name)}}
 		}
 		response, _ := json.Marshal(map[string]any{"id": message.ID, "result": result})
 		if err := conn.Write(context.Background(), websocket.MessageText, response); err != nil {
@@ -164,19 +173,32 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func serviceEvalFor(frameID string) map[string]any {
-	element := map[string]any{
-		"role": "button", "name": "Submit", "value": nil,
-		"rect":    map[string]any{"x": 100, "y": 50, "width": 100, "height": 25},
-		"states":  []string{"enabled", "focusable"},
-		"actions": []string{"click"},
+func serviceEvalFor(frameID string, count int, name string) map[string]any {
+	if count < 1 {
+		count = 1
 	}
+	elements := make([]any, 0, count)
 	if frameID == "F-child" {
-		element = map[string]any{
+		elements = append(elements, map[string]any{
 			"role": "link", "name": "More", "value": nil,
 			"rect":    map[string]any{"x": 120, "y": 80, "width": 20, "height": 10},
 			"states":  []string{"enabled", "focusable"},
 			"actions": []string{"click"},
+		})
+	} else {
+		elements = append(elements, map[string]any{
+			"role": "button", "name": name, "value": nil,
+			"rect":    map[string]any{"x": 100, "y": 50, "width": 100, "height": 25},
+			"states":  []string{"enabled", "focusable"},
+			"actions": []string{"click"},
+		})
+		for index := 1; index < count; index++ {
+			elements = append(elements, map[string]any{
+				"role": "generic", "name": strings.Repeat("x", 400), "value": nil,
+				"rect":    map[string]any{"x": 20 + (index%15)*20, "y": 20 + (index%10)*20, "width": 10, "height": 10},
+				"states":  []string{"enabled"},
+				"actions": []string{},
+			})
 		}
 	}
 	focusIndex := 0
@@ -195,9 +217,16 @@ func serviceEvalFor(frameID string) map[string]any {
 			"inner_width": 400, "inner_height": 275, "device_pixel_ratio": 2,
 		},
 		"focus_index": focusIndex,
-		"elements":    []any{element},
+		"elements":    elements,
 		"truncated":   false,
 	}
+}
+
+func (f *fakeServiceCDP) setEvalShape(count int, name string) {
+	f.mu.Lock()
+	f.evalElementCount = count
+	f.evalElementName = name
+	f.mu.Unlock()
 }
 
 func writeServiceJSON(w http.ResponseWriter, value any) {
@@ -282,12 +311,13 @@ func TestObserveBrowserProfileReturnsCDPSemanticSnapshot(t *testing.T) {
 	if scroll["y"] != float64(10) || scroll["document_height"] != float64(1200) {
 		t.Fatalf("scroll = %+v", scroll)
 	}
+	snapshotID := payload["snapshot_id"].(string)
 	elements, _ := semantic["elements"].([]any)
 	if len(elements) != 2 {
 		t.Fatalf("elements = %+v", semantic["elements"])
 	}
 	first, _ := elements[0].(map[string]any)
-	if first["ref"] != "e1" || first["role"] != "button" || first["frame_id"] != "F-main" {
+	if first["ref"] != snapshotID+":e1" || first["role"] != "button" || first["frame_id"] != "F-main" {
 		t.Fatalf("element[0] = %+v", first)
 	}
 	bounds, _ := first["bounds"].(map[string]any)
@@ -298,8 +328,22 @@ func TestObserveBrowserProfileReturnsCDPSemanticSnapshot(t *testing.T) {
 	assertBoundsFloat(t, "y", bounds["y"], 1.0/6.0)
 	assertBoundsFloat(t, "w", bounds["w"], 0.25)
 	assertBoundsFloat(t, "h", bounds["h"], 1.0/12.0)
+	second, _ := elements[1].(map[string]any)
+	if second["bounds"] != nil {
+		t.Fatalf("iframe element must not expose a global bounds approximation: %+v", second)
+	}
+	states, _ := second["states"].([]any)
+	foundFrameLocal := false
+	for _, state := range states {
+		if state == "frame_local" {
+			foundFrameLocal = true
+		}
+	}
+	if !foundFrameLocal {
+		t.Fatalf("iframe element must be marked frame_local: %+v", second)
+	}
 	focus, _ := semantic["focus"].(map[string]any)
-	if focus["ref"] != "e1" {
+	if focus["ref"] != snapshotID+":e1" {
 		t.Fatalf("focus = %+v", semantic["focus"])
 	}
 	limitations, _ := semantic["limitations"].([]any)
@@ -313,7 +357,6 @@ func TestObserveBrowserProfileReturnsCDPSemanticSnapshot(t *testing.T) {
 		t.Fatalf("limitations = %+v", limitations)
 	}
 
-	snapshotID := payload["snapshot_id"].(string)
 	status, stored, _ := s.request(t, http.MethodGet, "/cu/v1/snapshots/"+snapshotID, token, nil, nil)
 	if status != 200 {
 		t.Fatalf("snapshot = %d %+v", status, stored)
@@ -324,7 +367,7 @@ func TestObserveBrowserProfileReturnsCDPSemanticSnapshot(t *testing.T) {
 		t.Fatalf("stored semantic = %+v", storedSemantic)
 	}
 	storedFirst, _ := storedElements[0].(map[string]any)
-	if storedFirst["ref"] != "e1" {
+	if storedFirst["ref"] != snapshotID+":e1" {
 		t.Fatalf("refs must stay stable within a snapshot: %+v", storedFirst)
 	}
 
@@ -478,5 +521,256 @@ func assertBoundsFloat(t *testing.T, name string, value any, want float64) {
 	}
 	if math.Abs(got-want) > 1e-6 {
 		t.Fatalf("bounds %s = %f, want %f", name, got, want)
+	}
+}
+
+func TestObserveCapturesPixelAfterSemantic(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	desktop := newFakeDesktop()
+	desktop.window.Exe = `C:\Apps\chrome.exe`
+	desktop.window.Title = "Example App - Chrome"
+	input := newFakeInput(desktop)
+	desktop.onCapture = func() {
+		if _, list, _ := fake.counts(); list == 0 {
+			t.Error("pixel frame was captured before the CDP semantic pass")
+		}
+	}
+	s := startTestServer(t, func(config *Config) {
+		config.Desktop = desktop
+		config.Input = input
+		config.CDP = cdp.Config{Endpoint: fake.endpoint()}
+	})
+	installBrowserProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeBrowserBody("task-order"), nil)
+	if status != 200 || payload["semantic"] == nil {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+}
+
+func TestObserveFailClosedWhenCDPTargetHintMismatches(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	s, _, _ := startCDPServer(t, fake)
+	installBrowserProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+	body := observeBrowserBody("task-mismatch")
+	body["app"] = map[string]any{"exe": "chrome.exe", "url": "https://no-such.example/page"}
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+	if payload["semantic"] != nil {
+		t.Fatalf("a mismatched hint must fail closed to semantic=null: %+v", payload["semantic"])
+	}
+	observers, _ := payload["observers"].([]any)
+	if len(observers) != 1 || observers[0] != "pixel" {
+		t.Fatalf("observers = %+v", payload["observers"])
+	}
+}
+
+func TestMetaAdvertisesCDPWithoutProbing(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	s, _, _ := startCDPServer(t, fake)
+	token := s.token(t)
+	status, payload, _ := s.request(t, http.MethodGet, "/cu/v1/meta", token, nil, nil)
+	if status != 200 {
+		t.Fatalf("meta = %d %+v", status, payload)
+	}
+	capabilities, _ := payload["capabilities"].(map[string]any)
+	observers, _ := capabilities["observers"].([]any)
+	found := false
+	for _, observer := range observers {
+		if observer == "cdp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("meta observers = %+v", observers)
+	}
+	if version, list, ws := fake.counts(); version != 0 || list != 0 || ws != 0 {
+		t.Fatalf("meta must not probe CDP: version=%d list=%d ws=%d", version, list, ws)
+	}
+}
+
+func TestObserveResponseBudgetTrimsSemantic(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	fake.setEvalShape(120, "Submit")
+	desktop := newFakeDesktop()
+	desktop.window.Exe = `C:\Apps\chrome.exe`
+	desktop.window.Title = "Example App - Chrome"
+	input := newFakeInput(desktop)
+	const limit = 8 << 10
+	s := startTestServer(t, func(config *Config) {
+		config.Desktop = desktop
+		config.Input = input
+		config.CDP = cdp.Config{Endpoint: fake.endpoint()}
+		config.MaxObserveResponseBytes = limit
+	})
+	installBrowserProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+	body := observeBrowserBody("task-budget")
+	body["options"] = map[string]any{"frame": "none", "semantic": "auto"}
+	encoded, _ := json.Marshal(body)
+	request, _ := http.NewRequest(http.MethodPost, s.base+"/cu/v1/observe", bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Desk-CU-Contract", "1")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
+	if response.StatusCode != 200 {
+		t.Fatalf("observe = %d %s", response.StatusCode, raw)
+	}
+	if len(raw) > limit {
+		t.Fatalf("observe response = %d bytes, limit %d", len(raw), limit)
+	}
+	payload := map[string]any{}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	semantic, _ := payload["semantic"].(map[string]any)
+	if semantic == nil || semantic["truncated"] != true {
+		t.Fatalf("semantic must be trimmed and marked truncated: %+v", semantic)
+	}
+	elements, _ := semantic["elements"].([]any)
+	if len(elements) >= 120 {
+		t.Fatalf("semantic elements were not trimmed: %d", len(elements))
+	}
+}
+
+func TestObserveResponseBudgetRejectsOversizedBase(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	desktop := newFakeDesktop()
+	desktop.window.Exe = `C:\Apps\chrome.exe`
+	input := newFakeInput(desktop)
+	s := startTestServer(t, func(config *Config) {
+		config.Desktop = desktop
+		config.Input = input
+		config.CDP = cdp.Config{Endpoint: fake.endpoint()}
+		config.MaxObserveResponseBytes = 200
+	})
+	installBrowserProfile(t, s)
+	token := s.token(t, auth.ScopeObserve)
+	body := observeBrowserBody("task-budget-reject")
+	body["options"] = map[string]any{"frame": "none", "semantic": "auto"}
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != http.StatusRequestEntityTooLarge || errorCode(payload) != "payload_too_large" {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+}
+
+func TestSnapshotStoreEnforcesSemanticBudget(t *testing.T) {
+	fixed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	store := newSnapshotStore(func() time.Time { return fixed }, 3000)
+	for index := 0; index < 12; index++ {
+		store.add(&snapshotRecord{
+			ID:        fmt.Sprintf("snap-%02d", index),
+			CreatedAt: fixed,
+			Semantic: &cdp.Snapshot{
+				Provider: "cdp",
+				Elements: []cdp.Element{{Ref: strings.Repeat("x", 500), Role: "button"}},
+			},
+		})
+	}
+	if store.semanticBytes > 3000 {
+		t.Fatalf("semantic bytes = %d, budget 3000", store.semanticBytes)
+	}
+	if len(store.records) >= 12 {
+		t.Fatalf("records = %d, oldest snapshots were not evicted", len(store.records))
+	}
+	if _, ok := store.get("snap-00"); ok {
+		t.Fatal("oldest snapshot must be evicted")
+	}
+	if _, ok := store.get("snap-11"); !ok {
+		t.Fatal("newest snapshot must be retained")
+	}
+}
+
+func TestActSucceedsForUnchangedCDPSnapshot(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	s, _, input := startCDPServer(t, fake)
+	installBrowserProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeBrowserBody("task-ok"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	body := actBody("1c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-ok", "task-ok:step-1:click", snapshotID, version)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != true {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 1 {
+		t.Fatalf("clicks = %d", clicks)
+	}
+}
+
+func TestActRejectsSnapshotWhenCDPGenerationUnavailable(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	s, _, input := startCDPServer(t, fake)
+	installBrowserProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeBrowserBody("task-down-act"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	fake.server.Close()
+
+	body := actBody("2c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-down-act", "task-down-act:step-1:click", snapshotID, version)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "stale_snapshot" || details["reason"] != "semantic_generation_unavailable" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("stale snapshot must not inject input: %d clicks", clicks)
+	}
+}
+
+func TestActRejectsCrossSnapshotRef(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	s, _, input := startCDPServer(t, fake)
+	installBrowserProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeBrowserBody("task-ref"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	body := actBody("3c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-ref", "task-ref:step-1:click", snapshotID, version)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": "snap_other:e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "stale_snapshot" || details["reason"] != "stale_ref" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("cross-snapshot ref must not inject input: %d clicks", clicks)
 	}
 }

@@ -395,17 +395,6 @@ Bearer 鉴权，任意有效 token（无需额外 scope）。用于适配器组�
 - `bounds` 与帧使用同一 `normalized_0_1` 基准；用 `target.bounds` / `capture_bounds` 反算。
 - `complete=false` / `truncated=true` 表示达到节点/深度预算；已观察部分仍可用，不伪造未观察节点。
 - 未启用 UIA/CDP 的 Profile MUST 返回 `semantic: null`，且不得产生任何 UIA 探测。
-- 像素 Provider 始终是帧源：浏览器 Profile 的 `observe:["cdp"]` 仍返回帧/窗口/DPI 元数据，`observers` 为实际使用的 `["pixel","cdp"]`；CDP 失败时 `semantic:null`、`observers:["pixel"]`，不阻塞像素观测。
-
-#### 5.3.1 CDP Provider 补充
-
-CDP 仅在 Profile 的 `observe` 链显式包含 `"cdp"` 时调用；`default`、微信、未匹配应用和 `semantic:"none"` 均不探测 CDP。CDP 只读，不实现动作后端。除上面的通用字段外，`semantic` 可包含以下 CDP 专用字段（消费方可忽略未知字段）：
-
-- `snapshot_id`、`generation`：`generation` 由 frame tree 的 frame/loader 标识计算，主框架导航或 iframe 增删/重载后变化；`act` 引用变化后的快照返回 `410 stale_snapshot`（`details.reason="semantic_generation_changed"`）。
-- `tabs[]`（`target_id`/`title`/`url`/`type`/`selected`）、`frames[]`（`frame_id`/`parent_frame_id`/`url`/`name`/`loader_id`/`main`/`observed`/`scroll`）、`scroll`（主框架滚动与视口/文档尺寸）、`focus`（聚焦元素 ref/bounds）、`elements[].frame_id`。
-- `limitations[]`：固定包含 `file_dialog`、`native_popup`、`browser_chrome`，提示 CDP 看不到文件选择/保存、打印、HTTP 认证/权限提示、下载 shelf、原生右键菜单、浏览器 chrome、UAC/安全桌面等；这些场景必须回退到像素 + Desk 键鼠/宏或用户接管，不得用 OCR 或像素猜测伪造控件。
-- `elements[].ref` 只在同一 `snapshot_id` 生命周期内稳定；`bounds` 与其他语义节点同样使用相对 `capture_bounds` 的 `normalized_0_1`。密码字段 `value=null` 且 `states` 含 `sensitive`。
-- 端点、端口、用户数据目录、回环/安全约束与坐标近似见 `docs/cu-cdp-provider.md`；默认探测 `127.0.0.1:9222/9223`，可用 `DESK_CU_CDP_ENDPOINT` 或 `DESK_CU_CDP_PORTS` 覆盖，且只接受回环 HTTP/WS。CDP 不可用、超时或页面不可观测时 `semantic:null`，像素帧仍然可用。
 
 ### 5.4 快照失效
 
@@ -1214,7 +1203,7 @@ OwnerBot 的默认 Harness MUST 排除 `computer_use` 等 CU 执行工具；`con
 以下不影响 v1 已冻结字段/端点，但实现前需定稿；未定稿前按本文默认值执行：
 
 1. **帧最终编码**：v1 固定 JPEG（默认）/PNG；是否增加 WebP、原始 BGRA、或复用 engine H.264 帧作为 CU 观测输入，待评测后定。帧格式新增只允许在 v1 增加可选枚举，不改变现有语义。
-2. **CDP 端口探测**：v1 实现采用回环 HTTP/WS、`9222/9223` 默认探测与 `DESK_CU_CDP_ENDPOINT`/`DESK_CU_CDP_PORTS` 覆盖；多标签/iframe 映射、用户数据目录冲突、文件对话框回退与坐标/缩放/DPI 仍待 Chrome/Edge 实机定稿（任务 5.1），详见 `docs/cu-cdp-provider.md`。
+2. **CDP 端口探测**：Chrome/Edge 远程调试端口发现、用户数据目录冲突、多标签/iframe 映射、文件对话框回退，待 Chrome/Edge 实机定稿。
 3. **UIA 细节**：COM 线程模型、跨进程/权限级别（UIPI）、密码字段遮蔽规则、对监听 UIA 应用完全不探测的实机验证。
 4. **事件源**：WinEventHook 具体 hook 集合、焦点/前台轮询频率、剪贴板监听方式；payload 已冻结，源可替换。
 5. **多屏/混合 DPI**：DWM 扩展边界、窗口阴影、跨屏窗口、每显示器缩放切换的验收矩阵。

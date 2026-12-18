@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,12 @@ const (
 	frameMaxBytes    = 256 << 20
 	snapshotLimit    = 512
 	inlineFrameLimit = 2 << 20
+
+	// defaultSemanticMemoryBudget bounds all retained semantic payloads, not
+	// per snapshot. The per-snapshot cap is cdp.DefaultMaxResponseBytes (8 MiB).
+	defaultSemanticMemoryBudget = 64 << 20
+	// defaultObserveResponseBytes is the contract's whole observe response cap.
+	defaultObserveResponseBytes = 8 << 20
 )
 
 // frameMeta is the wire metadata for one captured frame.
@@ -263,37 +270,105 @@ type snapshotRecord struct {
 	Monitors       []desktop.Monitor
 	Frame          *frameMeta
 	Semantic       *cdp.Snapshot
+	SemanticBytes  int64
 	CDPHandle      *cdp.Handle
 }
 
 // snapshotStore keeps snapshots in process memory for the 30 second window.
+// semanticBudget bounds the aggregate semantic payload across all retained
+// snapshots so an observe loop cannot pin hundreds of MiB.
 type snapshotStore struct {
-	mu      sync.Mutex
-	now     func() time.Time
-	next    int64
-	records map[string]*snapshotRecord
-	order   []string
+	mu             sync.Mutex
+	now            func() time.Time
+	next           int64
+	records        map[string]*snapshotRecord
+	order          []string
+	semanticBudget int64
+	semanticBytes  int64
 }
 
-func newSnapshotStore(now func() time.Time) *snapshotStore {
-	return &snapshotStore{now: now, records: map[string]*snapshotRecord{}}
+func newSnapshotStore(now func() time.Time, semanticBudget int64) *snapshotStore {
+	if semanticBudget <= 0 {
+		semanticBudget = defaultSemanticMemoryBudget
+	}
+	return &snapshotStore{
+		now:            now,
+		records:        map[string]*snapshotRecord{},
+		semanticBudget: semanticBudget,
+	}
+}
+
+func (s *snapshotStore) reserveVersion() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next++
+	return s.next
 }
 
 func (s *snapshotStore) add(record *snapshotRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.next++
-	record.Version = s.next
+	if record.Version == 0 {
+		s.next++
+		record.Version = s.next
+	} else if record.Version > s.next {
+		s.next = record.Version
+	}
 	if record.ExpiresAt.IsZero() {
 		record.ExpiresAt = record.CreatedAt.Add(snapshotTTL)
 	}
+	record.SemanticBytes = semanticSize(record.Semantic)
 	s.records[record.ID] = record
 	s.order = append(s.order, record.ID)
-	if len(s.order) > snapshotLimit {
-		oldest := s.order[0]
-		s.order = s.order[1:]
-		delete(s.records, oldest)
+	s.semanticBytes += record.SemanticBytes
+	s.enforceLimitsLocked(record.ID)
+}
+
+func (s *snapshotStore) enforceLimitsLocked(keep string) {
+	for len(s.records) > snapshotLimit || s.semanticBytes > s.semanticBudget {
+		oldest := ""
+		for _, id := range s.order {
+			if _, ok := s.records[id]; ok {
+				oldest = id
+				break
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		if oldest == keep && len(s.records) == 1 {
+			// A single snapshot larger than the configured budget is kept; the
+			// per-snapshot cap and the response budget already bound it.
+			return
+		}
+		s.removeLocked(oldest)
 	}
+}
+
+func (s *snapshotStore) removeLocked(id string) {
+	record, ok := s.records[id]
+	if !ok {
+		return
+	}
+	delete(s.records, id)
+	s.semanticBytes -= record.SemanticBytes
+	for index, value := range s.order {
+		if value == id {
+			s.order = append(s.order[:index], s.order[index+1:]...)
+			break
+		}
+	}
+}
+
+func semanticSize(snapshot *cdp.Snapshot) int64 {
+	if snapshot == nil {
+		return 0
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return 0
+	}
+	return int64(len(raw))
 }
 
 func (s *snapshotStore) get(id string) (*snapshotRecord, bool) {
@@ -304,7 +379,7 @@ func (s *snapshotStore) get(id string) (*snapshotRecord, bool) {
 		return nil, false
 	}
 	if !s.now().Before(record.ExpiresAt) {
-		delete(s.records, id)
+		s.removeLocked(id)
 		return nil, false
 	}
 	return record, true
@@ -322,6 +397,7 @@ func (s *snapshotStore) pruneExpired() {
 		}
 		if !now.Before(record.ExpiresAt) {
 			delete(s.records, id)
+			s.semanticBytes -= record.SemanticBytes
 			continue
 		}
 		kept = append(kept, id)
