@@ -410,6 +410,8 @@ func actionEcho(action *actAction) map[string]any {
 		if action.DurationMS != nil {
 			echo["duration_ms"] = *action.DurationMS
 		}
+	case "macro":
+		echo["name"] = macroName(action.Macro)
 	}
 	return echo
 }

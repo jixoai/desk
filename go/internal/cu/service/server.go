@@ -19,6 +19,7 @@ import (
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/idempotency"
+	"github.com/jixoai/desk/go/internal/cu/macro"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/secure"
 )
@@ -53,6 +54,7 @@ type Server struct {
 
 	profileStore *profile.FileStore
 	profiles     *profile.Registry
+	macros       *macro.Store
 	auth         *auth.Store
 	idem         *idempotency.Store
 	events       *Hub
@@ -137,6 +139,9 @@ func New(cfg Config) (*Server, error) {
 	if err := secure.EnsurePrivateDir(cudirs.FramesDir(stateDir)); err != nil {
 		return nil, err
 	}
+	if err := secure.EnsurePrivateDir(cudirs.MacrosDir(stateDir)); err != nil {
+		return nil, err
+	}
 
 	profileStore := profile.NewFileStore(cudirs.ProfilePath(stateDir))
 	registry, err := profile.NewRegistry(profileStore, now)
@@ -152,6 +157,7 @@ func New(cfg Config) (*Server, error) {
 		logger:       logger,
 		profileStore: profileStore,
 		profiles:     registry,
+		macros:       macro.NewStore(cudirs.MacrosPath(stateDir), now),
 		auth:         auth.Open(cudirs.AuthPath(configDir), now),
 		idem:         idempotency.Open(cudirs.IdempotencyPath(stateDir), now),
 		events:       NewHub(now),
@@ -176,6 +182,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if server.input == nil {
 		server.input = desktop.NewInput()
+	}
+	if validator, ok := server.input.(desktop.KeyValidator); ok {
+		server.macros.WithKeyValidator(validator)
 	}
 	if server.inputMonitor == nil && !cfg.DisableInputMonitor {
 		server.inputMonitor = desktop.NewInputMonitor()
@@ -205,6 +214,9 @@ func New(cfg Config) (*Server, error) {
 
 // Registry exposes the profile registry for the CLI and tests.
 func (s *Server) Registry() *profile.Registry { return s.profiles }
+
+// Macros exposes the macro store for the CLI and tests.
+func (s *Server) Macros() *macro.Store { return s.macros }
 
 // AuthStore exposes the auth store for the CLI and tests.
 func (s *Server) AuthStore() *auth.Store { return s.auth }

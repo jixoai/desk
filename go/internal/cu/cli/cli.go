@@ -41,6 +41,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runExec(args[1:], stdin, stdout, stderr)
 	case "grant":
 		return runGrant(args[1:], stdout, stderr)
+	case "macro":
+		return runMacro(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintln(stdout, DefaultVersion)
 		return 0
@@ -71,6 +73,7 @@ usage:
   desk-cu token list|rotate [ID]|revoke ID [--json]
   desk-cu idempotency reset [--json]
   desk-cu profile list|show ID|examples|history|validate FILE|set FILE|delete ID|rollback REV [--json]
+  desk-cu macro list|show NAME|validate FILE|set FILE [--json]
   desk-cu version
 `)
 }

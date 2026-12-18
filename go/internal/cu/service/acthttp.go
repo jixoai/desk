@@ -12,6 +12,7 @@ import (
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
+	"github.com/jixoai/desk/go/internal/cu/macro"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 )
 
@@ -149,11 +150,16 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeoutMS := 15000
+	maxTimeoutMS := 60000
+	if request.Action.Type == "macro" {
+		timeoutMS = 30000
+		maxTimeoutMS = 120000
+	}
 	if request.TimeoutMS != nil {
 		timeoutMS = *request.TimeoutMS
 	}
-	if timeoutMS < 1 || timeoutMS > 60000 {
-		writeAPIError(w, requestIDValue, invalidArgument("timeout_ms must be between 1 and 60000"))
+	if timeoutMS < 1 || timeoutMS > maxTimeoutMS {
+		writeAPIError(w, requestIDValue, invalidArgument(fmt.Sprintf("timeout_ms must be between 1 and %d for this action", maxTimeoutMS)))
 		return
 	}
 	includeFrames := request.Options != nil && request.Options.IncludeFrames
@@ -197,23 +203,42 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(failure)
 		return
 	}
-	if backend == profile.ActDeskInput && !s.input.Available() {
-		abort(backendUnavailable("desk_input", "desk input is not available on this platform", errors.New("unsupported")))
-		return
-	}
-	if request.Action.Type == "press" || request.Action.Type == "hotkey" {
-		if validator, ok := s.input.(desktop.KeyValidator); ok {
-			if err := validator.ValidateKeys(request.Action.Keys); err != nil {
-				abort(invalidArgument(err.Error()))
-				return
+
+	var (
+		macroDoc    *macro.Document
+		macroValues macro.Values
+		plan        *actionPlan
+	)
+	if backend == profile.ActDeskMacro {
+		if !s.input.Available() {
+			abort(backendUnavailable("desk_macro", "desk input is not available on this platform", errors.New("unsupported")))
+			return
+		}
+		document, values, failure := s.prepareMacro(request.Action)
+		if failure != nil {
+			abort(failure)
+			return
+		}
+		macroDoc = &document
+		macroValues = values
+	} else {
+		if backend == profile.ActDeskInput && !s.input.Available() {
+			abort(backendUnavailable("desk_input", "desk input is not available on this platform", errors.New("unsupported")))
+			return
+		}
+		if request.Action.Type == "press" || request.Action.Type == "hotkey" {
+			if validator, ok := s.input.(desktop.KeyValidator); ok {
+				if err := validator.ValidateKeys(request.Action.Keys); err != nil {
+					abort(invalidArgument(err.Error()))
+					return
+				}
 			}
 		}
-	}
-
-	plan, failure := planAction(record, request.Action)
-	if failure != nil {
-		abort(failure)
-		return
+		plan, failure = planAction(record, request.Action)
+		if failure != nil {
+			abort(failure)
+			return
+		}
 	}
 
 	holder, failure := s.ownership.AcquireAI(token.ID)
@@ -223,12 +248,15 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.ownership.ReleaseAI(holder)
 
-	windowActivated, failure := s.prepareForeground(record, pinned, request.Action)
-	if failure != nil {
-		abort(failure)
-		return
+	windowActivated := false
+	if macroDoc == nil {
+		windowActivated, failure = s.prepareForeground(record, pinned, request.Action)
+		if failure != nil {
+			abort(failure)
+			return
+		}
+		plan.windowActivated = windowActivated
 	}
-	plan.windowActivated = windowActivated
 
 	state := &actionState{}
 	execCtx, cancelExec := context.WithTimeout(r.Context(), time.Duration(timeoutMS)*time.Millisecond)
@@ -259,6 +287,10 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 
 	resultCh := make(chan *actExecution, 1)
 	go func() {
+		if macroDoc != nil {
+			resultCh <- s.executeMacro(execCtx, record, pinned, *macroDoc, macroValues, request.Action, state, includeFrames)
+			return
+		}
 		resultCh <- s.executeAct(execCtx, record, pinned, backend, request.Action, plan, state, includeFrames)
 	}()
 
@@ -378,7 +410,10 @@ func chooseBackend(pinned profile.PinnedProfile, requested string, action *actAc
 	case profile.ActCDP:
 		return "", unsupportedCapability("the CDP action backend is not implemented in this slice", "cdp")
 	case profile.ActDeskMacro:
-		return "", unsupportedCapability("the macro engine is not implemented in this slice", "desk_macro")
+		if containsString(pinned.Act, profile.ActDeskMacro) {
+			return profile.ActDeskMacro, nil
+		}
+		return "", unsupportedCapability("the pinned profile act chain does not include desk_macro", "desk_macro")
 	default:
 		return "", unsupportedCapability("no action backend can express this action", requires)
 	}
@@ -483,7 +518,19 @@ func validateActAction(action *actAction) *apiError {
 		if action.DurationMS != nil && (*action.DurationMS < 0 || *action.DurationMS > 60000) {
 			return invalidArgument("drag.duration_ms must be between 0 and 60000")
 		}
-	case "macro", "invoke":
+	case "macro":
+		if len(action.Macro) == 0 || string(action.Macro) == "null" {
+			return invalidArgument("macro requires macro.name and macro.params")
+		}
+		if _, err := macro.ParseInvocation(action.Macro); err != nil {
+			return invalidArgument(err.Error())
+		}
+		if action.Target != nil || action.Button != "" || action.ClickCount != nil || action.Text != "" ||
+			len(action.Keys) > 0 || action.Direction != "" || action.Amount != nil ||
+			action.From != nil || action.To != nil || action.DurationMS != nil || action.Pattern != "" {
+			return invalidArgument("macro does not accept target, button, text, keys, direction, amount, from, to, duration_ms or pattern")
+		}
+	case "invoke":
 		// Parsed so the failure is a structured unsupported_capability rather
 		// than an unknown-action error.
 	default:

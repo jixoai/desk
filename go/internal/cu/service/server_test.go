@@ -695,7 +695,7 @@ func TestMetaReportsOnlyImplementedCapabilities(t *testing.T) {
 	capabilities, _ := payload["capabilities"].(map[string]any)
 	allowed := map[string]map[string]bool{
 		"observers":     {"pixel": true},
-		"backends":      {"desk_input": true},
+		"backends":      {"desk_input": true, "desk_macro": true},
 		"frame_formats": {"jpeg": true, "png": true},
 	}
 	for key, permitted := range allowed {

@@ -75,6 +75,16 @@ func FramesDir(stateDir string) string {
 	return filepath.Join(CUStateDir(stateDir), "frames")
 }
 
+// MacrosDir holds the parameterized macro store.
+func MacrosDir(stateDir string) string {
+	return filepath.Join(CUStateDir(stateDir), "macros")
+}
+
+// MacrosPath is the macro store document inside the macros directory.
+func MacrosPath(stateDir string) string {
+	return filepath.Join(MacrosDir(stateDir), "macros.json")
+}
+
 // AuthPath is the local auth store (token digests and pairing codes).
 func AuthPath(configDir string) string {
 	return filepath.Join(CUConfigDir(configDir), "auth.json")
