@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,13 +34,7 @@ func discoverEndpoint(stateDir string) (string, error) {
 }
 
 func localHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 2 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			// The contract forbids redirects for loopback CU endpoints.
-			return http.ErrUseLastResponse
-		},
-	}
+	return adapterHTTPClient(probeTimeout())
 }
 
 func health(baseURL string) (map[string]any, error) {
@@ -71,6 +66,10 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	if ok, code := parseFlagSet(set, args, stderr); !ok {
 		return code
 	}
+	if set.NArg() > 0 {
+		writeCLIError(stdout, "INVALID_ARGS", "status accepts no positional arguments", map[string]any{}, *jsonOutput)
+		return 2
+	}
 	stateDir, configDir, err := resolveDirs(flags)
 	if err != nil {
 		writeCLIError(stdout, "E_CU_CLI_REFUSED", err.Error(), map[string]any{}, *jsonOutput)
@@ -78,7 +77,8 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	baseURL, err := discoverEndpoint(stateDir)
 	if err != nil {
-		writeCLIError(stdout, "E_CU_CLI_REFUSED", "Desk CU service unreachable: "+err.Error(),
+		writeCLIError(stdout, "E_CU_CLI_REFUSED",
+			"Desk CU service unreachable; status is unknown: "+err.Error(),
 			map[string]any{"endpoint": baseURL}, *jsonOutput)
 		return 1
 	}
@@ -92,6 +92,11 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 	store := auth.Open(cudirs.AuthPath(configDir), time.Now)
 	tokens, tokenErr := store.List()
+	if tokenErr != nil {
+		writeCLIError(stdout, "E_CU_CLI_REFUSED",
+			"the local auth store is unreadable: "+tokenErr.Error(), map[string]any{}, *jsonOutput)
+		return 1
+	}
 	active := 0
 	boundAt := ""
 	for _, token := range tokens {
@@ -108,15 +113,32 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	} else if len(tokens) > 0 {
 		status = "revoked"
 	}
-	if tokenErr != nil {
-		status = "unpaired"
-	}
 
 	stopped, _ := healthPayload["stopped"].(bool)
 	control := service.ReadControl(cudirs.ControlPath(stateDir))
 	serverVersion, _ := healthPayload["server_version"].(string)
 	if serverVersion == "" {
 		serverVersion = DefaultVersion
+	}
+	contract := "1"
+	if value := intField(healthPayload["contract_version"]); value > 0 {
+		contract = strconv.Itoa(value)
+	}
+	// /meta is authenticated; when a token is available it is the authoritative
+	// version/profile fact. Without one the health document still answers.
+	if token, err := loadToken(); err == nil && token != "" {
+		cfg := adapterConfig{baseURL: baseURL, token: token, timeout: probeTimeout()}
+		if response, err := cfg.do(http.MethodGet, "/cu/v1/meta", nil, probeTimeout()); err == nil &&
+			response.Status == http.StatusOK {
+			if meta, err := decodeJSONObject(response.Body); err == nil {
+				if value := stringFieldValue(meta["server_version"]); value != "" {
+					serverVersion = value
+				}
+				if value := intField(meta["contract_version"]); value > 0 {
+					contract = strconv.Itoa(value)
+				}
+			}
+		}
 	}
 
 	document := map[string]any{
@@ -146,7 +168,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 		"version": map[string]any{
 			"package":  serverVersion,
 			"protocol": service.ProtocolVersion,
-			"contract": "1",
+			"contract": contract,
 		},
 		"ts": float64(time.Now().UnixNano()) / 1e9,
 	}
@@ -157,7 +179,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "endpoint: %s\n", baseURL)
 	fmt.Fprintf(stdout, "binding:  %s\n", status)
 	fmt.Fprintf(stdout, "stopped:  %t (epoch %d)\n", stopped, control.Epoch)
-	fmt.Fprintf(stdout, "version:  %s (%s, contract 1)\n", serverVersion, service.ProtocolVersion)
+	fmt.Fprintf(stdout, "version:  %s (%s, contract %s)\n", serverVersion, service.ProtocolVersion, contract)
 	fmt.Fprintf(stdout, "tcc:      unknown (not probed in this slice)\n")
 	return 0
 }

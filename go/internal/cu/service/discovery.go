@@ -57,12 +57,23 @@ func ValidateBaseURL(raw string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("cannot resolve localhost: %w", err)
 		}
+		// Pin the normalized endpoint to the loopback address that was just
+		// checked, so a later DNS change cannot redirect the bearer request
+		// (TOCTOU between validation and dial).
+		pinned := ""
 		for _, address := range addresses {
 			ip := net.ParseIP(address)
 			if ip == nil || !ip.IsLoopback() {
 				return "", fmt.Errorf("localhost resolves to a non-loopback address %s", address)
 			}
+			if pinned == "" || (ip.To4() != nil && net.ParseIP(pinned).To4() == nil) {
+				pinned = ip.String()
+			}
 		}
+		if pinned == "" {
+			return "", fmt.Errorf("localhost did not resolve to a loopback address")
+		}
+		host = pinned
 	default:
 		return "", fmt.Errorf("endpoint host %q is not loopback", host)
 	}
