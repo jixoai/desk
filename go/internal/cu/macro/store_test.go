@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+type acceptAllKeys struct{}
+
+func (acceptAllKeys) ValidateKeys([]string) error { return nil }
+
+func testStore(path string, now func() time.Time) *Store {
+	return NewStore(path, now).WithKeyValidator(acceptAllKeys{})
+}
+
 func testDocument(t *testing.T) Document {
 	t.Helper()
 	document, err := ParseDraft(encodeDraft(t, validDraft()))
@@ -22,7 +30,7 @@ func testDocument(t *testing.T) Document {
 func TestStoreVersionsAreMonotonicAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "macros", "macros.json")
 	now := func() time.Time { return time.UnixMilli(1766044800000) }
-	store := NewStore(path, now)
+	store := testStore(path, now)
 	first, err := store.Save(testDocument(t), "user:local")
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +46,7 @@ func TestStoreVersionsAreMonotonicAcrossRestart(t *testing.T) {
 		t.Fatalf("second save = %+v", second)
 	}
 
-	restarted := NewStore(path, now)
+	restarted := testStore(path, now)
 	loaded, found, err := restarted.Get("search.send")
 	if err != nil || !found {
 		t.Fatalf("get after restart: found=%v err=%v", found, err)
@@ -61,7 +69,7 @@ func TestStoreVersionsAreMonotonicAcrossRestart(t *testing.T) {
 
 func TestStoreRejectsInvalidDocumentsWithoutWriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "macros", "macros.json")
-	store := NewStore(path, time.Now)
+	store := testStore(path, time.Now)
 	draft := testDocument(t)
 	draft.Name = "Invalid Name"
 	if _, err := store.Save(draft, "user:local"); err == nil {
@@ -109,7 +117,7 @@ func TestStoreRejectsCorruptAndUnknownFields(t *testing.T) {
 func TestStoreWritesAtomicallyAndPrivately(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "macros", "macros.json")
-	store := NewStore(path, time.Now)
+	store := testStore(path, time.Now)
 	if _, err := store.Save(testDocument(t), "user:local"); err != nil {
 		t.Fatal(err)
 	}
@@ -135,9 +143,35 @@ func TestStoreWritesAtomicallyAndPrivately(t *testing.T) {
 	}
 }
 
+func TestStoreFailsClosedWhenKeysCannotBeValidated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "macros", "macros.json")
+	draft := testDocument(t)
+	if _, err := NewStore(path, time.Now).Save(draft, "user:local"); err == nil {
+		t.Fatal("store without a key validator must reject a macro with press steps")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("fail-closed save wrote the store: %v", err)
+	}
+}
+
+type rejectKeys struct{}
+
+func (rejectKeys) ValidateKeys([]string) error { return os.ErrInvalid }
+
+func TestStoreRejectsUnknownKeyNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "macros", "macros.json")
+	store := NewStore(path, time.Now).WithKeyValidator(rejectKeys{})
+	if _, err := store.Save(testDocument(t), "user:local"); err == nil {
+		t.Fatal("invalid key names must not save")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("invalid-key save wrote the store: %v", err)
+	}
+}
+
 func TestStoreConcurrentSavesStayConsistent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "macros", "macros.json")
-	store := NewStore(path, time.Now)
+	store := testStore(path, time.Now)
 	draft := testDocument(t)
 	var wg sync.WaitGroup
 	for index := 0; index < 5; index++ {

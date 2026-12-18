@@ -183,6 +183,9 @@ func New(cfg Config) (*Server, error) {
 	if server.input == nil {
 		server.input = desktop.NewInput()
 	}
+	if validator, ok := server.input.(desktop.KeyValidator); ok {
+		server.macros.WithKeyValidator(validator)
+	}
 	if server.inputMonitor == nil && !cfg.DisableInputMonitor {
 		server.inputMonitor = desktop.NewInputMonitor()
 	}

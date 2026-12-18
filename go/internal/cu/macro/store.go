@@ -15,8 +15,9 @@ import (
 // Store persists macros in one private JSON document. Every save validates the
 // whole document, writes atomically and bumps that macro's version by one.
 type Store struct {
-	path string
-	now  func() time.Time
+	path         string
+	now          func() time.Time
+	keyValidator KeyValidator
 }
 
 // NewStore returns a store backed by path. The parent directory is created with
@@ -26,6 +27,13 @@ func NewStore(path string, now func() time.Time) *Store {
 		now = time.Now
 	}
 	return &Store{path: path, now: now}
+}
+
+// WithKeyValidator attaches the platform key validator used to fail closed
+// before saving macros that press keys the host cannot deliver.
+func (s *Store) WithKeyValidator(validator KeyValidator) *Store {
+	s.keyValidator = validator
+	return s
 }
 
 // Path returns the backing file.
@@ -89,6 +97,9 @@ func (s *Store) Save(draft Document, actor string) (Document, error) {
 		return Document{}, &ValidationError{Issues: []Issue{{Path: "updatedBy", Message: "must be a non-empty string"}}}
 	}
 	if err := ValidateDocument(draft); err != nil {
+		return Document{}, err
+	}
+	if err := ValidateDocumentKeys(draft, s.keyValidator); err != nil {
 		return Document{}, err
 	}
 	var stored Document

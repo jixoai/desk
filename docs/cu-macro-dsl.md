@@ -21,6 +21,8 @@
 | 版本 | 每个 `name` 单调递增；重启/删除后由 `lastVersions` 高水位继续递增 |
 | 审计 | `version`、`createdAt`、`updatedAt`（epoch 毫秒）、`updatedBy` |
 
+> v1 没有删除命令：`lastVersions` 只用于重启后保持版本单调，不存在通过 CLI 删除宏的路径；不要声称已支持删除。`desk-cu macro validate|set FILE` 读取的草稿文件最大 1 MiB，超过即拒绝。
+
 管理命令：
 
 ```text
@@ -76,8 +78,8 @@ desk-cu macro show NAME [--json]
 | `type` | 值 | 约束 |
 |---|---|---|
 | `string` | 字符串 | `minLength`/`maxLength`；≤64 KiB |
-| `enum` | 字符串 | 非空 `enum` 数组，值唯一 |
-| `integer` | 整数 | `minimum`/`maximum` |
+| `enum` | 字符串 | 非空 `enum` 数组，值唯一；≤64 个值，每个值 ≤256 字符 |
+| `integer` | 整数 | `minimum`/`maximum`；必须是 `±2^53` 内可精确表示的整数（超出拒绝，避免 float→int 截断） |
 | `number` | 数字 | `minimum`/`maximum` |
 | `boolean` | 布尔 | — |
 | `point` | `{x,y}` | 归一化 0..1 |
@@ -86,6 +88,7 @@ desk-cu macro show NAME [--json]
 - `required:true` 且声明 `default` 非法。
 - 被步骤/条件引用的参数必须是 `required` 或有 `default`。
 - 调用时未知参数、缺失必填、类型/范围/枚举不符均返回 `400 invalid_argument`（`details.issues`）。
+- 保存时用平台 `ValidateKeys` 校验 `press`/`hotkey` 的键名；若宿主输入后端不支持键名校验，含按键步骤的宏失败关闭（拒绝保存）。
 - 回执/日志只出现参数名，不回显参数值（文本可能敏感）。
 
 ## 5. 目标
@@ -113,9 +116,11 @@ desk-cu macro show NAME [--json]
 | `param` | `param`、`op`、`value` | `equals/contains/min/max/one_of` |
 | `pixel_changed` / `pixel_unchanged` | `bbox?`、`min_changed_ratio?` | 与捕获基线比较 |
 
-- **前置条件**只用 `window`/`profile`/`param`；不满足时在注入前失败（`409 stale_snapshot`/`409 input_denied`/`400 invalid_argument`），不盲目执行。
-- **后置条件**可用全部类型；像素条件比较宏执行前/后的帧。不成立返回 `verification_failed`（`effect:"suspected_noop"`、`delivery:"delivery_uncertain"`）。
+- **前置条件**只用 `window`/`profile`/`param`；不满足时在注入前失败（`409 stale_snapshot`/`409 input_denied`/`400 invalid_argument`），不盲目执行。`window` 标题不匹配按快照失效映射为 `409 stale_snapshot`（`details.field`/`precondition_index` 指明位置）。
+- **后置条件**可用全部类型；像素条件比较宏执行前/后的帧。不成立返回 `verification_failed`（`effect:"suspected_noop"`、`delivery:"delivery_uncertain"`）。显式失败优先于“不可验证”：即使另一个像素条件因捕获失败无法比较，也返回 `verification_failed` / `ok:false`。
 - `pixel_changed`/`pixel_unchanged` 在 `wait_until` 中以等待开始时的捕获为基线轮询。
+- 像素条件的 `bbox` 必须是显式矩形（`normalized` 带正 `w/h`，或 `bbox` 类型参数）；点目标/点参数被拒绝，避免退化为 1×1 采样。
+- 条件结果里的窗口标题只暴露 `actual_title_length`/`title_present`，不回显原始标题（避免泄露聊天名等敏感信息）。
 
 ## 7. 步骤
 
@@ -136,7 +141,7 @@ desk-cu macro show NAME [--json]
 - `scroll`：`target`、`direction`、`amount` 1..50。
 - `drag`：`from`/`to` 两个点，`duration_ms` 0..60000。
 
-限制：顶层步骤 ≤64，展开后动作 ≤128，嵌套深度 ≤8。
+限制：顶层步骤 ≤64，展开后动作 ≤128，嵌套深度 ≤8。展开动作数按 `repeat` 次数连乘计算；`times_param` 用参数声明的 `maximum`（未声明时按 DSL 硬上限 20）作为上界，因此 `repeat(20)[repeat(20)[...]]` 在保存时即被拒绝。运行时另有全局动作预算 `MaxTotalActions=128`（含 `times_param`），校验过的文档也不会在 30s 超时内执行无界动作。
 
 ## 8. 执行语义
 
@@ -145,6 +150,9 @@ desk-cu macro show NAME [--json]
 - 超时：默认 30000ms，上限 120000ms（普通动作仍为 15000/60000）。
 - 幂等：与普通 act 共用 `idempotency_key`/`request_id`/JCS 哈希/回执缓存；重放不二次注入。
 - 所有权/取消/停止：整个宏持有一次 AI 输入所有权；每步前后检查停止/接管/取消；取消/接管/超时立即停止注入并 `ReleaseAll`，最终回执记录 `released`。
-- 结果：`action` 只回显 `{type:"macro",name}`；`detail.macro` 带 `name/version/schema_version/param_names`；`detail.steps` 是每步摘要（不含文本/参数值）；`detail.preconditions`/`postconditions` 是条件结果。
-- 失败回执：返回 `ok:false`、`delivery`（未注入 `not_delivered`，已注入 `delivery_uncertain`）、`effect`、`retryable` 与结构化 `error`；`retryable` 只在未注入且错误分类允许时为 true。
+- 结果：`action` 只回显 `{type:"macro",name}`；`detail.macro` 带 `name/version/schema_version/param_names`；`detail.steps` 是每步摘要（不含文本/参数值，`index` 为执行序号、`path` 为结构路径）；`detail.preconditions`/`postconditions` 是条件结果。
+- 失败回执：返回 `ok:false`、`delivery`（未注入 `not_delivered`，已注入 `delivery_uncertain`）、`effect`、`retryable` 与结构化 `error`；`retryable` 只在未注入且错误分类允许时为 true。任何 `ok:false` 都带结构化 `error`，不会出现 `ok:false` + `error:null`。
+- 纯等待/观察配方（没有注入步骤）允许保存；成功时返回 `ok:true`、`effect:"unverifiable"`、`delivery:"delivered_unverified"`，`verification.ok` 如实反映后置条件是否成立。若后置条件不成立，仍返回 `verification_failed`。
+- 几何实时校验：执行前、每个等待/轮询循环、像素比较前后置条件前都重新比对目标窗口 `ID/PID/bounds/DPI/scale`；窗口移动/缩放/DPI 变化返回 `stale_snapshot`（`details.reason="geometry_changed"`），且不再用旧矩形捕获 after 帧。
+- 注入前失败（如前置条件/首步失败）返回 4xx，并在 `error.details` 保留 `macro`、`stage:"before_injection"`、`category`、`step`（含 `index`/`path`）、已执行的 `steps` 摘要与 `preconditions` 结果。
 - 无模型/OCR：宏引擎不引入任何模型或 OCR 依赖。

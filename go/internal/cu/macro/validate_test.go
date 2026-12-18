@@ -2,6 +2,7 @@ package macro
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -266,5 +267,128 @@ func TestSchemaVersionIsRejected(t *testing.T) {
 	draft["schemaVersion"] = 2
 	if _, err := ParseDraft(encodeDraft(t, draft)); err == nil {
 		t.Fatal("unsupported schema version must fail")
+	}
+}
+
+func clickStep() map[string]any {
+	return map[string]any{"kind": "action", "action": map[string]any{
+		"type": "click", "target": map[string]any{"kind": "normalized", "x": 0.5, "y": 0.5},
+	}}
+}
+
+func TestExpandedActionBudgetCountsRepeatProduct(t *testing.T) {
+	draft := validDraft()
+	draft["preconditions"] = []any{}
+	draft["postconditions"] = []any{}
+	draft["steps"] = []any{
+		map[string]any{"kind": "repeat", "times": 20, "steps": []any{
+			map[string]any{"kind": "repeat", "times": 20, "steps": []any{clickStep()}},
+		}},
+	}
+	_, err := ParseDraft(encodeDraft(t, draft))
+	if err == nil || !strings.Contains(err.Error(), "at most 128 actions") {
+		t.Fatalf("repeat product = %v", err)
+	}
+
+	draft = validDraft()
+	draft["preconditions"] = []any{}
+	draft["postconditions"] = []any{}
+	draft["params"] = map[string]any{
+		"count": map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "default": 1},
+	}
+	draft["steps"] = []any{
+		map[string]any{"kind": "repeat", "times_param": "count", "steps": []any{
+			map[string]any{"kind": "repeat", "times_param": "count", "steps": []any{clickStep()}},
+		}},
+	}
+	_, err = ParseDraft(encodeDraft(t, draft))
+	if err == nil || !strings.Contains(err.Error(), "at most 128 actions") {
+		t.Fatalf("times_param repeat product = %v", err)
+	}
+}
+
+func TestDeepStepNestingIsRejected(t *testing.T) {
+	draft := validDraft()
+	draft["preconditions"] = []any{}
+	draft["postconditions"] = []any{}
+	var step any = clickStep()
+	for depth := 0; depth < 9; depth++ {
+		step = map[string]any{"kind": "repeat", "times": 1, "steps": []any{step}}
+	}
+	draft["steps"] = []any{step}
+	_, err := ParseDraft(encodeDraft(t, draft))
+	if err == nil || !strings.Contains(err.Error(), "nesting must be at most 8 levels") {
+		t.Fatalf("deep nesting = %v", err)
+	}
+}
+
+func TestIntegerParametersRejectLossyNumbers(t *testing.T) {
+	draft := validDraft()
+	draft["preconditions"] = []any{}
+	draft["postconditions"] = []any{}
+	draft["params"] = map[string]any{"n": map[string]any{"type": "integer"}}
+	draft["steps"] = []any{map[string]any{"kind": "wait", "wait_ms": 1}}
+	document, err := ParseDraft(encodeDraft(t, draft))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := []string{"1e19", "-9223372036854775809", "9007199254740993", "1.5"}
+	for _, raw := range rejected {
+		if _, err := Resolve(document, map[string]json.RawMessage{"n": json.RawMessage(raw)}); err == nil {
+			t.Fatalf("integer %s must be rejected", raw)
+		}
+	}
+	accepted := []string{"0", "1", "-1", "9007199254740992", "-9007199254740992"}
+	for _, raw := range accepted {
+		if _, err := Resolve(document, map[string]json.RawMessage{"n": json.RawMessage(raw)}); err != nil {
+			t.Fatalf("integer %s must be accepted: %v", raw, err)
+		}
+	}
+}
+
+func TestEnumValuesAreBounded(t *testing.T) {
+	draft := validDraft()
+	draft["preconditions"] = []any{}
+	draft["postconditions"] = []any{}
+	draft["params"] = map[string]any{
+		"mode": map[string]any{"type": "enum", "enum": []any{strings.Repeat("a", MaxEnumValueLength+1)}},
+	}
+	draft["steps"] = []any{map[string]any{"kind": "wait", "wait_ms": 1}}
+	if _, err := ParseDraft(encodeDraft(t, draft)); err == nil {
+		t.Fatal("over-long enum value must fail")
+	}
+
+	values := make([]any, MaxEnumValues+1)
+	for index := range values {
+		values[index] = fmt.Sprintf("v%d", index)
+	}
+	draft["params"] = map[string]any{"mode": map[string]any{"type": "enum", "enum": values}}
+	if _, err := ParseDraft(encodeDraft(t, draft)); err == nil {
+		t.Fatal("too many enum values must fail")
+	}
+}
+
+func TestPixelConditionsRequireExplicitRectangles(t *testing.T) {
+	draft := validDraft()
+	draft["preconditions"] = []any{}
+	draft["steps"] = []any{map[string]any{"kind": "wait", "wait_ms": 1}}
+	draft["postconditions"] = []any{
+		map[string]any{"kind": "pixel_changed", "bbox": map[string]any{"kind": "normalized", "x": 0.1, "y": 0.1}},
+	}
+	if _, err := ParseDraft(encodeDraft(t, draft)); err == nil || !strings.Contains(err.Error(), "explicit rectangle") {
+		t.Fatalf("point pixel bbox = %v", err)
+	}
+
+	draft = validDraft()
+	draft["preconditions"] = []any{}
+	draft["params"] = map[string]any{
+		"spot": map[string]any{"type": "point", "default": map[string]any{"x": 0.5, "y": 0.5}},
+	}
+	draft["steps"] = []any{map[string]any{"kind": "wait", "wait_ms": 1}}
+	draft["postconditions"] = []any{
+		map[string]any{"kind": "pixel_changed", "bbox": map[string]any{"kind": "param", "param": "spot"}},
+	}
+	if _, err := ParseDraft(encodeDraft(t, draft)); err == nil || !strings.Contains(err.Error(), "bbox parameter") {
+		t.Fatalf("point parameter pixel bbox = %v", err)
 	}
 }

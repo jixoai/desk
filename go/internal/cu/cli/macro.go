@@ -8,8 +8,35 @@ import (
 	"os"
 
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
+	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/macro"
 )
+
+const maxMacroFileBytes = 1 << 20
+
+func macroKeyValidator() macro.KeyValidator {
+	if validator, ok := desktop.NewInput().(desktop.KeyValidator); ok {
+		return validator
+	}
+	return nil
+}
+
+// readMacroFile caps the input to keep a huge file from exhausting memory.
+func readMacroFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxMacroFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxMacroFileBytes {
+		return nil, fmt.Errorf("macro file exceeds the %d-byte limit", maxMacroFileBytes)
+	}
+	return raw, nil
+}
 
 func runMacro(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -34,7 +61,7 @@ func runMacro(args []string, stdout, stderr io.Writer) int {
 		writeCLIError(stdout, "E_CU_MACRO", err.Error(), map[string]any{}, *jsonOutput)
 		return 1
 	}
-	store := macro.NewStore(cudirs.MacrosPath(stateDir), nil)
+	store := macro.NewStore(cudirs.MacrosPath(stateDir), nil).WithKeyValidator(macroKeyValidator())
 
 	switch subcommand {
 	case "list":
@@ -76,12 +103,12 @@ func runMacro(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "usage: desk-cu macro validate FILE")
 			return 2
 		}
-		raw, err := os.ReadFile(positional[0])
+		raw, err := readMacroFile(positional[0])
 		if err != nil {
 			writeCLIError(stdout, "E_CU_MACRO", err.Error(), map[string]any{}, *jsonOutput)
 			return 1
 		}
-		document, err := macro.ParseDraft(raw)
+		document, err := macro.ParseDraftWithKeys(raw, macroKeyValidator())
 		if err != nil {
 			writeJSONOutput(stdout, map[string]any{"ok": false, "valid": false, "issues": macroIssues(err)})
 			return 1
@@ -93,12 +120,12 @@ func runMacro(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "usage: desk-cu macro set FILE [--by user:local]")
 			return 2
 		}
-		raw, err := os.ReadFile(positional[0])
+		raw, err := readMacroFile(positional[0])
 		if err != nil {
 			writeCLIError(stdout, "E_CU_MACRO", err.Error(), map[string]any{}, *jsonOutput)
 			return 1
 		}
-		document, err := macro.ParseDraft(raw)
+		document, err := macro.ParseDraftWithKeys(raw, macroKeyValidator())
 		if err != nil {
 			writeJSONOutput(stdout, map[string]any{"ok": false, "valid": false, "issues": macroIssues(err)})
 			return 1

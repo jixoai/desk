@@ -148,7 +148,7 @@ func canonicalValue(spec ParamSpec, value any) (any, bool) {
 		text, ok := value.(string)
 		return text, ok
 	case ParamInteger:
-		number, ok := asNumber(value)
+		number, ok := integerValue(value)
 		if !ok {
 			return nil, false
 		}

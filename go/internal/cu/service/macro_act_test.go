@@ -2,7 +2,9 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/macro"
+	"github.com/jixoai/desk/go/internal/cu/profile"
 )
 
 func floatPointer(value float64) *float64 { return &value }
@@ -599,4 +602,419 @@ func rawMacroRequest(base, method, path, token string, body any) (int, map[strin
 		}
 	}
 	return response.StatusCode, payload, nil
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, condition func() bool, message string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(message)
+}
+
+func TestMacroFailedPostconditionTakesPrecedenceOverUnverifiable(t *testing.T) {
+	s, fake, _ := startObserveActServer(t)
+	token := s.token(t)
+	document := baseMacro("post.precedence")
+	document.Steps = []macro.Step{{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}}}
+	document.Postconditions = []macro.Condition{
+		{Kind: macro.ConditionWindow, Field: "title_contains", Value: "Other"},
+		{Kind: macro.ConditionPixelSame, BBox: normalizedBBox(0, 0, 1, 1), MinChangedRatio: floatPointer(0.5)},
+	}
+	saveMacro(t, s, document)
+	snapshotID, version := observeTask(t, s, token, "task-post-precedence")
+	fake.mu.Lock()
+	fake.captureErr = errors.New("capture blocked")
+	fake.mu.Unlock()
+
+	body := macroActBody("abababab-2222-4333-8444-555555555555", "task-post-precedence", "task-post-precedence:step", snapshotID, version, "post.precedence", map[string]any{}, 5000)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != false {
+		t.Fatalf("failed + unverifiable = %d %+v", status, receipt)
+	}
+	if errorCode(receipt) != "verification_failed" || receipt["effect"] != "suspected_noop" || receipt["delivery"] != "delivery_uncertain" {
+		t.Fatalf("failed must win over unverifiable: %+v", receipt)
+	}
+	verification, _ := receipt["verification"].(map[string]any)
+	detail, _ := verification["detail"].(map[string]any)
+	postconditions, _ := detail["postconditions"].([]any)
+	if len(postconditions) != 2 {
+		t.Fatalf("postcondition details = %+v", detail)
+	}
+	first, _ := postconditions[0].(map[string]any)
+	if first["ok"] != false {
+		t.Fatalf("window postcondition = %+v", first)
+	}
+	if _, exists := first["actual"]; exists {
+		t.Fatalf("window title leaked in condition detail: %+v", first)
+	}
+	if first["actual_title_length"] != float64(len("Fake")) {
+		t.Fatalf("title length detail = %+v", first)
+	}
+	second, _ := postconditions[1].(map[string]any)
+	if second["ok"] != false || second["capture_error"] == nil {
+		t.Fatalf("pixel postcondition = %+v", second)
+	}
+
+	// Only an unverifiable postcondition stays delivered_unverified and ok:true.
+	clear := baseMacro("post.unverifiable")
+	clear.Steps = []macro.Step{{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}}}
+	clear.Postconditions = []macro.Condition{
+		{Kind: macro.ConditionWindow, Field: "title_contains", Value: "Fake"},
+		{Kind: macro.ConditionPixelSame, BBox: normalizedBBox(0, 0, 1, 1), MinChangedRatio: floatPointer(0.5)},
+	}
+	saveMacro(t, s, clear)
+	fake.mu.Lock()
+	fake.captureErr = nil
+	fake.mu.Unlock()
+	snapshotID, version = observeTask(t, s, token, "task-post-unverifiable")
+	fake.mu.Lock()
+	fake.captureErr = errors.New("capture blocked")
+	fake.mu.Unlock()
+	body = macroActBody("acacacac-2222-4333-8444-555555555555", "task-post-unverifiable", "task-post-unverifiable:step", snapshotID, version, "post.unverifiable", map[string]any{}, 5000)
+	status, receipt, _ = s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != true || receipt["effect"] != "unverifiable" || receipt["delivery"] != "delivered_unverified" {
+		t.Fatalf("unverifiable-only = %d %+v", status, receipt)
+	}
+	if receipt["error"] != nil {
+		t.Fatalf("unverifiable-only error = %+v", receipt["error"])
+	}
+}
+
+func TestMacroWithoutInjectionIsHonest(t *testing.T) {
+	s, _, input := startObserveActServer(t)
+	token := s.token(t)
+	pure := baseMacro("pure.wait")
+	pure.Steps = []macro.Step{{Kind: macro.StepWait, WaitMS: intPointer(1)}}
+	pure.Postconditions = []macro.Condition{{Kind: macro.ConditionWindow, Field: "title_contains", Value: "Fake"}}
+	saveMacro(t, s, pure)
+	snapshotID, version := observeTask(t, s, token, "task-pure-wait")
+	body := macroActBody("adadadad-2222-4333-8444-555555555555", "task-pure-wait", "task-pure-wait:step", snapshotID, version, "pure.wait", map[string]any{}, 5000)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != true {
+		t.Fatalf("pure wait = %d %+v", status, receipt)
+	}
+	if receipt["effect"] != "unverifiable" || receipt["delivery"] != "delivered_unverified" {
+		t.Fatalf("pure wait effect/delivery = %+v", receipt)
+	}
+	if receipt["error"] != nil {
+		t.Fatalf("pure wait must not emit an error: %+v", receipt["error"])
+	}
+	verification, _ := receipt["verification"].(map[string]any)
+	if verification["kind"] != "macro" || verification["ok"] != true {
+		t.Fatalf("pure wait verification = %+v", verification)
+	}
+	input.mu.Lock()
+	if len(input.calls) != 0 {
+		t.Fatalf("pure wait injected input: %+v", input.calls)
+	}
+	input.mu.Unlock()
+
+	failing := baseMacro("pure.wait.fail")
+	failing.Steps = []macro.Step{{Kind: macro.StepWait, WaitMS: intPointer(1)}}
+	failing.Postconditions = []macro.Condition{{Kind: macro.ConditionWindow, Field: "title_contains", Value: "Other"}}
+	saveMacro(t, s, failing)
+	snapshotID, version = observeTask(t, s, token, "task-pure-wait-fail")
+	body = macroActBody("aeaeaeae-2222-4333-8444-555555555555", "task-pure-wait-fail", "task-pure-wait-fail:step", snapshotID, version, "pure.wait.fail", map[string]any{}, 5000)
+	status, receipt, _ = s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != false || errorCode(receipt) != "verification_failed" {
+		t.Fatalf("pure wait failure = %d %+v", status, receipt)
+	}
+	if receipt["error"] == nil {
+		t.Fatal("pure wait failure must include a structured error")
+	}
+}
+
+func capturesFor(fake *fakeDesktop) int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return fake.captures
+}
+
+func TestMacroWaitUntilDetectsGeometryChangeWithoutStaleCapture(t *testing.T) {
+	s, fake, _ := startObserveActServer(t)
+	token := s.token(t)
+	document := baseMacro("wait.pixel")
+	document.Steps = []macro.Step{{Kind: macro.StepWaitUntil, TimeoutMS: intPointer(3000), PollMS: intPointer(50), Condition: &macro.Condition{
+		Kind: macro.ConditionPixelDiff, BBox: normalizedBBox(0, 0, 1, 1), MinChangedRatio: floatPointer(0.9),
+	}}}
+	saveMacro(t, s, document)
+	snapshotID, version := observeTask(t, s, token, "task-wait-geometry")
+	baselineCaptures := capturesFor(fake)
+	body := macroActBody("afafafaf-2222-4333-8444-555555555555", "task-wait-geometry", "task-wait-geometry:step", snapshotID, version, "wait.pixel", map[string]any{}, 10000)
+	resultCh := make(chan requestResult, 1)
+	go func() {
+		status, payload, _ := rawMacroRequest(s.base, http.MethodPost, "/cu/v1/act", token, body)
+		resultCh <- requestResult{status: status, payload: payload}
+	}()
+	waitForCondition(t, 3*time.Second, func() bool { return capturesFor(fake) > baselineCaptures }, "wait_until baseline was not captured")
+	fake.mu.Lock()
+	fake.window.Bounds.W += 100
+	capturesAtMutation := fake.captures
+	fake.mu.Unlock()
+	result := <-resultCh
+	if result.status != http.StatusGone || errorCode(result.payload) != "stale_snapshot" {
+		t.Fatalf("geometry change during wait_until = %d %+v", result.status, result.payload)
+	}
+	details, _ := result.payload["error"].(map[string]any)["details"].(map[string]any)
+	if details["reason"] != "geometry_changed" {
+		t.Fatalf("geometry reason = %+v", details)
+	}
+	if final := capturesFor(fake); final != capturesAtMutation {
+		t.Fatalf("stale rectangle captured after geometry change: %d -> %d", capturesAtMutation, final)
+	}
+}
+
+func TestMacroGeometryChangeBeforeAfterCaptureAvoidsStaleCapture(t *testing.T) {
+	s, fake, input := startObserveActServer(t)
+	token := s.token(t)
+	document := baseMacro("click.wait")
+	document.Steps = []macro.Step{
+		{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}},
+		{Kind: macro.StepWait, WaitMS: intPointer(1000)},
+	}
+	document.Postconditions = []macro.Condition{{Kind: macro.ConditionWindow, Field: "title_contains", Value: "Fake"}}
+	saveMacro(t, s, document)
+	snapshotID, version := observeTask(t, s, token, "task-after-geometry")
+	body := macroActBody("b0b0b0b0-2222-4333-8444-555555555555", "task-after-geometry", "task-after-geometry:step", snapshotID, version, "click.wait", map[string]any{}, 5000)
+	resultCh := make(chan requestResult, 1)
+	go func() {
+		status, payload, _ := rawMacroRequest(s.base, http.MethodPost, "/cu/v1/act", token, body)
+		resultCh <- requestResult{status: status, payload: payload}
+	}()
+	waitForCondition(t, 3*time.Second, func() bool {
+		input.mu.Lock()
+		defer input.mu.Unlock()
+		return input.clicks > 0
+	}, "click was not injected")
+	fake.mu.Lock()
+	fake.window.Bounds.H += 100
+	capturesAtMutation := fake.captures
+	fake.mu.Unlock()
+	result := <-resultCh
+	if result.status != 200 || result.payload["ok"] != false {
+		t.Fatalf("geometry change before after-capture = %d %+v", result.status, result.payload)
+	}
+	if errorCode(result.payload) != "stale_snapshot" {
+		t.Fatalf("geometry error = %+v", result.payload)
+	}
+	if result.payload["delivery"] != "delivery_uncertain" {
+		t.Fatalf("geometry delivery = %+v", result.payload["delivery"])
+	}
+	if final := capturesFor(fake); final != capturesAtMutation {
+		t.Fatalf("stale after-frame captured: %d -> %d", capturesAtMutation, final)
+	}
+}
+
+func TestMacroRuntimeActionBudgetStopsTimesParamExplosion(t *testing.T) {
+	s, _, input := startObserveActServer(t)
+	token := s.token(t)
+	snapshotID, _ := observeTask(t, s, token, "task-budget")
+	record, ok := s.server.snapshots.get(snapshotID)
+	if !ok {
+		t.Fatal("snapshot missing")
+	}
+	document := baseMacro("runtime.budget")
+	document.Steps = []macro.Step{
+		{Kind: macro.StepRepeat, TimesParam: "count", Steps: []macro.Step{
+			{Kind: macro.StepRepeat, TimesParam: "count", Steps: []macro.Step{
+				{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}},
+			}},
+		}},
+	}
+	runner := &macroRunner{
+		s: s.server, ctx: context.Background(), record: record,
+		pinned:   profile.PinnedProfile{ProfileID: "default", Version: 1},
+		document: document, values: macro.Values{"count": macro.MaxRepeatTimes},
+		state: &actionState{},
+	}
+	failure := runner.runSteps(document.Steps, "steps")
+	if failure == nil || failure.API == nil || failure.API.Code != "invalid_argument" {
+		t.Fatalf("runtime budget failure = %+v", failure)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != macro.MaxTotalActions {
+		t.Fatalf("budget executed %d actions, want %d", clicks, macro.MaxTotalActions)
+	}
+}
+
+func TestMacroPreInjectionFailureKeepsDetailsAndCategory(t *testing.T) {
+	s, _, input := startObserveActServer(t)
+	token := s.token(t)
+	document := baseMacro("pre.details")
+	document.Preconditions = []macro.Condition{{Kind: macro.ConditionWindow, Field: "title_contains", Value: "Fake"}}
+	document.Steps = []macro.Step{
+		{Kind: macro.StepWait, WaitMS: intPointer(1)},
+		{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionTypeText, Text: "hello"}},
+	}
+	saveMacro(t, s, document)
+	snapshotID, version := observeTask(t, s, token, "task-pre-details")
+	input.mu.Lock()
+	input.failType = &desktop.InjectionError{Err: fmt.Errorf("%w: denied", desktop.ErrInputDenied), Injected: false}
+	input.mu.Unlock()
+	body := macroActBody("b1b1b1b1-2222-4333-8444-555555555555", "task-pre-details", "task-pre-details:step", snapshotID, version, "pre.details", map[string]any{}, 5000)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusConflict || errorCode(payload) != "input_denied" {
+		t.Fatalf("pre-injection failure = %d %+v", status, payload)
+	}
+	failure, _ := payload["error"].(map[string]any)
+	details, _ := failure["details"].(map[string]any)
+	if details["stage"] != "before_injection" || details["category"] != "input_denied" {
+		t.Fatalf("failure details = %+v", details)
+	}
+	preconditions, _ := details["preconditions"].([]any)
+	if len(preconditions) != 1 {
+		t.Fatalf("precondition details lost: %+v", details)
+	}
+	steps, _ := details["steps"].([]any)
+	if len(steps) != 2 {
+		t.Fatalf("executed step details lost: %+v", details)
+	}
+	step, _ := details["step"].(map[string]any)
+	if step["index"] != float64(2) || step["path"] != "steps[1]" || step["kind"] != "action" {
+		t.Fatalf("step detail = %+v", step)
+	}
+	first, _ := preconditions[0].(map[string]any)
+	if _, exists := first["actual"]; exists {
+		t.Fatalf("precondition leaked title: %+v", first)
+	}
+}
+
+func TestMacroRefTargetAndReleaseError(t *testing.T) {
+	s, _, input := startObserveActServer(t)
+	token := s.token(t)
+	referenced := baseMacro("ref.target")
+	referenced.Steps = []macro.Step{{Kind: macro.StepRepeat, Times: intPointer(2), Steps: []macro.Step{
+		{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: &macro.Target{Kind: "ref", Ref: "e3"}}},
+	}}}
+	saveMacro(t, s, referenced)
+	snapshotID, version := observeTask(t, s, token, "task-ref")
+	body := macroActBody("b2b2b2b2-2222-4333-8444-555555555555", "task-ref", "task-ref:step", snapshotID, version, "ref.target", map[string]any{}, 5000)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest || errorCode(payload) != "unsupported_capability" {
+		t.Fatalf("ref target = %d %+v", status, payload)
+	}
+	details, _ := payload["error"].(map[string]any)["details"].(map[string]any)
+	step, _ := details["step"].(map[string]any)
+	if step["path"] != "steps[0].iterations[0].steps[0]" || step["index"] != float64(1) {
+		t.Fatalf("nested step path = %+v", step)
+	}
+
+	release := baseMacro("release.error")
+	release.Steps = []macro.Step{{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}}}
+	saveMacro(t, s, release)
+	snapshotID, version = observeTask(t, s, token, "task-release-macro")
+	input.mu.Lock()
+	input.releaseErr = errors.New("release refused")
+	input.mu.Unlock()
+	body = macroActBody("b3b3b3b3-2222-4333-8444-555555555555", "task-release-macro", "task-release-macro:step", snapshotID, version, "release.error", map[string]any{}, 5000)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	input.mu.Lock()
+	input.releaseErr = nil
+	input.mu.Unlock()
+	if status != 200 || receipt["ok"] != false {
+		t.Fatalf("release error = %d %+v", status, receipt)
+	}
+	detail, _ := receipt["detail"].(map[string]any)
+	if detail["released"] != false {
+		t.Fatalf("release error reported released=true: %+v", detail)
+	}
+}
+
+func TestMacroWaitUntilTimeoutAndPixelPolling(t *testing.T) {
+	s, fake, _ := startObserveActServer(t)
+	token := s.token(t)
+
+	timeout := baseMacro("wait.timeout")
+	timeout.Steps = []macro.Step{{Kind: macro.StepWaitUntil, TimeoutMS: intPointer(100), PollMS: intPointer(50), Condition: &macro.Condition{
+		Kind: macro.ConditionPixelDiff, BBox: normalizedBBox(0, 0, 1, 1), MinChangedRatio: floatPointer(0.9),
+	}}}
+	saveMacro(t, s, timeout)
+	snapshotID, version := observeTask(t, s, token, "task-wait-timeout")
+	body := macroActBody("b4b4b4b4-2222-4333-8444-555555555555", "task-wait-timeout", "task-wait-timeout:step", snapshotID, version, "wait.timeout", map[string]any{}, 5000)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != false || errorCode(receipt) != "timeout" {
+		t.Fatalf("wait_until timeout = %d %+v", status, receipt)
+	}
+	if receipt["delivery"] != "not_delivered" {
+		t.Fatalf("wait_until timeout delivery = %+v", receipt["delivery"])
+	}
+
+	polling := baseMacro("wait.poll")
+	polling.Steps = []macro.Step{{Kind: macro.StepWaitUntil, TimeoutMS: intPointer(3000), PollMS: intPointer(50), Condition: &macro.Condition{
+		Kind: macro.ConditionPixelDiff, BBox: normalizedBBox(0, 0, 1, 1), MinChangedRatio: floatPointer(0.5),
+	}}}
+	saveMacro(t, s, polling)
+	snapshotID, version = observeTask(t, s, token, "task-wait-poll")
+	baselineCaptures := capturesFor(fake)
+	body = macroActBody("b5b5b5b5-2222-4333-8444-555555555555", "task-wait-poll", "task-wait-poll:step", snapshotID, version, "wait.poll", map[string]any{}, 5000)
+	resultCh := make(chan requestResult, 1)
+	go func() {
+		status, payload, _ := rawMacroRequest(s.base, http.MethodPost, "/cu/v1/act", token, body)
+		resultCh <- requestResult{status: status, payload: payload}
+	}()
+	waitForCondition(t, 3*time.Second, func() bool {
+		return capturesFor(fake) >= baselineCaptures+2
+	}, "pixel polling baseline was not captured")
+	fake.bump()
+	result := <-resultCh
+	if result.status != 200 || result.payload["ok"] != true {
+		t.Fatalf("pixel polling = %d %+v", result.status, result.payload)
+	}
+}
+
+func TestMacroInitialGeometryFailureIsStaleSnapshot(t *testing.T) {
+	s, fake, _ := startObserveActServer(t)
+	token := s.token(t)
+	document := baseMacro("initial.geometry")
+	document.Steps = []macro.Step{{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}}}
+	saveMacro(t, s, document)
+	snapshotID, version := observeTask(t, s, token, "task-initial-geometry")
+	fake.mu.Lock()
+	fake.window.Bounds.X += 25
+	capturesAtMutation := fake.captures
+	fake.mu.Unlock()
+	body := macroActBody("b7b7b7b7-2222-4333-8444-555555555555", "task-initial-geometry", "task-initial-geometry:step", snapshotID, version, "initial.geometry", map[string]any{}, 5000)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone || errorCode(payload) != "stale_snapshot" {
+		t.Fatalf("initial geometry = %d %+v", status, payload)
+	}
+	failure, _ := payload["error"].(map[string]any)
+	details, _ := failure["details"].(map[string]any)
+	if details["reason"] != "geometry_changed" || details["stage"] != "before_injection" || details["category"] != "element_missing" {
+		t.Fatalf("initial geometry details = %+v", details)
+	}
+	if final := capturesFor(fake); final != capturesAtMutation {
+		t.Fatalf("initial geometry captured a stale rectangle: %d -> %d", capturesAtMutation, final)
+	}
+}
+
+func TestMacroTimesParamOutOfRangeAtRuntime(t *testing.T) {
+	s, _, input := startObserveActServer(t)
+	token := s.token(t)
+	document := baseMacro("times.param")
+	document.Params = map[string]macro.ParamSpec{
+		"count": {Type: macro.ParamInteger, Required: true},
+	}
+	document.Steps = []macro.Step{{Kind: macro.StepRepeat, TimesParam: "count", Steps: []macro.Step{
+		{Kind: macro.StepAction, Action: &macro.Action{Type: macro.ActionClick, Target: normalizedPoint(0.5, 0.5)}},
+	}}}
+	saveMacro(t, s, document)
+	snapshotID, version := observeTask(t, s, token, "task-times-param")
+	body := macroActBody("b6b6b6b6-2222-4333-8444-555555555555", "task-times-param", "task-times-param:step", snapshotID, version, "times.param", map[string]any{"count": macro.MaxRepeatTimes + 1}, 5000)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest || errorCode(payload) != "invalid_argument" {
+		t.Fatalf("runtime times_param = %d %+v", status, payload)
+	}
+	input.mu.Lock()
+	if input.clicks != 0 {
+		t.Fatalf("times_param out of range injected input: %d", input.clicks)
+	}
+	input.mu.Unlock()
 }

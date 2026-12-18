@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -102,5 +103,21 @@ func TestMacroCLIRejectsInvalidAndUnknownFields(t *testing.T) {
 	}
 	if payload := decodeJSON(t, stdout); payload["valid"] != false {
 		t.Fatalf("invalid payload = %+v", payload)
+	}
+}
+
+func TestMacroCLIRejectsOversizedFile(t *testing.T) {
+	stateDir := t.TempDir()
+	configDir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "huge.json")
+	if err := os.WriteFile(path, []byte(strings.Repeat(" ", maxMacroFileBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ := runCLI(t, "macro", "validate", path, "--json", "--state-dir", stateDir, "--config-dir", configDir)
+	if code != 1 {
+		t.Fatalf("oversized validate exit=%d stdout=%s", code, stdout)
+	}
+	if !strings.Contains(stdout, "exceeds") {
+		t.Fatalf("oversized payload = %s", stdout)
 	}
 }

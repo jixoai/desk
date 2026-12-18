@@ -8,6 +8,7 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -33,6 +34,7 @@ func joinPath(base, key string) string {
 func decodeStrict(raw []byte, target any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
 	if err := decoder.Decode(target); err != nil {
 		return err
 	}
@@ -163,7 +165,7 @@ func validateDocument(document *Document, stored bool, issues *issueList) {
 		issues.add("steps", fmt.Sprintf("must contain at most %d steps", MaxSteps))
 	}
 	counter := 0
-	validateSteps(document.Steps, "steps", 1, declared, refs, &counter, issues)
+	validateSteps(document.Steps, "steps", 1, 1, declared, refs, &counter, issues)
 
 	names := make([]string, 0, len(refs))
 	for name := range refs {
@@ -231,11 +233,17 @@ func validateParamSpec(name string, spec ParamSpec, path string, issues *issueLi
 		if len(spec.Enum) == 0 {
 			issues.add(joinPath(path, "enum"), "enum parameters require at least one value")
 		}
+		if len(spec.Enum) > MaxEnumValues {
+			issues.add(joinPath(path, "enum"), fmt.Sprintf("must contain at most %d values", MaxEnumValues))
+		}
 		seen := map[string]bool{}
 		for index, value := range spec.Enum {
 			if strings.TrimSpace(value) == "" {
 				issues.add(fmt.Sprintf("%s.enum[%d]", path, index), "must be a non-empty string")
 				continue
+			}
+			if utf8.RuneCountInString(value) > MaxEnumValueLength {
+				issues.add(fmt.Sprintf("%s.enum[%d]", path, index), fmt.Sprintf("must be at most %d characters", MaxEnumValueLength))
 			}
 			if seen[value] {
 				issues.add(fmt.Sprintf("%s.enum[%d]", path, index), "duplicate enum value")
@@ -287,9 +295,9 @@ func validateParamValue(spec ParamSpec, value any, path string, issues *issueLis
 			issues.add(path, fmt.Sprintf("must be one of %s", strings.Join(spec.Enum, ", ")))
 		}
 	case ParamInteger:
-		number, ok := asNumber(value)
-		if !ok || number != math.Trunc(number) {
-			issues.add(path, "must be an integer")
+		number, ok := integerValue(value)
+		if !ok {
+			issues.add(path, fmt.Sprintf("must be an exact integer between %d and %d", -MaxExactInteger, MaxExactInteger))
 			return
 		}
 		validateNumberRange(spec, number, path, issues)
@@ -448,18 +456,99 @@ func asNumber(value any) (float64, bool) {
 	}
 }
 
-func validateSteps(steps []Step, path string, depth int, declared map[string]ParamSpec, refs map[string]string, counter *int, issues *issueList) {
+// exactInteger reports whether value is integral and within the range float64
+// represents exactly (|value| <= 2^53), so int conversion cannot wrap.
+func exactInteger(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) &&
+		value == math.Trunc(value) && value >= -MaxExactInteger && value <= MaxExactInteger
+}
+
+// integerValue validates the raw numeric representation, not just its float64
+// approximation: a JSON literal such as 9007199254740993 parses to 2^53 and
+// would silently change on int conversion. json.Number is parsed textually and
+// round-tripped through float64 to prove the value is exact.
+func integerValue(value any) (float64, bool) {
+	if literal, ok := value.(json.Number); ok {
+		text := literal.String()
+		if parsed, err := strconv.ParseInt(text, 10, 64); err == nil {
+			converted := float64(parsed)
+			if int64(converted) != parsed || converted < -MaxExactInteger || converted > MaxExactInteger {
+				return 0, false
+			}
+			return converted, true
+		}
+		parsed, err := strconv.ParseFloat(text, 64)
+		if err != nil || !exactInteger(parsed) {
+			return 0, false
+		}
+		return parsed, true
+	}
+	number, ok := asNumber(value)
+	if !ok || !exactInteger(number) {
+		return 0, false
+	}
+	return number, true
+}
+
+// repeatUpperBound returns the largest repeat count the step can execute at
+// runtime. times_param is bounded by the declared maximum (or the DSL hard
+// limit when the parameter does not declare one).
+func repeatUpperBound(step *Step, declared map[string]ParamSpec) int {
+	if step.Times != nil {
+		if *step.Times < 1 {
+			return 1
+		}
+		if *step.Times > MaxRepeatTimes {
+			return MaxRepeatTimes
+		}
+		return *step.Times
+	}
+	if step.TimesParam != "" {
+		if spec, exists := declared[step.TimesParam]; exists && spec.Maximum != nil {
+			maximum := *spec.Maximum
+			if !math.IsNaN(maximum) && !math.IsInf(maximum, 0) && maximum >= 1 && maximum < float64(MaxRepeatTimes) {
+				return int(math.Floor(maximum))
+			}
+		}
+		return MaxRepeatTimes
+	}
+	return 1
+}
+
+func saturatingMultiply(left, right int) int {
+	if left <= 0 || right <= 0 {
+		return 0
+	}
+	if left > MaxTotalActions || right > MaxTotalActions || left > MaxTotalActions/right {
+		return MaxTotalActions + 1
+	}
+	return left * right
+}
+
+func addExpandedActions(counter *int, count int, path string, issues *issueList) {
+	if *counter > MaxTotalActions || count <= 0 {
+		return
+	}
+	if count > MaxTotalActions-*counter {
+		*counter = MaxTotalActions + 1
+		issues.add(path, fmt.Sprintf("must expand to at most %d actions", MaxTotalActions))
+		return
+	}
+	*counter += count
+}
+
+func validateSteps(steps []Step, path string, depth, multiplier int, declared map[string]ParamSpec, refs map[string]string, counter *int, issues *issueList) {
 	if depth > MaxStepDepth {
 		issues.add(path, fmt.Sprintf("nesting must be at most %d levels", MaxStepDepth))
 		return
 	}
 	for index := range steps {
 		stepPath := fmt.Sprintf("%s[%d]", path, index)
-		validateStep(&steps[index], stepPath, depth, declared, refs, counter, issues)
+		validateStep(&steps[index], stepPath, depth, multiplier, declared, refs, counter, issues)
 	}
 }
 
-func validateStep(step *Step, path string, depth int, declared map[string]ParamSpec, refs map[string]string, counter *int, issues *issueList) {
+func validateStep(step *Step, path string, depth, multiplier int, declared map[string]ParamSpec, refs map[string]string, counter *int, issues *issueList) {
 	switch step.Kind {
 	case StepAction:
 		rejectStepFields(step, path, issues, "action", "wait_ms", "times", "times_param", "steps", "else", "condition", "timeout_ms", "poll_ms")
@@ -467,13 +556,7 @@ func validateStep(step *Step, path string, depth int, declared map[string]ParamS
 			issues.add(joinPath(path, "action"), "is required")
 			return
 		}
-		*counter = *counter + 1
-		if *counter > MaxTotalActions {
-			if *counter == MaxTotalActions+1 {
-				issues.add(path, fmt.Sprintf("must expand to at most %d actions", MaxTotalActions))
-			}
-			return
-		}
+		addExpandedActions(counter, multiplier, path, issues)
 		validateAction(step.Action, joinPath(path, "action"), declared, refs, issues)
 	case StepWait:
 		rejectStepFields(step, path, issues, "wait_ms", "action", "times", "times_param", "steps", "else", "condition", "timeout_ms", "poll_ms")
@@ -507,7 +590,8 @@ func validateStep(step *Step, path string, depth int, declared map[string]ParamS
 				issues.add(joinPath(path, "times_param"), "must reference an integer parameter")
 			}
 		}
-		validateSteps(step.Steps, joinPath(path, "steps"), depth+1, declared, refs, counter, issues)
+		repeatMultiplier := saturatingMultiply(multiplier, repeatUpperBound(step, declared))
+		validateSteps(step.Steps, joinPath(path, "steps"), depth+1, repeatMultiplier, declared, refs, counter, issues)
 	case StepIf:
 		rejectStepFields(step, path, issues, "condition", "steps", "else", "action", "wait_ms", "times", "times_param", "timeout_ms", "poll_ms")
 		if step.Condition == nil {
@@ -518,8 +602,8 @@ func validateStep(step *Step, path string, depth int, declared map[string]ParamS
 		if len(step.Steps) == 0 {
 			issues.add(joinPath(path, "steps"), "if requires at least one nested step")
 		}
-		validateSteps(step.Steps, joinPath(path, "steps"), depth+1, declared, refs, counter, issues)
-		validateSteps(step.Else, joinPath(path, "else"), depth+1, declared, refs, counter, issues)
+		validateSteps(step.Steps, joinPath(path, "steps"), depth+1, multiplier, declared, refs, counter, issues)
+		validateSteps(step.Else, joinPath(path, "else"), depth+1, multiplier, declared, refs, counter, issues)
 	case StepWaitUntil:
 		rejectStepFields(step, path, issues, "condition", "timeout_ms", "poll_ms", "action", "wait_ms", "times", "times_param", "steps", "else")
 		if step.Condition == nil {
@@ -779,6 +863,83 @@ func validateTarget(target *Target, path string, declared map[string]ParamSpec, 
 
 func finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
 
+// validatePixelBBox requires an explicit rectangle: a point (x/y without w/h)
+// would silently degrade into a 1x1 sample, which is not the documented
+// "compare this area" semantics.
+func validatePixelBBox(target *Target, path string, declared map[string]ParamSpec, issues *issueList) {
+	switch target.Kind {
+	case "normalized":
+		if target.W == nil || target.H == nil {
+			issues.add(path, "pixel conditions require an explicit rectangle with w and h; point targets are not allowed")
+			return
+		}
+		if *target.W <= 0 || *target.H <= 0 {
+			issues.add(path, "pixel condition rectangle width and height must be positive")
+		}
+	case "param":
+		if spec, exists := declared[target.Param]; exists && spec.Type != ParamBBox {
+			issues.add(joinPath(path, "param"), "pixel conditions require a bbox parameter")
+		}
+	case "ref":
+		issues.add(joinPath(path, "kind"), "pixel conditions do not support semantic ref bboxes in this slice")
+	}
+}
+
+// ValidateDocumentKeys validates press/hotkey key names with the platform key
+// validator. A nil validator fails closed for documents that contain keys.
+func ValidateDocumentKeys(document Document, validator KeyValidator) error {
+	issues := &issueList{}
+	validateStepKeys(document.Steps, "steps", validator, issues)
+	if len(issues.items) > 0 {
+		return &ValidationError{Issues: issues.items}
+	}
+	return nil
+}
+
+// ParseDraftWithKeys validates a draft and its platform key names.
+func ParseDraftWithKeys(raw []byte, validator KeyValidator) (Document, error) {
+	document, err := ParseDraft(raw)
+	if err != nil {
+		return Document{}, err
+	}
+	if err := ValidateDocumentKeys(document, validator); err != nil {
+		return Document{}, err
+	}
+	return document, nil
+}
+
+func validateStepKeys(steps []Step, path string, validator KeyValidator, issues *issueList) {
+	for index := range steps {
+		step := &steps[index]
+		stepPath := fmt.Sprintf("%s[%d]", path, index)
+		switch step.Kind {
+		case StepAction:
+			if step.Action == nil {
+				continue
+			}
+			if step.Action.Type != ActionPress && step.Action.Type != ActionHotkey {
+				continue
+			}
+			if len(step.Action.Keys) == 0 {
+				continue
+			}
+			keysPath := joinPath(stepPath, "action") + ".keys"
+			if validator == nil {
+				issues.add(keysPath, "cannot validate key names because the input backend does not support key validation")
+				continue
+			}
+			if err := validator.ValidateKeys(step.Action.Keys); err != nil {
+				issues.add(keysPath, err.Error())
+			}
+		case StepRepeat:
+			validateStepKeys(step.Steps, joinPath(stepPath, "steps"), validator, issues)
+		case StepIf:
+			validateStepKeys(step.Steps, joinPath(stepPath, "steps"), validator, issues)
+			validateStepKeys(step.Else, joinPath(stepPath, "else"), validator, issues)
+		}
+	}
+}
+
 func validateCondition(condition *Condition, path string, declared map[string]ParamSpec, refs map[string]string, context string, issues *issueList) {
 	pixelKind := condition.Kind == ConditionPixelDiff || condition.Kind == ConditionPixelSame
 	if pixelKind && context != "postcondition" && context != "wait_until" {
@@ -847,6 +1008,7 @@ func validateCondition(condition *Condition, path string, declared map[string]Pa
 		rejectConditionExtra(condition, path, issues, "kind", "bbox", "min_changed_ratio")
 		if condition.BBox != nil {
 			validateTarget(condition.BBox, joinPath(path, "bbox"), declared, refs, false, issues)
+			validatePixelBBox(condition.BBox, joinPath(path, "bbox"), declared, issues)
 		}
 		if condition.MinChangedRatio != nil && (*condition.MinChangedRatio < 0 || *condition.MinChangedRatio > 1) {
 			issues.add(joinPath(path, "min_changed_ratio"), "must be between 0 and 1")

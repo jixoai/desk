@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/macro"
@@ -47,6 +48,7 @@ func (s *Server) prepareMacro(action *actAction) (macro.Document, macro.Values, 
 type macroFailure struct {
 	StepIndex  int
 	StepKind   string
+	Path       string
 	ActionType string
 	Err        error
 	API        *apiError
@@ -64,6 +66,7 @@ type macroRunner struct {
 	state           *actionState
 	summaries       []map[string]any
 	executed        int
+	actionsExecuted int
 	windowActivated bool
 	released        bool
 }
@@ -76,7 +79,6 @@ func (s *Server) executeMacro(ctx context.Context, record *snapshotRecord, pinne
 		values: values, state: state,
 	}
 	started := s.now()
-	beforePixels, beforeBounds, captureErr := s.capturePixels(record.CaptureBounds)
 	before := map[string]any{
 		"snapshot_id":      record.ID,
 		"snapshot_version": record.Version,
@@ -85,6 +87,16 @@ func (s *Server) executeMacro(ctx context.Context, record *snapshotRecord, pinne
 	if includeFrames && record.Frame != nil && record.Frame.Mode == "file" {
 		before["frame"] = record.Frame.wire()
 	}
+
+	// The snapshot is only valid while the target window keeps the recorded
+	// bounds/DPI/scale. Check before the baseline capture so a moved window is
+	// never captured through its stale rectangle. Nothing was injected, so this
+	// is a normal stale-snapshot rejection (410), matching plain act.
+	if geometry := runner.geometryFailure(); geometry != nil {
+		return &actExecution{abort: s.macroAbortFailure(&macroFailure{API: geometry}, document, nil, nil)}
+	}
+
+	beforePixels, beforeBounds, captureErr := s.capturePixels(record.CaptureBounds)
 	if captureErr != nil {
 		captureErr = fmt.Errorf("before capture: %w", captureErr)
 	}
@@ -108,13 +120,7 @@ func (s *Server) executeMacro(ctx context.Context, record *snapshotRecord, pinne
 			s.augmentMacroReceipt(receipt, document, values, nil, preconditionDetails, nil)
 			return &actExecution{receipt: receipt}
 		}
-		if preconditionFailure.API != nil {
-			failure := preconditionFailure.API
-			failure.Details["macro"] = document.Name
-			failure.Details["step"] = macroStepDetail(preconditionFailure)
-			return &actExecution{abort: failure}
-		}
-		return &actExecution{abort: internalError("a macro precondition could not be evaluated")}
+		return &actExecution{abort: s.macroAbortFailure(preconditionFailure, document, runner.summaries, preconditionDetails)}
 	}
 
 	failure := runner.runSteps(document.Steps, "steps")
@@ -134,17 +140,7 @@ func (s *Server) executeMacro(ctx context.Context, record *snapshotRecord, pinne
 	if failure != nil {
 		_, injected, released := state.snapshot()
 		if !injected && !failure.TimedOut {
-			if failure.API != nil {
-				failure.API.Details["macro"] = document.Name
-				return &actExecution{abort: failure.API}
-			}
-			if failure.Err != nil {
-				if classified := inputFailure(failure.Err); classified != nil {
-					classified.Details["macro"] = document.Name
-					return &actExecution{abort: classified}
-				}
-			}
-			return &actExecution{abort: internalError("the macro failed before input injection")}
+			return &actExecution{abort: s.macroAbortFailure(failure, document, runner.summaries, preconditionDetails)}
 		}
 		after, afterErr := s.macroAfter(record, pinned, includeFrames)
 		captureErr = combineCaptureErrors(captureErr, afterErr)
@@ -158,30 +154,64 @@ func (s *Server) executeMacro(ctx context.Context, record *snapshotRecord, pinne
 	}
 
 	_, injected, released := state.snapshot()
+
+	// Re-check geometry before the after-frame. A window that moved or resized
+	// during the steps invalidates every coordinate the macro still holds.
+	if geometry := runner.geometryFailure(); geometry != nil {
+		delivery := "not_delivered"
+		if injected {
+			delivery = "delivery_uncertain"
+		}
+		receipt := s.macroFailureReceipt(record, pinned, action, document, values, runner, before, nil, captureErr, &macroFailure{API: geometry}, delivery, s.now().Sub(started).Milliseconds(), released || runner.released, preconditionDetails)
+		receipt["window_activated"] = runner.windowActivated
+		return &actExecution{receipt: receipt}
+	}
+
 	afterPixels, afterBounds, afterCaptureErr := s.capturePixels(record.CaptureBounds)
 	after := s.storeAfter(record, pinned, afterPixels, afterBounds, afterCaptureErr, includeFrames)
 	if afterCaptureErr != nil {
 		captureErr = combineCaptureErrors(captureErr, afterCaptureErr)
 	}
-	postconditionDetails, failed, unverifiable := runner.runPostconditions(beforePixels, beforeBounds, afterPixels, afterBounds, captureErr)
+	postconditionDetails, failed, unverifiable, postFailure := runner.runPostconditions(beforePixels, beforeBounds, afterPixels, afterBounds, captureErr)
+	if postFailure != nil {
+		delivery := "not_delivered"
+		if injected {
+			delivery = "delivery_uncertain"
+		}
+		receipt := s.macroFailureReceipt(record, pinned, action, document, values, runner, before, after, captureErr, postFailure, delivery, s.now().Sub(started).Milliseconds(), released || runner.released, preconditionDetails)
+		if detail, ok := receipt["detail"].(map[string]any); ok && len(postconditionDetails) > 0 {
+			detail["postconditions"] = postconditionDetails
+		}
+		receipt["window_activated"] = runner.windowActivated
+		return &actExecution{receipt: receipt}
+	}
 	verification := actVerification{kind: "none", detail: map[string]any{}, effect: "unverifiable", delivery: "delivered_unverified"}
 	if len(document.Postconditions) > 0 {
 		verification.kind = "macro"
 		verification.detail["postconditions"] = postconditionDetails
-		if unverifiable {
-			verification.effect = "unverifiable"
-			verification.delivery = "delivered_unverified"
-			verification.detail["capture_error"] = captureErrText(captureErr)
-		} else if failed {
+		if failed {
+			// An explicit failed postcondition takes precedence over an
+			// unverifiable one (for example a pixel comparison with a missing
+			// before capture). Never mask a real failure as "unverifiable".
 			verification.ok = boolPointer(false)
 			verification.failed = true
 			verification.effect = "suspected_noop"
 			verification.delivery = "delivery_uncertain"
+		} else if unverifiable {
+			verification.effect = "unverifiable"
+			verification.delivery = "delivered_unverified"
+			verification.detail["capture_error"] = captureErrText(captureErr)
 		} else {
 			verification.ok = boolPointer(true)
 			verification.effect = "confirmed"
 			verification.delivery = "delivered_verified"
 		}
+	}
+	if !injected && !verification.failed {
+		// A pure wait/observation recipe never crossed an injection point. Its
+		// postconditions may still hold, but the effect is not confirmed.
+		verification.effect = "unverifiable"
+		verification.delivery = "delivered_unverified"
 	}
 
 	receipt := s.macroBaseReceipt(record, pinned, action, before, after, verification, s.now().Sub(started).Milliseconds(), released || runner.released, document, values, runner.summaries, preconditionDetails, postconditionDetails)
@@ -199,22 +229,83 @@ func (s *Server) executeMacro(ctx context.Context, record *snapshotRecord, pinne
 			"details":   map[string]any{"stage": "after_injection", "released": released || runner.released},
 		}
 	}
-	if !injected && verification.effect == "confirmed" {
-		// A macro with no injection cannot have confirmed an effect; keep the
-		// receipt honest instead of claiming delivery.
-		receipt["ok"] = false
-		receipt["effect"] = "unverifiable"
-		receipt["delivery"] = "delivered_unverified"
-	}
 	return &actExecution{receipt: receipt}
 }
 
 func (s *Server) macroAfter(record *snapshotRecord, pinned profile.PinnedProfile, includeFrames bool) (map[string]any, error) {
+	// Never capture a rectangle that no longer matches the live window.
+	if failure := s.geometryFailure(record); failure != nil {
+		return nil, failure
+	}
 	pixels, bounds, err := s.capturePixels(record.CaptureBounds)
 	if err != nil {
 		return nil, err
 	}
 	return s.storeAfter(record, pinned, pixels, bounds, nil, includeFrames), nil
+}
+
+// geometryFailure returns a stale-snapshot error when the live window no longer
+// matches the observed target (window closed, moved, resized, DPI/scale change).
+func (s *Server) geometryFailure(record *snapshotRecord) *apiError {
+	if record == nil || record.Target.ID == 0 {
+		return staleSnapshot("window_closed")
+	}
+	current, err := s.desktop.WindowByID(record.Target.ID)
+	if err != nil {
+		return staleSnapshot("window_closed")
+	}
+	if current.PID != record.Target.PID || current.Bounds != record.Target.Bounds ||
+		current.DPI != record.Target.DPI || current.Scale != record.Target.Scale {
+		return staleSnapshot("geometry_changed")
+	}
+	return nil
+}
+
+func (r *macroRunner) geometryFailure() *apiError { return r.s.geometryFailure(r.record) }
+
+// guard combines the cancellation/stop gate with live geometry validation.
+func (r *macroRunner) guard() (string, *apiError) {
+	if reason := r.gate(); reason != "" {
+		return reason, nil
+	}
+	return "", r.geometryFailure()
+}
+
+// macroAbortFailure enriches a pre-injection error with the macro context so the
+// 4xx envelope keeps preconditions, executed steps and the Profile category.
+func (s *Server) macroAbortFailure(failure *macroFailure, document macro.Document, steps, preconditions []map[string]any) *apiError {
+	if failure == nil {
+		return internalError("the macro failed before input injection")
+	}
+	api := failure.API
+	if api == nil && failure.Err != nil {
+		api = inputFailure(failure.Err)
+		if api == nil {
+			var injection *desktop.InjectionError
+			if errors.As(failure.Err, &injection) {
+				api = invalidArgument(injection.Error())
+			}
+		}
+	}
+	if api == nil {
+		api = internalError("the macro failed before input injection")
+	}
+	if api.Details == nil {
+		api.Details = map[string]any{}
+	}
+	api.Details["macro"] = document.Name
+	api.Details["stage"] = "before_injection"
+	api.Details["category"] = macroCategory(api.Code, api)
+	if step := macroStepDetail(failure); step != nil {
+		api.Details["step"] = step
+	}
+	if len(steps) > 0 {
+		api.Details["steps"] = steps
+	}
+	if len(preconditions) > 0 {
+		api.Details["preconditions"] = preconditions
+	}
+	return api
 }
 
 func (s *Server) macroFailureReceipt(record *snapshotRecord, pinned profile.PinnedProfile, action *actAction, document macro.Document, values macro.Values, runner *macroRunner, before, after map[string]any, captureErr error, failure *macroFailure, delivery string, elapsedMS int64, released bool, preconditionDetails []map[string]any) map[string]any {
@@ -305,8 +396,11 @@ func macroStepDetail(failure *macroFailure) map[string]any {
 		return nil
 	}
 	detail := map[string]any{"kind": failure.StepKind}
-	if failure.StepIndex > 0 {
+	if failure.StepKind != "" {
 		detail["index"] = failure.StepIndex
+	}
+	if failure.Path != "" {
+		detail["path"] = failure.Path
 	}
 	if failure.ActionType != "" {
 		detail["action"] = failure.ActionType
@@ -384,17 +478,18 @@ func (r *macroRunner) gate() string {
 func (r *macroRunner) runPreconditions() ([]map[string]any, *macroFailure) {
 	details := make([]map[string]any, 0, len(r.document.Preconditions))
 	for index := range r.document.Preconditions {
-		if reason := r.gate(); reason != "" {
-			return details, &macroFailure{Reason: reason}
+		path := fmt.Sprintf("preconditions[%d]", index)
+		if reason, geometry := r.guard(); reason != "" || geometry != nil {
+			return details, &macroFailure{StepIndex: index + 1, StepKind: "precondition", Path: path, Reason: reason, API: geometry}
 		}
 		condition := &r.document.Preconditions[index]
 		result := r.evalCondition(condition, nil, desktop.Rect{})
 		details = append(details, conditionDetail(index, "precondition", condition, result))
 		if result.Err != nil {
-			return details, &macroFailure{StepIndex: index + 1, StepKind: "precondition", API: result.Err}
+			return details, &macroFailure{StepIndex: index + 1, StepKind: "precondition", Path: path, API: result.Err}
 		}
 		if !result.OK {
-			return details, &macroFailure{StepIndex: index + 1, StepKind: "precondition", API: r.preconditionFailure(index, condition)}
+			return details, &macroFailure{StepIndex: index + 1, StepKind: "precondition", Path: path, API: r.preconditionFailure(index, condition)}
 		}
 	}
 	return details, nil
@@ -420,11 +515,15 @@ func (r *macroRunner) preconditionFailure(index int, condition *macro.Condition)
 	return failure
 }
 
-func (r *macroRunner) runPostconditions(beforePixels []byte, beforeBounds desktop.Rect, afterPixels []byte, afterBounds desktop.Rect, captureErr error) ([]map[string]any, bool, bool) {
+func (r *macroRunner) runPostconditions(beforePixels []byte, beforeBounds desktop.Rect, afterPixels []byte, afterBounds desktop.Rect, captureErr error) ([]map[string]any, bool, bool, *macroFailure) {
 	details := make([]map[string]any, 0, len(r.document.Postconditions))
 	failed := false
 	unverifiable := false
 	for index := range r.document.Postconditions {
+		path := fmt.Sprintf("postconditions[%d]", index)
+		if geometry := r.geometryFailure(); geometry != nil {
+			return details, false, false, &macroFailure{StepIndex: index + 1, StepKind: "postcondition", Path: path, API: geometry}
+		}
 		condition := &r.document.Postconditions[index]
 		baseline := afterPixels
 		baselineBounds := afterBounds
@@ -440,6 +539,9 @@ func (r *macroRunner) runPostconditions(beforePixels []byte, beforeBounds deskto
 		result := r.evalCondition(condition, baseline, baselineBounds)
 		details = append(details, conditionDetail(index, "postcondition", condition, result))
 		if result.Err != nil {
+			if result.Err.Code == "stale_snapshot" {
+				return details, false, false, &macroFailure{StepIndex: index + 1, StepKind: "postcondition", Path: path, API: result.Err}
+			}
 			unverifiable = true
 			continue
 		}
@@ -447,7 +549,7 @@ func (r *macroRunner) runPostconditions(beforePixels []byte, beforeBounds deskto
 			failed = true
 		}
 	}
-	return details, failed, unverifiable
+	return details, failed, unverifiable, nil
 }
 
 type macroConditionResult struct {
@@ -482,35 +584,36 @@ func (r *macroRunner) runSteps(steps []macro.Step, path string) *macroFailure {
 	for index := range steps {
 		step := &steps[index]
 		stepPath := fmt.Sprintf("%s[%d]", path, index)
-		if reason := r.gate(); reason != "" {
-			return &macroFailure{StepIndex: r.executed + 1, StepKind: step.Kind, Reason: reason}
+		if reason, geometry := r.guard(); reason != "" || geometry != nil {
+			return &macroFailure{StepIndex: index + 1, StepKind: step.Kind, Path: stepPath, Reason: reason, API: geometry}
 		}
-		if failure := r.runStep(step, stepPath); failure != nil {
+		if failure := r.runStep(step, index, stepPath); failure != nil {
 			return failure
 		}
 	}
 	return nil
 }
 
-func (r *macroRunner) runStep(step *macro.Step, path string) *macroFailure {
+func (r *macroRunner) runStep(step *macro.Step, index int, path string) *macroFailure {
 	switch step.Kind {
 	case macro.StepAction:
-		return r.runActionStep(step, path)
+		return r.runActionStep(step, index, path)
 	case macro.StepWait:
 		started := r.s.now()
 		r.executed++
-		index := r.executed
+		ordinal := r.executed
 		waitMS := 0
 		if step.WaitMS != nil {
 			waitMS = *step.WaitMS
 		}
 		if failure := r.wait(time.Duration(waitMS) * time.Millisecond); failure != nil {
-			failure.StepIndex = index
+			failure.StepIndex = index + 1
 			failure.StepKind = step.Kind
+			failure.Path = path
 			return failure
 		}
 		r.summaries = append(r.summaries, map[string]any{
-			"index": index, "path": path, "kind": step.Kind, "ok": true,
+			"index": ordinal, "path": path, "kind": step.Kind, "ok": true,
 			"waited_ms": waitMS, "elapsed_ms": r.s.now().Sub(started).Milliseconds(),
 		})
 		return nil
@@ -521,37 +624,41 @@ func (r *macroRunner) runStep(step *macro.Step, path string) *macroFailure {
 		} else if step.TimesParam != "" {
 			value, ok := r.values.Integer(step.TimesParam)
 			if !ok || value < 1 || value > macro.MaxRepeatTimes {
-				return &macroFailure{StepIndex: r.executed + 1, StepKind: step.Kind, API: invalidArgument("the macro repeat count parameter is out of range")}
+				return &macroFailure{StepIndex: index + 1, StepKind: step.Kind, Path: path, API: invalidArgument("the macro repeat count parameter is out of range")}
 			}
 			times = value
 		}
 		for iteration := 0; iteration < times; iteration++ {
-			if reason := r.gate(); reason != "" {
-				return &macroFailure{StepIndex: r.executed + 1, StepKind: step.Kind, Reason: reason}
+			if reason, geometry := r.guard(); reason != "" || geometry != nil {
+				return &macroFailure{StepIndex: index + 1, StepKind: step.Kind, Path: path, Reason: reason, API: geometry}
 			}
-			if failure := r.runSteps(step.Steps, fmt.Sprintf("%s.iterations[%d]", path, iteration)); failure != nil {
+			if failure := r.runSteps(step.Steps, fmt.Sprintf("%s.iterations[%d].steps", path, iteration)); failure != nil {
 				return failure
 			}
 		}
 		return nil
 	case macro.StepIf:
+		if reason, geometry := r.guard(); reason != "" || geometry != nil {
+			return &macroFailure{StepIndex: index + 1, StepKind: step.Kind, Path: path, Reason: reason, API: geometry}
+		}
 		result := r.evalCondition(step.Condition, nil, desktop.Rect{})
 		if result.Err != nil {
-			return &macroFailure{StepIndex: r.executed + 1, StepKind: step.Kind, API: result.Err}
+			return &macroFailure{StepIndex: index + 1, StepKind: step.Kind, Path: path, API: result.Err}
 		}
 		if result.OK {
-			return r.runSteps(step.Steps, path+".then")
+			return r.runSteps(step.Steps, path+".then.steps")
 		}
-		return r.runSteps(step.Else, path+".else")
+		return r.runSteps(step.Else, path+".else.steps")
 	case macro.StepWaitUntil:
-		return r.runWaitUntil(step, path)
+		return r.runWaitUntil(step, index, path)
 	default:
-		return &macroFailure{StepIndex: r.executed + 1, StepKind: step.Kind, API: unsupportedCapability("unknown macro step kind", "desk_macro")}
+		return &macroFailure{StepIndex: index + 1, StepKind: step.Kind, Path: path, API: unsupportedCapability("unknown macro step kind", "desk_macro")}
 	}
 }
 
-func (r *macroRunner) runWaitUntil(step *macro.Step, path string) *macroFailure {
-	index := r.executed + 1
+func (r *macroRunner) runWaitUntil(step *macro.Step, index int, path string) *macroFailure {
+	ordinal := r.executed + 1
+	stepIndex := index + 1
 	started := r.s.now()
 	timeoutMS := 5000
 	if step.TimeoutMS != nil {
@@ -565,9 +672,12 @@ func (r *macroRunner) runWaitUntil(step *macro.Step, path string) *macroFailure 
 	var baseline []byte
 	var baselineBounds desktop.Rect
 	if condition.Kind == macro.ConditionPixelDiff || condition.Kind == macro.ConditionPixelSame {
+		if geometry := r.geometryFailure(); geometry != nil {
+			return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, API: geometry}
+		}
 		pixels, bounds, err := r.s.capturePixels(r.record.CaptureBounds)
 		if err != nil {
-			return &macroFailure{StepIndex: index, StepKind: step.Kind, API: backendUnavailable("pixel", "capturing the wait baseline failed", err)}
+			return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, API: backendUnavailable("pixel", "capturing the wait baseline failed", err)}
 		}
 		baseline = pixels
 		baselineBounds = bounds
@@ -577,26 +687,26 @@ func (r *macroRunner) runWaitUntil(step *macro.Step, path string) *macroFailure 
 	ticker := time.NewTicker(time.Duration(pollMS) * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if reason := r.gate(); reason != "" {
-			return &macroFailure{StepIndex: index, StepKind: step.Kind, Reason: reason}
+		if reason, geometry := r.guard(); reason != "" || geometry != nil {
+			return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, Reason: reason, API: geometry}
 		}
 		result := r.evalCondition(condition, baseline, baselineBounds)
 		if result.Err != nil {
-			return &macroFailure{StepIndex: index, StepKind: step.Kind, API: result.Err}
+			return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, API: result.Err}
 		}
 		if result.OK {
 			r.executed++
 			r.summaries = append(r.summaries, map[string]any{
-				"index": index, "path": path, "kind": step.Kind, "ok": true,
+				"index": ordinal, "path": path, "kind": step.Kind, "ok": true,
 				"elapsed_ms": r.s.now().Sub(started).Milliseconds(),
 			})
 			return nil
 		}
 		select {
 		case <-r.ctx.Done():
-			return &macroFailure{StepIndex: index, StepKind: step.Kind, Reason: r.ctxReason()}
+			return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, Reason: r.ctxReason()}
 		case <-deadline.C:
-			return &macroFailure{StepIndex: index, StepKind: step.Kind, TimedOut: true}
+			return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, TimedOut: true}
 		case <-ticker.C:
 		}
 	}
@@ -627,8 +737,8 @@ func (r *macroRunner) wait(duration time.Duration) *macroFailure {
 		case <-r.ctx.Done():
 			return &macroFailure{Reason: r.ctxReason()}
 		case <-ticker.C:
-			if reason := r.gate(); reason != "" {
-				return &macroFailure{Reason: reason}
+			if reason, geometry := r.guard(); reason != "" || geometry != nil {
+				return &macroFailure{Reason: reason, API: geometry}
 			}
 		case <-timer.C:
 			return nil
@@ -636,35 +746,41 @@ func (r *macroRunner) wait(duration time.Duration) *macroFailure {
 	}
 }
 
-func (r *macroRunner) runActionStep(step *macro.Step, path string) *macroFailure {
-	index := r.executed + 1
+func (r *macroRunner) runActionStep(step *macro.Step, index int, path string) *macroFailure {
+	stepIndex := index + 1
+	ordinal := r.executed + 1
 	started := r.s.now()
 	actionType := ""
 	if step.Action != nil {
 		actionType = step.Action.Type
 	}
+	if r.actionsExecuted >= macro.MaxTotalActions {
+		return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, ActionType: actionType,
+			API: invalidArgument(fmt.Sprintf("the macro exceeded its budget of %d expanded actions", macro.MaxTotalActions))}
+	}
 	translated, failure := macroActionToAct(step.Action, r.values)
 	if failure != nil {
-		return &macroFailure{StepIndex: index, StepKind: step.Kind, ActionType: actionType, API: failure}
+		return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, ActionType: actionType, API: failure}
 	}
 	if translated.Type == "press" || translated.Type == "hotkey" {
 		if validator, ok := r.s.input.(desktop.KeyValidator); ok {
 			if err := validator.ValidateKeys(translated.Keys); err != nil {
-				return &macroFailure{StepIndex: index, StepKind: step.Kind, ActionType: actionType, API: invalidArgument(err.Error())}
+				return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, ActionType: actionType, API: invalidArgument(err.Error())}
 			}
 		}
 	}
 	plan, failure := planAction(r.record, translated)
 	if failure != nil {
-		return &macroFailure{StepIndex: index, StepKind: step.Kind, ActionType: actionType, API: failure}
+		return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, ActionType: actionType, API: failure}
 	}
 	activated, failure := r.s.prepareForeground(r.record, r.pinned, translated)
 	if failure != nil {
-		return &macroFailure{StepIndex: index, StepKind: step.Kind, ActionType: actionType, API: failure}
+		return &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, ActionType: actionType, API: failure}
 	}
 	if activated {
 		r.windowActivated = true
 	}
+	r.actionsExecuted++
 	actionErr := r.inject(translated, plan)
 	injected := actionErr == nil || desktop.InjectionOccurred(actionErr)
 	if injected {
@@ -681,14 +797,14 @@ func (r *macroRunner) runActionStep(step *macro.Step, path string) *macroFailure
 	elapsed := r.s.now().Sub(started).Milliseconds()
 	if actionErr != nil {
 		summary := map[string]any{
-			"index": index, "path": path, "kind": step.Kind,
+			"index": ordinal, "path": path, "kind": step.Kind,
 			"action": translated.Type, "ok": false, "elapsed_ms": elapsed,
 		}
 		if releaseErr != nil {
 			summary["release_error"] = releaseErr.Error()
 		}
 		r.summaries = append(r.summaries, summary)
-		failure := &macroFailure{StepIndex: index, StepKind: step.Kind, ActionType: translated.Type, Err: actionErr}
+		failure := &macroFailure{StepIndex: stepIndex, StepKind: step.Kind, Path: path, ActionType: translated.Type, Err: actionErr}
 		if reason := r.gate(); reason != "" {
 			// A cancel/timeout/stop that races the input call is reported as a
 			// cancellation instead of an internal injection failure.
@@ -709,7 +825,7 @@ func (r *macroRunner) runActionStep(step *macro.Step, path string) *macroFailure
 	}
 	r.executed++
 	r.summaries = append(r.summaries, map[string]any{
-		"index": index, "path": path, "kind": step.Kind,
+		"index": ordinal, "path": path, "kind": step.Kind,
 		"action": translated.Type, "ok": true, "elapsed_ms": elapsed,
 	})
 	return nil
@@ -788,7 +904,10 @@ func (r *macroRunner) evalCondition(condition *macro.Condition, baseline []byte,
 			ok = strings.EqualFold(expected, window.Class)
 		case "title_contains":
 			expected, _ := condition.Value.(string)
-			detail["actual"] = window.Title
+			// Window titles can contain sensitive conversation names; expose only
+			// a length, never the raw title.
+			detail["actual_title_length"] = utf8.RuneCountInString(window.Title)
+			detail["title_present"] = window.Title != ""
 			ok = strings.Contains(strings.ToLower(window.Title), strings.ToLower(expected))
 		case "foreground":
 			expected, _ := condition.Value.(bool)
@@ -818,13 +937,16 @@ func (r *macroRunner) evalCondition(condition *macro.Condition, baseline []byte,
 		if len(baseline) == 0 {
 			return macroConditionResult{Err: backendUnavailable("pixel", "the pixel baseline is unavailable", errors.New("missing baseline"))}
 		}
-		pixels, bounds, err := r.s.capturePixels(r.record.CaptureBounds)
-		if err != nil {
-			return macroConditionResult{Err: backendUnavailable("pixel", "capturing the comparison frame failed", err)}
+		if geometry := r.geometryFailure(); geometry != nil {
+			return macroConditionResult{Err: geometry}
 		}
 		bbox, failure := macroConditionBBox(condition.BBox, r.values)
 		if failure != nil {
 			return macroConditionResult{Err: failure}
+		}
+		pixels, bounds, err := r.s.capturePixels(r.record.CaptureBounds)
+		if err != nil {
+			return macroConditionResult{Err: backendUnavailable("pixel", "capturing the comparison frame failed", err)}
 		}
 		ratio, reason := changedRatio(baseline, pixels, baselineBounds, bounds, r.record.CaptureBounds, bbox)
 		if reason != "" {
@@ -931,40 +1053,22 @@ func macroConditionBBox(target *macro.Target, values macro.Values) (*actRect, *a
 	if target == nil {
 		return nil, nil
 	}
-	rect, failure := macroTargetToRect(target, values)
-	if failure != nil {
-		return nil, failure
-	}
-	return &actRect{Space: "normalized_0_1", X: rect.X, Y: rect.Y, W: rect.W, H: rect.H}, nil
-}
-
-func macroTargetToRect(target *macro.Target, values macro.Values) (macro.BBox, *apiError) {
 	switch target.Kind {
 	case "normalized":
-		box := macro.BBox{}
-		if target.X != nil {
-			box.X = *target.X
+		if target.X == nil || target.Y == nil || target.W == nil || target.H == nil || *target.W <= 0 || *target.H <= 0 {
+			return nil, invalidArgument("a pixel condition bbox requires an explicit rectangle with positive w and h")
 		}
-		if target.Y != nil {
-			box.Y = *target.Y
-		}
-		if target.W != nil {
-			box.W = *target.W
-		}
-		if target.H != nil {
-			box.H = *target.H
-		}
-		return box, nil
+		return &actRect{Space: "normalized_0_1", X: *target.X, Y: *target.Y, W: *target.W, H: *target.H}, nil
 	case "param":
-		if box, ok := values.BBox(target.Param); ok {
-			return box, nil
+		box, ok := values.BBox(target.Param)
+		if !ok {
+			return nil, invalidArgument("the pixel condition bbox parameter is not a bbox")
 		}
-		if point, ok := values.Point(target.Param); ok {
-			return macro.BBox{X: point.X, Y: point.Y}, nil
-		}
-		return macro.BBox{}, invalidArgument("the target parameter is not a point or bbox")
+		return &actRect{Space: "normalized_0_1", X: box.X, Y: box.Y, W: box.W, H: box.H}, nil
+	case "ref":
+		return nil, unsupportedCapability("semantic ref bboxes are not available in this slice", "uia")
 	default:
-		return macro.BBox{}, unsupportedCapability("only normalized or parameterized macro targets are supported in this slice", "uia")
+		return nil, invalidArgument("unknown pixel condition bbox kind")
 	}
 }
 

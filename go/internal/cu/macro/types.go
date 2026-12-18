@@ -25,7 +25,18 @@ const (
 	MinPollMS          = 50
 	MaxConditionWaitMS = 30000
 	MaxDragDurationMS  = 60000
+	MaxEnumValues      = 64
+	MaxEnumValueLength = 256
+	// MaxExactInteger is the largest integer a float64 represents exactly.
+	// Integer parameters are bounded by it so JSON numbers never truncate.
+	MaxExactInteger = 1 << 53
 )
+
+// KeyValidator rejects unknown key names before a macro is saved. Fail closed
+// when a document contains press/hotkey steps and no validator is available.
+type KeyValidator interface {
+	ValidateKeys(keys []string) error
+}
 
 // Param types.
 const (
