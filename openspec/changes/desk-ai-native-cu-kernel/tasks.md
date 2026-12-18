@@ -19,25 +19,25 @@
 
 - [ ] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）；进展：PR #9 已落地 Go 宿主/回环/endpoint/health/stdin EOF 回收/文档统一并测试；仍缺 Node agent 自动拉起/守护/打包接线
 - [x] 2.1a 本地 API 配对鉴权：首次生成/配对码、用户级安全存储、只绑回环、轮换/撤销/权限范围、Keel 同机获取流程；验收：鉴权缺失/重放/轮换/跨进程冒用负向测试；证据：PR #9（squash `ce42836`，head `d875833`），Crockford 一次性码/TTL/限速/SHA-256 摘要/scope/rotate/revoke/SSE 关闭与 Go 测试通过；P2 见 jixoai/desk#10
-- [ ] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果；进展：PR #9 已落地 events SSE（hello/profile_changed/stop/error）与 Profile 读写；observe/act/snapshots/frames/窗口事件待实现
-- [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试
-- [ ] 2.3 AI 直接调用本地 API，不经过 WebRTC viewer/浏览器解码回路；远程 viewer 行为不变；验收：回归测试证明 viewer 不受影响
-- [ ] 2.4 Keel/上层调用路径：Desk observe 提供帧/元数据；Keel 调 Provider 返回归一化 bbox/动作；Desk act 执行并验证；验收：共享 contract 测试
+- [x] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果；证据：PR #11（squash `997b3a2`，head `b4198b7`），observe/act/snapshots/frames/SSE（window/focus/user_takeover/stop/profile_changed/error）与 Windows GDI/SendInput 后端落地，单测/边界/DPI 冒烟通过；语义节点由 3.2/3.3 Provider 提供（当前 `semantic=null`）；当前窗口/焦点事件源为轮询，WinEventHook 优化留后续
+- [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试；进展：PR #11 已实现 AI 串行所有权、用户接管低层 hook/抢占、stop/resume、所有权互斥测试；remote_viewer/user holder 的写入方（远程 viewer 接入）尚未接线
+- [ ] 2.3 AI 直接调用本地 API，不经过 WebRTC viewer/浏览器解码回路；远程 viewer 行为不变；验收：回归测试证明 viewer 不受影响；进展：PR #11 本地 API 直连已实现且未改 WebRTC/viewer/relay；缺 viewer/relay 回归测试与远程所有权接入
+- [ ] 2.4 Keel/上层调用路径：Desk observe 提供帧/元数据；Keel 调 Provider 返回归一化 bbox/动作；Desk act 执行并验证；验收：共享 contract 测试；进展：Desk observe/act 已就绪（PR #11），Keel 侧视觉 grounding/computer_use 接线待 4.2/4.3
 - [ ] 2.5 实现 `computer-adapter/0.1` CLI 适配器（内部调用本地 CU API）：支持 `exec -`/`status --json`/`grant show|requests|apps --json`、ActionReply 原样透传、截图只留路径；用现有 `keel.computer-use` sidecar 做回归；验收：适配器/ sidecar 回归测试
 
 ## 3. 观测 Provider
 
-- [ ] 3.1 Pixel Provider：返回帧/区域 + 窗口/显示器/DPI/缩放元数据；不调用模型 Provider；接受上层传入的归一化 bbox/动作并做换算/边界校验；不引入 OCR；验收：单测/负向边界用例
+- [x] 3.1 Pixel Provider：返回帧/区域 + 窗口/显示器/DPI/缩放元数据；不调用模型 Provider；接受上层传入的归一化 bbox/动作并做换算/边界校验；不引入 OCR；验收：单测/负向边界用例；证据：PR #11（squash `997b3a2`），GDI 采集 + PerMonitorV2 物理坐标、帧套餐/尺寸/上限/越界拒绝、无模型/无 OCR/GDI 冒烟测试通过
 - [ ] 3.2 CDP Provider：浏览器 DOM 语义快照（标签页/框架/滚动信息）；仅浏览器 Profile 启用；明确 Chrome/Edge 调试端口、用户 profile、文件弹窗限制；验收：单测 + Chrome/Edge 实机
 - [ ] 3.3 UIA Provider：元素引用/role/name/bounds/states/actions；仅 Profile 显式启用；禁止全局自动探测；密码字段遮蔽；COM 线程模型约束写入文档；验收：单测 + 标准 UIA 应用实机
 - [ ] 3.4 Provider 组合与快照失效/重锚定；验证未启用 Provider 不被调用（负向断言 default / 微信 Profile）
 
 ## 4. 动作后端与验证
 
-- [ ] 4.1 Desk 键鼠/文本/快捷键/滚动/拖拽后端：多屏/混合 DPI/缩放坐标、焦点与目标窗口、输入所有权、释放全部按键；验收：单测 + Windows 11 实机
+- [ ] 4.1 Desk 键鼠/文本/快捷键/滚动/拖拽后端：多屏/混合 DPI/缩放坐标、焦点与目标窗口、输入所有权、释放全部按键；验收：单测 + Windows 11 实机；进展：PR #11 已实现 SendInput 后端、PerMonitorV2 物理坐标、焦点/目标校验、释放全部按键与单测/DPI 冒烟；真实键鼠端到端与多屏/混合 DPI 实机验收留 5.x
 - [ ] 4.2 参数化宏引擎（本次新建）：参数 schema、前置条件、步骤、后置验证、版本/存储；禁止盲坐标记录作为生产宏；验收：宏单测/失败负向用例
 - [ ] 4.3 UIA 动作后端（Pattern）与 CDP 动作后端（可选）；错误分类与 Profile 声明的回退；验收：单测 + 实机
-- [ ] 4.4 动作结果、before/after 快照、验证与超时/重试；用户接管、停止与幂等保护；破坏性动作 retryability/幂等键；验收：单测覆盖幂等/停止/接管
+- [x] 4.4 动作结果、before/after 快照、验证与超时/重试；用户接管、停止与幂等保护；破坏性动作 retryability/幂等键；验收：单测覆盖幂等/停止/接管；证据：PR #11（squash `997b3a2`），act 结果/验证/delivery/cancel/断连/幂等重放/注入前失败/停止竞态/接管与 released 回归测试通过；真实键鼠端到端留 5.x
 - [ ] 4.5 对监听 UIA 的应用/Profile，完全不触发 UIA；验收：像素+Desk 路径实机负向断言
 
 ## 5. Windows 11 验收
