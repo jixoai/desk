@@ -426,7 +426,7 @@ Bearer 鉴权，任意有效 token（无需额外 scope）。用于适配器组�
 
 ```json
 {
-  "request_id": "9a1f6d2c-5b7e-4b7a-8c1d-3e2f4a5b6c7d",
+  "request_id": "9a1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d",
   "task_id": "task-20261218-001",
   "idempotency_key": "task-20261218-001:step-3:click-send",
   "snapshot_id": "snap_01J9Z2Y8V3",
@@ -519,8 +519,8 @@ Bearer 鉴权，任意有效 token（无需额外 scope）。用于适配器组�
 ```json
 {
   "ok": true,
-  "request_id": "9a1f6d2c-5b7e-4b7a-8c1d-3e2f4a5b6c7d",
-  "action_id": "9a1f6d2c-5b7e-4b7a-8c1d-3e2f4a5b6c7d",
+  "request_id": "9a1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d",
+  "action_id": "9a1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d",
   "idempotent_replay": false,
   "action": { "type": "click", "button": "left", "click_count": 1 },
   "backend": "desk_input",
@@ -553,8 +553,8 @@ HTTP 200，`ok:false`：
 ```json
 {
   "ok": false,
-  "request_id": "9a1f6d2c-5b7e-4b7a-8c1d-3e2f4a5b6c7d",
-  "action_id": "9a1f6d2c-5b7e-4b7a-8c1d-3e2f4a5b6c7d",
+  "request_id": "9a1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d",
+  "action_id": "9a1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d",
   "idempotent_replay": false,
   "action": { "type": "click", "button": "left", "click_count": 1 },
   "backend": "desk_input",
@@ -715,7 +715,7 @@ Profile 文档逐字复用 `packages/shared/src/cu-profile.ts` 的 schema（came
   - `default` 只能是 `observe:["pixel"]`、`act:["desk_input","desk_macro"]`；默认不启用 UIA/CDP。
   - 应用 Profile 的 `act` 含 `uia_pattern` 时，`observe` 必须含 `uia`。
   - 未知 Provider/后端/字段拒绝。
-  - id 必须匹配 `^[a-z0-9][a-z0-9._-]{0,63}$` 且不能是 `default`；HTTP 字面路由段 `history`、`examples`、`rollback` 保留，不能作为 Profile id（`PUT/DELETE /profiles/{id}` 对保留 id 返回 `400 invalid_argument`，字面路由优先匹配）。
+  - id 必须匹配 `^[a-z0-9][a-z0-9._-]{0,63}$` 且不能是 `default`；HTTP 路由另保留字面段 `history`、`examples`、`rollback` 作为 Profile id（schema 既有规则仍只保留 `default`，API 层必须拒绝这些保留 id：`PUT/DELETE /profiles/{id}` 返回 `400 invalid_argument`，字面路由优先匹配）。
 - `constraints` 的运行时含义：`foregroundOnly=true` 时目标不在前台直接 `input_denied`（不置前）；`pauseOnUserInput=true` 时用户输入触发 `user_takeover` 并停止当前动作；`maskWindow` 只是视觉遮罩，不是安全边界。
 
 `DELETE /cu/v1/profiles/{id}` 请求体同写操作（去掉 `profile` 与 `mode`）；成功返回删除项与新的 `revision`；版本墓碑保留，重新创建时版本继续递增。
@@ -939,7 +939,7 @@ desk-cu grant show|requests|apps --json
   "detail": {
     "desk": {
       "request_id": "9a1f...",
-      "action_id": "9a1f6d2c-5b7e-4b7a-8c1d-3e2f4a5b6c7d",
+      "action_id": "9a1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d",
       "task_id": "task-20261218-001/wechat",
       "profile_id": "wechat",
       "profile_version": 3,
@@ -1152,8 +1152,8 @@ Keel 创建任务 → task_id = "<task>/<app-segment>"
 Keel OwnerBot 的 `configure_cu` 通过 profiles API 初始化/更新 Desk 默认项，必须遵守：
 
 1. 先 `GET /cu/v1/profiles` 读取当前文档；记录 `base_revision`，并对本次将要修改的**每个** `profile_id` 保存 before 快照（id、version、内容、`updatedAt`）。未实际修改的 Profile 不在补偿范围。
-2. 每个 Profile 用 `PUT /cu/v1/profiles/{id}`，`mode:"ensure"`，`expected_revision` 使用最近一次读取的修订，`idempotency_key` 用确定性值（如 `configure_cu:<run_id>:<profile_id>`）。记录本 run 实际写入成功的条目及其结果 version。
-3. `409 revision_conflict`：重新读取、重算 `expected_revision` 后重试（最多 3 次）；冲突不留下终态缓存，不能拿旧键硬撞——每次重算 revision 使用新的确定性 key（如 `configure_cu:<run_id>:<profile_id>:r<n>`），保证同键请求体一致。重试前重新采集该条目的 before 快照，避免覆盖并发修改。
+2. 每个 Profile 用 `PUT /cu/v1/profiles/{id}`，`mode:"ensure"`，`expected_revision` 使用最近一次读取的修订，`idempotency_key` 用确定性值 `configure_cu:<run_id>:<profile_id>:<expected_revision>:r0`（把 revision 编进 key，避免重跑时同 key 配不同请求体冲突）。记录本 run 实际写入成功的条目及其结果 version。
+3. `409 revision_conflict`：重新读取、重算 `expected_revision` 后重试（最多 3 次，尝试序号 `r1..r3`）；冲突不留下终态缓存，不能拿旧键硬撞——每次重算 revision 使用新的确定性 key `configure_cu:<run_id>:<profile_id>:<new_expected_revision>:r<n>`，保证同键请求体一致。重试前重新采集该条目的 before 快照，避免覆盖并发修改。
 4. 任一步失败：记录 `before/after/actor` 审计；补偿顺序为**先 Desk 后 Keel**，且**只恢复本 run 实际改动过的条目**：
    - 先重新 `GET /cu/v1/profiles`；对每个本 run 写过的 `profile_id`，比较当前 version 与本 run 写入的 version。
    - 未被并发改动（版本等于本 run 写入值）：用 before 快照内容 `PUT` 恢复（`mode:"apply"`、当前 `expected_revision`、确定性补偿 `idempotency_key`），生成新 revision/version。
@@ -1162,7 +1162,7 @@ Keel OwnerBot 的 `configure_cu` 通过 profiles API 初始化/更新 Desk 默�
    - 条目被并发删除：跳过恢复并记录 `deleted`。
    - 最后回滚 Keel 自身配置；返回可读失败与审计，不伪成功。
 5. Desk 不可用：返回 `desk_unavailable` 可读状态；不得写入 Keel 配置后声称成功。
-6. 重复执行：同一 `run_id` 的幂等键 + `mode:"ensure"` 保证不重复创建；返回 `changed:false` 或相同版本。只要进入补偿路径，相关幂等缓存即失效（无论恢复成功、漂移还是条目被删除），重复 `run_id` 不得返回补偿前的旧成功。
+6. 重复执行：同一 `run_id` 重跑先 `GET /cu/v1/profiles` 读当前 revision，再按该 revision 生成含 revision 的确定性 key；`mode:"ensure"` 保证内容一致时返回 `changed:false` 且不产生新 revision（若读到的 revision 与上次成功写入相同且请求体一致，同 key 命中缓存回执也可返回同结果）。只要进入补偿路径，相关幂等缓存即失效（无论恢复成功、漂移还是条目被删除），重复 `run_id` 不得返回补偿前的旧成功。
 
 注意：Keel OpenSpec 已将补偿语义表述为“恢复 previous revision 中对应条目的内容，并作为新 revision/version 写入”；版本号单调递增是既有 registry 语义，不能被解释为复用旧版本号，也不是整文档 rollback。
 
