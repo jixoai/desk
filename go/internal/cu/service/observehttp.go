@@ -449,6 +449,13 @@ func (s *Server) observeProfile(taskID, assertedID string, identity profile.Wind
 		failure.Details["resolved_profile_id"] = pinned.ProfileID
 		return profileSnapshot{}, failure
 	}
+	if pinned.Match != nil && profile.Score(*pinned.Match, identity) == nil {
+		failure = newAPIError(http.StatusConflict, "profile_mismatch",
+			"the target window does not match the pinned profile")
+		failure.Details["reason"] = "target_does_not_match_pin"
+		failure.Details["pinned_profile_id"] = pinned.ProfileID
+		return profileSnapshot{}, failure
+	}
 	return profileSnapshot{
 		Kind:             pinned.Kind,
 		ID:               pinned.ProfileID,
@@ -658,7 +665,7 @@ func windowWire(window desktop.Window) map[string]any {
 	return map[string]any{
 		"window_id":    window.ID,
 		"pid":          window.PID,
-		"exe":          window.Exe,
+		"exe":          exeName(window.Exe),
 		"window_class": window.Class,
 		"window_title": window.Title,
 		"bounds":       rectWire(window.Bounds),
@@ -666,6 +673,18 @@ func windowWire(window desktop.Window) map[string]any {
 		"dpi":          window.DPI,
 		"scale":        window.Scale,
 	}
+}
+
+// exeName keeps process matching on the basename while the wire contract uses
+// the executable name (not an absolute path).
+func exeName(path string) string {
+	path = strings.ReplaceAll(path, "\\", "/")
+	parts := strings.Split(path, "/")
+	name := parts[len(parts)-1]
+	if name == "" || name == "." {
+		return path
+	}
+	return name
 }
 
 func rectWire(rect desktop.Rect) map[string]any {

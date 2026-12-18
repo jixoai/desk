@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,10 +14,7 @@ import (
 )
 
 var (
-	procSendInput    = user32.NewProc("SendInput")
-	procGetAsyncKey  = user32.NewProc("GetAsyncKeyState")
-	procGetCursorPos = user32.NewProc("GetCursorPos")
-	procSetCursorPos = user32.NewProc("SetCursorPos")
+	procSendInput = user32.NewProc("SendInput")
 )
 
 const (
@@ -68,25 +66,40 @@ type windowsInput struct {
 	mu        sync.Mutex
 	mouseDown bool
 	pressed   map[uint16]bool
-	virtual   Rect
 }
 
 func newInput() InputBackend {
-	return &windowsInput{pressed: map[uint16]bool{}, virtual: windowsProvider{}.VirtualBounds()}
+	return &windowsInput{pressed: map[uint16]bool{}}
 }
 
 func (w *windowsInput) Available() bool { return true }
 
+// ValidateKeys rejects unknown key names before any injection.
+func (w *windowsInput) ValidateKeys(keys []string) error {
+	_, err := resolveKeys(keys)
+	return err
+}
+
+func injectionErr(err error, injected bool) error {
+	if err == nil {
+		return nil
+	}
+	var existing *InjectionError
+	if errors.As(err, &existing) {
+		return &InjectionError{Err: existing.Err, Injected: injected || existing.Injected}
+	}
+	return &InjectionError{Err: err, Injected: injected}
+}
+
 func (w *windowsInput) send(in input) error {
 	result, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
-	if result == 0 {
-		if errno, ok := err.(syscall.Errno); ok && errno != 0 {
-			return fmt.Errorf("desktop: SendInput: %w", errno)
-		}
-		return fmt.Errorf("desktop: SendInput was blocked")
+	if result == 1 {
+		return nil
 	}
-	noteInjectedInput()
-	return nil
+	if errno, ok := err.(syscall.Errno); ok && errno != 0 {
+		return &InjectionError{Err: fmt.Errorf("%w: SendInput: %v", ErrInputDenied, errno), Injected: false}
+	}
+	return &InjectionError{Err: fmt.Errorf("%w: SendInput was blocked", ErrInputDenied), Injected: false}
 }
 
 func mouseEvent(flags uint32, dx, dy int32, data uint32) input {
@@ -111,13 +124,11 @@ func keyEvent(vk uint16, scan uint16, flags uint32) input {
 }
 
 func (w *windowsInput) moveTo(point Point) error {
-	virtual := w.virtual
+	// Query every time: resolution/topology can change at runtime, and a stale
+	// virtual bounds would send the cursor to the wrong physical pixel.
+	virtual := (windowsProvider{}).VirtualBounds()
 	if virtual.W <= 1 || virtual.H <= 1 {
-		virtual = windowsProvider{}.VirtualBounds()
-		w.virtual = virtual
-	}
-	if virtual.W <= 1 || virtual.H <= 1 {
-		return ErrUnavailable
+		return &InjectionError{Err: ErrUnavailable, Injected: false}
 	}
 	x := int32((int64(point.X-virtual.X) * 65535) / int64(virtual.W-1))
 	y := int32((int64(point.Y-virtual.Y) * 65535) / int64(virtual.H-1))
@@ -149,20 +160,21 @@ func (w *windowsInput) Click(point Point, button string, count int) error {
 	case "middle":
 		down, up = mouseMiddleDown, mouseMiddleUp
 	default:
-		return fmt.Errorf("desktop: unsupported mouse button %q", button)
+		return injectionErr(fmt.Errorf("desktop: unsupported mouse button %q", button), false)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.moveTo(point); err != nil {
-		return err
+		return injectionErr(err, false)
 	}
+	injected := true // the cursor move reached the desktop
 	for index := 0; index < count; index++ {
 		w.mouseDown = true
 		if err := w.send(mouseEvent(down, 0, 0, 0)); err != nil {
-			return err
+			return injectionErr(err, injected)
 		}
 		if err := w.send(mouseEvent(up, 0, 0, 0)); err != nil {
-			return err
+			return injectionErr(err, injected)
 		}
 		w.mouseDown = false
 		time.Sleep(20 * time.Millisecond)
@@ -180,11 +192,12 @@ func (w *windowsInput) TypeText(ctx context.Context, text string) error {
 		}
 		units = append(units, utf16Units(r)...)
 	}
+	injected := false
 	inputs := make([]input, 0, 64)
 	for index, unit := range units {
 		if index%64 == 0 {
 			if err := ctx.Err(); err != nil {
-				return err
+				return injectionErr(err, injected)
 			}
 		}
 		inputs = append(inputs,
@@ -192,31 +205,40 @@ func (w *windowsInput) TypeText(ctx context.Context, text string) error {
 			keyEvent(0, unit, keyEventUnicode|keyEventKeyUp),
 		)
 		if len(inputs) >= 64 {
-			if err := w.sendBatch(inputs); err != nil {
-				return err
+			sent, err := w.sendBatch(inputs)
+			injected = injected || sent
+			if err != nil {
+				return injectionErr(err, injected)
 			}
 			inputs = inputs[:0]
 		}
 	}
 	if len(inputs) > 0 {
-		return w.sendBatch(inputs)
+		sent, err := w.sendBatch(inputs)
+		injected = injected || sent
+		if err != nil {
+			return injectionErr(err, injected)
+		}
 	}
 	return nil
 }
 
-func (w *windowsInput) sendBatch(inputs []input) error {
+func (w *windowsInput) sendBatch(inputs []input) (bool, error) {
 	if len(inputs) == 0 {
-		return nil
+		return false, nil
 	}
 	result, _, err := procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(input{}))
-	if uintptr(len(inputs)) != result {
-		if errno, ok := err.(syscall.Errno); ok && errno != 0 {
-			return fmt.Errorf("desktop: SendInput: %w", errno)
-		}
-		return fmt.Errorf("desktop: SendInput was blocked")
+	if uintptr(len(inputs)) == result {
+		return true, nil
 	}
-	noteInjectedInput()
-	return nil
+	message := fmt.Errorf("%w: SendInput was blocked", ErrInputDenied)
+	if errno, ok := err.(syscall.Errno); ok && errno != 0 {
+		message = fmt.Errorf("%w: SendInput: %v", ErrInputDenied, errno)
+	}
+	if result > 0 {
+		return true, &InjectionError{Err: message, Injected: true}
+	}
+	return false, &InjectionError{Err: message, Injected: false}
 }
 
 func utf16Units(r rune) []uint16 {
@@ -232,15 +254,19 @@ func (w *windowsInput) Press(keys []string) error {
 	defer w.mu.Unlock()
 	specs, err := resolveKeys(keys)
 	if err != nil {
-		return err
+		return injectionErr(err, false)
 	}
+	injected := false
 	for _, spec := range specs {
 		if err := w.send(keyEvent(spec.vk, 0, spec.flags)); err != nil {
-			return err
+			return injectionErr(err, injected)
 		}
+		injected = true
+		w.pressed[spec.vk] = spec.flags&keyEventExtended != 0
 		if err := w.send(keyEvent(spec.vk, 0, spec.flags|keyEventKeyUp)); err != nil {
-			return err
+			return injectionErr(err, injected)
 		}
+		delete(w.pressed, spec.vk)
 	}
 	return nil
 }
@@ -250,55 +276,64 @@ func (w *windowsInput) Hotkey(keys []string) error {
 	defer w.mu.Unlock()
 	specs, err := resolveKeys(keys)
 	if err != nil {
-		return err
+		return injectionErr(err, false)
 	}
 	if len(specs) == 0 {
-		return fmt.Errorf("desktop: hotkey requires at least one key")
+		return injectionErr(fmt.Errorf("desktop: hotkey requires at least one key"), false)
 	}
-	modifiers, regular := 0, 0
+	regular := 0
 	for _, spec := range specs {
-		if spec.modifier {
-			modifiers++
-		} else {
+		if !spec.modifier {
 			regular++
 		}
 	}
 	if regular == 0 {
-		return fmt.Errorf("desktop: hotkey requires a non-modifier key")
+		return injectionErr(fmt.Errorf("desktop: hotkey requires a non-modifier key"), false)
 	}
-	_ = modifiers
-	for _, spec := range specs {
-		if !spec.modifier {
-			continue
-		}
+
+	injected := false
+	press := func(spec keySpec) error {
 		if err := w.send(keyEvent(spec.vk, 0, spec.flags)); err != nil {
 			return err
 		}
+		injected = true
+		w.pressed[spec.vk] = spec.flags&keyEventExtended != 0
+		return nil
 	}
+	release := func(spec keySpec) error {
+		if err := w.send(keyEvent(spec.vk, 0, spec.flags|keyEventKeyUp)); err != nil {
+			return err
+		}
+		delete(w.pressed, spec.vk)
+		return nil
+	}
+
 	for _, spec := range specs {
 		if spec.modifier {
-			continue
-		}
-		if err := w.send(keyEvent(spec.vk, 0, spec.flags)); err != nil {
-			return err
-		}
-	}
-	for index := len(specs) - 1; index >= 0; index-- {
-		spec := specs[index]
-		if spec.modifier {
-			continue
-		}
-		if err := w.send(keyEvent(spec.vk, 0, spec.flags|keyEventKeyUp)); err != nil {
-			return err
+			if err := press(spec); err != nil {
+				return injectionErr(err, injected)
+			}
 		}
 	}
-	for index := len(specs) - 1; index >= 0; index-- {
-		spec := specs[index]
+	for _, spec := range specs {
 		if !spec.modifier {
-			continue
+			if err := press(spec); err != nil {
+				return injectionErr(err, injected)
+			}
 		}
-		if err := w.send(keyEvent(spec.vk, 0, spec.flags|keyEventKeyUp)); err != nil {
-			return err
+	}
+	for index := len(specs) - 1; index >= 0; index-- {
+		if !specs[index].modifier {
+			if err := release(specs[index]); err != nil {
+				return injectionErr(err, injected)
+			}
+		}
+	}
+	for index := len(specs) - 1; index >= 0; index-- {
+		if specs[index].modifier {
+			if err := release(specs[index]); err != nil {
+				return injectionErr(err, injected)
+			}
 		}
 	}
 	return nil
@@ -314,8 +349,9 @@ func (w *windowsInput) Scroll(point Point, direction string, amount int) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.moveTo(point); err != nil {
-		return err
+		return injectionErr(err, false)
 	}
+	injected := true
 	var flags uint32
 	var data int32
 	switch strings.ToLower(strings.TrimSpace(direction)) {
@@ -328,21 +364,22 @@ func (w *windowsInput) Scroll(point Point, direction string, amount int) error {
 	case "left":
 		flags, data = mouseHWheel, -wheelDelta*int32(amount)
 	default:
-		return fmt.Errorf("desktop: unsupported scroll direction %q", direction)
+		return injectionErr(fmt.Errorf("desktop: unsupported scroll direction %q", direction), injected)
 	}
-	return w.send(mouseEvent(flags, 0, 0, uint32(data)))
+	return injectionErr(w.send(mouseEvent(flags, 0, 0, uint32(data))), injected)
 }
 
 func (w *windowsInput) Drag(ctx context.Context, from, to Point, duration time.Duration) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.moveTo(from); err != nil {
-		return err
+		return injectionErr(err, false)
 	}
 	if err := w.send(mouseEvent(mouseLeftDown, 0, 0, 0)); err != nil {
-		return err
+		return injectionErr(err, true)
 	}
 	w.mouseDown = true
+	injected := true
 	steps := int(duration / (16 * time.Millisecond))
 	if steps < 8 {
 		steps = 8
@@ -353,22 +390,30 @@ func (w *windowsInput) Drag(ctx context.Context, from, to Point, duration time.D
 	for step := 1; step <= steps; step++ {
 		select {
 		case <-ctx.Done():
-			_ = w.send(mouseEvent(mouseLeftUp, 0, 0, 0))
-			w.mouseDown = false
-			return ctx.Err()
+			_ = w.releaseMouseLocked()
+			return injectionErr(ctx.Err(), injected)
 		default:
 		}
 		x := from.X + (to.X-from.X)*step/steps
 		y := from.Y + (to.Y-from.Y)*step/steps
 		if err := w.moveTo(Point{X: x, Y: y}); err != nil {
-			_ = w.send(mouseEvent(mouseLeftUp, 0, 0, 0))
-			w.mouseDown = false
-			return err
+			_ = w.releaseMouseLocked()
+			return injectionErr(err, injected)
 		}
 		time.Sleep(16 * time.Millisecond)
 	}
 	if err := w.send(mouseEvent(mouseLeftUp, 0, 0, 0)); err != nil {
-		w.mouseDown = false
+		return injectionErr(err, injected)
+	}
+	w.mouseDown = false
+	return nil
+}
+
+func (w *windowsInput) releaseMouseLocked() error {
+	if !w.mouseDown {
+		return nil
+	}
+	if err := w.send(mouseEvent(mouseLeftUp, 0, 0, 0)); err != nil {
 		return err
 	}
 	w.mouseDown = false
@@ -381,19 +426,19 @@ func (w *windowsInput) ReleaseAll() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var firstErr error
-	if w.mouseDown {
-		w.mouseDown = false
-		if err := w.send(mouseEvent(mouseLeftUp, 0, 0, 0)); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if err := w.releaseMouseLocked(); err != nil {
+		firstErr = err
 	}
 	for vk, extended := range w.pressed {
 		flags := uint32(0)
 		if extended {
 			flags |= keyEventExtended
 		}
-		if err := w.send(keyEvent(vk, 0, flags|keyEventKeyUp)); err != nil && firstErr == nil {
-			firstErr = err
+		if err := w.send(keyEvent(vk, 0, flags|keyEventKeyUp)); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		delete(w.pressed, vk)
 	}
@@ -440,31 +485,12 @@ func init() {
 	for index := 0; index < 12; index++ {
 		namedKeys[fmt.Sprintf("f%d", index+1)] = keySpec{vk: uint16(0x70 + index)}
 	}
-	for _, key := range []string{"-", "=", "[", "]", ";", "'", ",", ".", "/", "\\", "`"} {
-		switch key {
-		case "-":
-			namedKeys[key] = keySpec{vk: 0xBD}
-		case "=":
-			namedKeys[key] = keySpec{vk: 0xBB}
-		case "[":
-			namedKeys[key] = keySpec{vk: 0xDB}
-		case "]":
-			namedKeys[key] = keySpec{vk: 0xDD}
-		case ";":
-			namedKeys[key] = keySpec{vk: 0xBA}
-		case "'":
-			namedKeys[key] = keySpec{vk: 0xDE}
-		case ",":
-			namedKeys[key] = keySpec{vk: 0xBC}
-		case ".":
-			namedKeys[key] = keySpec{vk: 0xBE}
-		case "/":
-			namedKeys[key] = keySpec{vk: 0xBF}
-		case "\\":
-			namedKeys[key] = keySpec{vk: 0xDC}
-		case "`":
-			namedKeys[key] = keySpec{vk: 0xC0}
-		}
+	punctuation := map[string]uint16{
+		"-": 0xBD, "=": 0xBB, "[": 0xDB, "]": 0xDD, ";": 0xBA,
+		"'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF, "\\": 0xDC, "`": 0xC0,
+	}
+	for key, vk := range punctuation {
+		namedKeys[key] = keySpec{vk: vk}
 	}
 }
 

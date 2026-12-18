@@ -3,10 +3,46 @@
 package desktop
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 	"unsafe"
 )
+
+func TestPhysicalInputClassification(t *testing.T) {
+	if !physicalKeyboardEvent(0) || physicalKeyboardEvent(llkhfInjected) {
+		t.Fatal("keyboard injected flag classification is wrong")
+	}
+	if !physicalMouseEvent(0) || physicalMouseEvent(llmhfInjected) {
+		t.Fatal("mouse injected flag classification is wrong")
+	}
+	if !keyboardMessageDown(0x0100) || !keyboardMessageDown(0x0104) || keyboardMessageDown(0x0101) {
+		t.Fatal("keydown message classification is wrong")
+	}
+	for _, wparam := range []uintptr{0x0200, 0x0201, 0x0204, 0x0207, 0x020A} {
+		if !mouseMessageDown(wparam) {
+			t.Fatalf("wparam %#x should notify", wparam)
+		}
+	}
+	if mouseMessageDown(0x0202) {
+		t.Fatal("mouse up must not notify")
+	}
+}
+
+func TestInjectionOccurredRequiresProof(t *testing.T) {
+	if InjectionOccurred(nil) {
+		t.Fatal("nil error must not count as injected")
+	}
+	if InjectionOccurred(&InjectionError{Err: errors.New("blocked"), Injected: false}) {
+		t.Fatal("explicit injected=false must be not_delivered")
+	}
+	if !InjectionOccurred(&InjectionError{Err: errors.New("half"), Injected: true}) {
+		t.Fatal("explicit injected=true must be uncertain")
+	}
+	if !InjectionOccurred(errors.New("unknown")) {
+		t.Fatal("unknown errors must be treated as injected")
+	}
+}
 
 func TestInputStructMatchesWindowsABI(t *testing.T) {
 	expectedSize := uintptr(40)

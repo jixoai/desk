@@ -201,6 +201,14 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(backendUnavailable("desk_input", "desk input is not available on this platform", errors.New("unsupported")))
 		return
 	}
+	if request.Action.Type == "press" || request.Action.Type == "hotkey" {
+		if validator, ok := s.input.(desktop.KeyValidator); ok {
+			if err := validator.ValidateKeys(request.Action.Keys); err != nil {
+				abort(invalidArgument(err.Error()))
+				return
+			}
+		}
+	}
 
 	plan, failure := planAction(record, request.Action)
 	if failure != nil {
@@ -234,7 +242,20 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 			cancelExec()
 		},
 	}
-	s.actions.register(active)
+	if !s.actions.register(active) {
+		abort(newAPIError(http.StatusConflict, "idempotency_conflict",
+			"request_id is already bound to another action"))
+		return
+	}
+	defer s.actions.discard(active)
+	// Re-check the gates after registration: a stop/takeover that arrived while
+	// the target was being prepared must cancel this action instead of letting
+	// it start with a stale decision.
+	if s.Stopped() {
+		active.Cancel("stopped")
+	} else if s.ownership.TakeoverActive() {
+		active.Cancel("user_takeover")
+	}
 
 	resultCh := make(chan *actExecution, 1)
 	go func() {
@@ -243,7 +264,11 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case result := <-resultCh:
-		s.actions.finish(requestIDValue)
+		if result.abort != nil {
+			s.actions.discard(active)
+		} else {
+			s.actions.finish(active)
+		}
 		s.finishAct(w, m, token, pinned, result)
 	case <-r.Context().Done():
 		// The client disconnected: treat it as an implicit cancel, but still
@@ -251,11 +276,12 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		state.setReason("disconnect")
 		cancelExec()
 		result := <-resultCh
-		s.actions.finish(requestIDValue)
 		if result.abort != nil {
+			s.actions.discard(active)
 			_ = s.idem.Abort(token.ID, m.key)
 			return
 		}
+		s.actions.finish(active)
 		if result.receipt != nil {
 			assignActID(result.receipt, requestIDValue)
 			response, receiptErr := json.Marshal(result.receipt)
@@ -300,6 +326,13 @@ func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (
 	if pinned.ProfileID != record.Profile.ID || pinned.Version != record.Profile.Version {
 		failure := staleSnapshot("profile_version_changed")
 		failure.Details["snapshot_profile_id"] = record.Profile.ID
+		failure.Details["pinned_profile_id"] = pinned.ProfileID
+		return profile.PinnedProfile{}, failure
+	}
+	if pinned.Match != nil && profile.Score(*pinned.Match, record.TargetIdentity) == nil {
+		failure := newAPIError(http.StatusConflict, "profile_mismatch",
+			"the snapshot target does not match the pinned profile")
+		failure.Details["reason"] = "target_does_not_match_pin"
 		failure.Details["pinned_profile_id"] = pinned.ProfileID
 		return profile.PinnedProfile{}, failure
 	}
@@ -554,6 +587,9 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 		if target.X == nil || target.Y == nil || target.W == nil || target.H == nil {
 			return nil, nil, invalidArgument("bbox target requires x, y, w and h")
 		}
+		if *target.W <= 0 || *target.H <= 0 {
+			return nil, nil, invalidArgument("bbox target width and height must be positive")
+		}
 		rect, failure := resolveRect(record.CaptureBounds, target.Space, *target.X, *target.Y, *target.W, *target.H)
 		if failure != nil {
 			return nil, nil, failure
@@ -608,20 +644,37 @@ func resolveRect(bounds desktop.Rect, space string, x, y, w, h float64) (desktop
 		if x < 0 || y < 0 || w < 0 || h < 0 || x+w > 1+1e-9 || y+h > 1+1e-9 {
 			return desktop.Rect{}, invalidArgument("normalized target is outside 0..1")
 		}
+		relativeX := int(math.Round(x * float64(bounds.W)))
+		relativeY := int(math.Round(y * float64(bounds.H)))
+		if w == 0 && h == 0 {
+			if relativeX < 0 || relativeX >= bounds.W || relativeY < 0 || relativeY >= bounds.H {
+				return desktop.Rect{}, invalidArgument("point resolves outside the capture bounds")
+			}
+			return desktop.Rect{X: bounds.X + relativeX, Y: bounds.Y + relativeY, W: 1, H: 1}, nil
+		}
 		outW := int(math.Round(w * float64(bounds.W)))
 		outH := int(math.Round(h * float64(bounds.H)))
-		if w == 0 && h == 0 {
-			return desktop.Rect{X: bounds.X + int(math.Round(x*float64(bounds.W))), Y: bounds.Y + int(math.Round(y*float64(bounds.H))), W: 1, H: 1}, nil
-		}
 		if outW < 1 {
 			outW = 1
 		}
 		if outH < 1 {
 			outH = 1
 		}
+		if relativeX < 0 || relativeY < 0 || relativeX >= bounds.W || relativeY >= bounds.H {
+			return desktop.Rect{}, invalidArgument("target resolves outside the capture bounds")
+		}
+		if relativeX+outW > bounds.W {
+			outW = bounds.W - relativeX
+		}
+		if relativeY+outH > bounds.H {
+			outH = bounds.H - relativeY
+		}
+		if outW < 1 || outH < 1 {
+			return desktop.Rect{}, invalidArgument("target resolves outside the capture bounds")
+		}
 		return desktop.Rect{
-			X: bounds.X + int(math.Round(x*float64(bounds.W))),
-			Y: bounds.Y + int(math.Round(y*float64(bounds.H))),
+			X: bounds.X + relativeX,
+			Y: bounds.Y + relativeY,
 			W: outW,
 			H: outH,
 		}, nil
@@ -629,17 +682,21 @@ func resolveRect(bounds desktop.Rect, space string, x, y, w, h float64) (desktop
 		if x != math.Trunc(x) || y != math.Trunc(y) || w != math.Trunc(w) || h != math.Trunc(h) {
 			return desktop.Rect{}, invalidArgument("pixels targets must use integer coordinates")
 		}
-		if x < 0 || y < 0 || x+w > float64(bounds.W)+1e-9 || y+h > float64(bounds.H)+1e-9 {
-			return desktop.Rect{}, invalidArgument("pixels target is outside the capture bounds")
-		}
-		outW := int(w)
-		outH := int(h)
+		xInt, yInt := int(x), int(y)
+		outW, outH := int(w), int(h)
 		if outW == 0 && outH == 0 {
+			if xInt < 0 || xInt >= bounds.W || yInt < 0 || yInt >= bounds.H {
+				return desktop.Rect{}, invalidArgument("point resolves outside the capture bounds")
+			}
 			outW, outH = 1, 1
 		}
+		if xInt < 0 || yInt < 0 || outW < 1 || outH < 1 ||
+			xInt >= bounds.W || yInt >= bounds.H || xInt+outW > bounds.W || yInt+outH > bounds.H {
+			return desktop.Rect{}, invalidArgument("pixels target is outside the capture bounds")
+		}
 		return desktop.Rect{
-			X: bounds.X + int(x),
-			Y: bounds.Y + int(y),
+			X: bounds.X + xInt,
+			Y: bounds.Y + yInt,
 			W: outW,
 			H: outH,
 		}, nil
@@ -653,7 +710,7 @@ func (s *Server) prepareForeground(record *snapshotRecord, pinned profile.Pinned
 	if err != nil {
 		return false, staleSnapshot("window_closed")
 	}
-	if current.Bounds != record.Target.Bounds || current.DPI != record.Target.DPI || current.Scale != record.Target.Scale {
+	if current.PID != record.Target.PID || current.Bounds != record.Target.Bounds || current.DPI != record.Target.DPI || current.Scale != record.Target.Scale {
 		return false, staleSnapshot("geometry_changed")
 	}
 	if record.Target.ID == 0 {
@@ -703,8 +760,17 @@ func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned 
 		return &actExecution{receipt: receipt}
 	}
 
-	state.markInjected()
+	// Kernel input must target the foreground window. Re-check immediately
+	// before the first injection because activation can be lost while the
+	// before-frame is captured or another window is opened.
+	if action.Type == "type_text" || action.Type == "press" || action.Type == "hotkey" {
+		if !s.desktop.IsForeground(record.Target.ID) {
+			return &actExecution{abort: inputDeniedForeground("the target window must remain foreground for keyboard input")}
+		}
+	}
+
 	var actionErr error
+	preInjected := false
 	switch action.Type {
 	case "click":
 		button := action.Button
@@ -725,6 +791,14 @@ func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned 
 			target := desktop.Point{X: plan.resolved.X + plan.resolved.W/2, Y: plan.resolved.Y + plan.resolved.H/2}
 			if err := s.input.Click(target, "left", 1); err != nil {
 				actionErr = err
+				break
+			}
+			preInjected = true
+			if !s.desktop.IsForeground(record.Target.ID) {
+				actionErr = &desktop.InjectionError{
+					Err:      fmt.Errorf("%w: the target lost foreground before typing", desktop.ErrInputDenied),
+					Injected: true,
+				}
 				break
 			}
 		}
@@ -752,9 +826,17 @@ func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned 
 	default:
 		actionErr = fmt.Errorf("unsupported action %s", action.Type)
 	}
+	injected := preInjected || actionErr == nil
+	if actionErr != nil {
+		injected = preInjected || desktop.InjectionOccurred(actionErr)
+	}
+	if injected {
+		state.markInjected()
+	}
 	releaseErr := s.input.ReleaseAll()
-	state.markReleased()
-	_ = releaseErr
+	if releaseErr == nil {
+		state.markReleased()
+	}
 	elapsed := s.now().Sub(started).Milliseconds()
 
 	reason, injectedFlag, released := state.snapshot()
@@ -772,11 +854,16 @@ func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned 
 			delivery = "delivery_uncertain"
 		}
 		receipt := s.cancelledReceiptWith(record, pinned, backend, action, plan, reason, before, after, captureErr, delivery, elapsed, released)
+		attachReleaseError(receipt, releaseErr)
 		return &actExecution{receipt: receipt}
 	}
 	if actionErr != nil && !injectedFlag {
 		if failure := inputFailure(actionErr); failure != nil {
 			return &actExecution{abort: failure}
+		}
+		var injection *desktop.InjectionError
+		if errors.As(actionErr, &injection) {
+			return &actExecution{abort: invalidArgument(injection.Error())}
 		}
 		return &actExecution{abort: internalError("the action failed before injection")}
 	}
@@ -789,7 +876,20 @@ func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned 
 
 	verification := verifyAction(s, record, pinned, action, beforePixels, afterPixels, beforeBounds, afterBounds, captureErr)
 	receipt := s.actionReceipt(record, pinned, backend, action, plan, before, after, verification, actionErr, injectedFlag, elapsed, released)
+	attachReleaseError(receipt, releaseErr)
 	return &actExecution{receipt: receipt}
+}
+
+func attachReleaseError(receipt map[string]any, err error) {
+	if err == nil || receipt == nil {
+		return
+	}
+	detail, _ := receipt["detail"].(map[string]any)
+	if detail == nil {
+		detail = map[string]any{}
+		receipt["detail"] = detail
+	}
+	detail["release_error"] = err.Error()
 }
 
 func combineCaptureErrors(a, b error) error {

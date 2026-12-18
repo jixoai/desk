@@ -106,6 +106,36 @@ type Provider interface {
 	Activate(id uint64) (bool, error)
 }
 
+// InjectionError reports whether an input backend call crossed the injection
+// point. Injected=false means the desktop received no input and the caller may
+// return an unexecuted (not_delivered) error.
+type InjectionError struct {
+	Err      error
+	Injected bool
+}
+
+func (e *InjectionError) Error() string { return e.Err.Error() }
+func (e *InjectionError) Unwrap() error { return e.Err }
+
+// InjectionOccurred extracts the injection flag. Unknown errors are treated as
+// injected (conservative: never claim not_delivered without proof).
+func InjectionOccurred(err error) bool {
+	if err == nil {
+		return false
+	}
+	var injection *InjectionError
+	if errors.As(err, &injection) {
+		return injection.Injected
+	}
+	return true
+}
+
+// KeyValidator is implemented by input backends that can validate key names
+// before any injection happens.
+type KeyValidator interface {
+	ValidateKeys(keys []string) error
+}
+
 // InputBackend injects physical input into the interactive desktop.
 type InputBackend interface {
 	Available() bool

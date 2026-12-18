@@ -187,6 +187,12 @@ func (f *frameStore) get(snapshotID string) (*frameFile, bool) {
 	return file, true
 }
 
+func (f *frameStore) cleanup() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleanupLocked()
+}
+
 func (f *frameStore) cleanupLocked() {
 	now := f.now()
 	type aged struct {
@@ -299,6 +305,25 @@ func (s *snapshotStore) get(id string) (*snapshotRecord, bool) {
 		return nil, false
 	}
 	return record, true
+}
+
+func (s *snapshotStore) pruneExpired() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	kept := s.order[:0]
+	for _, id := range s.order {
+		record, ok := s.records[id]
+		if !ok {
+			continue
+		}
+		if !now.Before(record.ExpiresAt) {
+			delete(s.records, id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	s.order = kept
 }
 
 func newSnapshotID() (string, error) {

@@ -145,7 +145,7 @@ func changedRatio(beforePixels, afterPixels []byte, beforeBounds, afterBounds, c
 		return 0, "the comparison area is empty"
 	}
 	if beforeBounds.W != afterBounds.W || beforeBounds.H != afterBounds.H {
-		return 1, ""
+		return 0, "before/after frame dimensions changed; verification is unverifiable"
 	}
 	stepX := target.W / 512
 	if stepX < 1 {
@@ -432,7 +432,8 @@ func (s *Server) handleActCancel(w http.ResponseWriter, r *http.Request, actionI
 		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown action id"))
 		return
 	}
-	if s.actions.cancel(actionID, token.ID, "cancelled") {
+	switch s.actions.cancel(actionID, token.ID, "cancelled") {
+	case cancelActive:
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"ok":               true,
 			"action_id":        actionID,
@@ -440,10 +441,12 @@ func (s *Server) handleActCancel(w http.ResponseWriter, r *http.Request, actionI
 			"error":            nil,
 		})
 		return
-	}
-	if s.actions.known(actionID) {
+	case cancelFinished:
 		writeAPIError(w, newUUID(), newAPIError(http.StatusConflict, "not_cancellable", "the action already finished"))
 		return
+	default:
+		// Unknown and other-token actions are indistinguishable to avoid leaking
+		// the existence of another token's request.
+		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown action id"))
 	}
-	writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown action id"))
 }

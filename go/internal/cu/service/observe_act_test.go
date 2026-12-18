@@ -18,12 +18,14 @@ import (
 )
 
 type fakeDesktop struct {
-	mu         sync.Mutex
-	window     desktop.Window
-	monitors   []desktop.Monitor
-	foreground bool
-	version    int
-	captureErr error
+	mu           sync.Mutex
+	window       desktop.Window
+	monitors     []desktop.Monitor
+	foreground   bool
+	version      int
+	captureErr   error
+	activateFn   func()
+	foregroundFn func() bool
 }
 
 func newFakeDesktop() *fakeDesktop {
@@ -114,13 +116,22 @@ func (f *fakeDesktop) Capture(rect desktop.Rect, opts desktop.CaptureOptions) (d
 }
 func (f *fakeDesktop) IsForeground(uint64) bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.foreground
+	fn := f.foregroundFn
+	value := f.foreground
+	f.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return value
 }
 func (f *fakeDesktop) Activate(uint64) (bool, error) {
 	f.mu.Lock()
 	f.foreground = true
+	fn := f.activateFn
 	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 	return true, nil
 }
 func (f *fakeDesktop) bump() {
@@ -133,10 +144,15 @@ type fakeInput struct {
 	desktop     *fakeDesktop
 	mu          sync.Mutex
 	clicks      int
+	typeCalls   int
 	lastPoint   desktop.Point
 	released    int
 	blockDrag   bool
 	dragStarted chan struct{}
+	failClick   error
+	failType    error
+	releaseErr  error
+	keyError    error
 }
 
 func newFakeInput(fake *fakeDesktop) *fakeInput {
@@ -144,7 +160,13 @@ func newFakeInput(fake *fakeDesktop) *fakeInput {
 }
 
 func (f *fakeInput) Available() bool { return true }
+func (f *fakeInput) ValidateKeys(keys []string) error {
+	return f.keyError
+}
 func (f *fakeInput) Click(point desktop.Point, button string, count int) error {
+	if f.failClick != nil {
+		return f.failClick
+	}
 	f.mu.Lock()
 	f.clicks += count
 	f.lastPoint = point
@@ -153,9 +175,15 @@ func (f *fakeInput) Click(point desktop.Point, button string, count int) error {
 	return nil
 }
 func (f *fakeInput) TypeText(ctx context.Context, text string) error {
+	if f.failType != nil {
+		return f.failType
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	f.typeCalls++
+	f.mu.Unlock()
 	f.desktop.bump()
 	return nil
 }
@@ -185,6 +213,9 @@ func (f *fakeInput) Drag(ctx context.Context, from, to desktop.Point, duration t
 	return nil
 }
 func (f *fakeInput) ReleaseAll() error {
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
 	f.mu.Lock()
 	f.released++
 	f.mu.Unlock()
@@ -831,14 +862,18 @@ func TestUserInputTakeoverCancelsAndLatchesUntilResume(t *testing.T) {
 		t.Fatal("takeover did not cancel the action")
 	}
 
-	select {
-	case event := <-subscriber.ch:
-		if event.Type != "user_takeover" {
-			t.Fatalf("event = %+v", event)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		select {
+		case event := <-subscriber.ch:
+			if event.Type == "user_takeover" {
+				goto takeoverEventSeen
+			}
+		case <-time.After(time.Until(deadline)):
+			t.Fatal("user_takeover event not published")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("user_takeover event not published")
 	}
+takeoverEventSeen:
 
 	next := actBody("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "task-takeover", "task-takeover:step-2:click", snapshotID, version)
 	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, next, nil)

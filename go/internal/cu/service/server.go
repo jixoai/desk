@@ -84,10 +84,12 @@ type Server struct {
 	served  chan error
 	once    sync.Once
 
-	stateMu      sync.RWMutex
-	stopped      bool
-	stopEpoch    int
-	lastWindowID uint64
+	stateMu       sync.RWMutex
+	stopped       bool
+	stopEpoch     int
+	resumeEpoch   int
+	lastWindow    desktop.Window
+	hasLastWindow bool
 }
 
 // New prepares directories, stores and the HTTP handler. It does not bind.
@@ -182,6 +184,7 @@ func New(cfg Config) (*Server, error) {
 	control := ReadControl(server.controlPath)
 	server.stopped = control.Stopped
 	server.stopEpoch = control.Epoch
+	server.resumeEpoch = control.ResumeEpoch
 	if server.idem.Unavailable() {
 		logger.Warn("idempotency store is unavailable; mutation requests will fail closed",
 			"path", server.idem.Path())
@@ -310,6 +313,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		close(s.done)
 		s.events.CloseAll()
 		s.interruptActions("stopped")
+		s.frames.cleanup()
+		s.snapshots.pruneExpired()
 		if s.unsubscribe != nil {
 			s.unsubscribe()
 			s.unsubscribe = nil
@@ -401,9 +406,11 @@ func (s *Server) pollLoop() {
 	controlTicker := time.NewTicker(250 * time.Millisecond)
 	profileTicker := time.NewTicker(time.Second)
 	windowTicker := time.NewTicker(500 * time.Millisecond)
+	cleanupTicker := time.NewTicker(time.Minute)
 	defer controlTicker.Stop()
 	defer profileTicker.Stop()
 	defer windowTicker.Stop()
+	defer cleanupTicker.Stop()
 	for {
 		select {
 		case <-s.done:
@@ -419,6 +426,9 @@ func (s *Server) pollLoop() {
 			}
 		case <-windowTicker.C:
 			s.pollWindowEvents()
+		case <-cleanupTicker.C:
+			s.frames.cleanup()
+			s.snapshots.pruneExpired()
 		}
 	}
 }
@@ -428,36 +438,54 @@ func (s *Server) pollWindowEvents() {
 	if err != nil || window.ID == 0 {
 		return
 	}
-	if window.ID == s.lastWindowID {
+	previous := s.lastWindow
+	changed := !s.hasLastWindow ||
+		window.ID != previous.ID ||
+		window.PID != previous.PID ||
+		window.Class != previous.Class ||
+		window.Title != previous.Title ||
+		window.Bounds != previous.Bounds
+	if !changed {
 		return
 	}
-	previous := s.lastWindowID
-	s.lastWindowID = window.ID
+	previousID := previous.ID
+	s.lastWindow = window
+	s.hasLastWindow = true
 	s.events.Publish("window", map[string]any{
 		"window": map[string]any{
 			"window_id":    window.ID,
 			"pid":          window.PID,
-			"exe":          window.Exe,
+			"exe":          exeName(window.Exe),
 			"window_class": window.Class,
 			"window_title": window.Title,
 			"bounds":       rectWire(window.Bounds),
 		},
-		"previous_window_id": previous,
+		"previous_window_id": previousID,
 	})
-	s.events.Publish("focus", map[string]any{
-		"window_id": window.ID,
-		"focused":   true,
-		"source":    "poll",
-	})
+	if previousID != window.ID || previous.ID == 0 {
+		s.events.Publish("focus", map[string]any{
+			"window_id": window.ID,
+			"focused":   true,
+			"source":    "poll",
+		})
+	}
 }
 
 func (s *Server) applyControl(control Control) {
 	s.stateMu.Lock()
 	previousStopped := s.stopped
 	previousEpoch := s.stopEpoch
+	previousResume := s.resumeEpoch
 	s.stopped = control.Stopped
 	s.stopEpoch = control.Epoch
+	s.resumeEpoch = control.ResumeEpoch
 	s.stateMu.Unlock()
+
+	if control.ResumeEpoch > previousResume {
+		// `desk-cu resume` is the production path that mirrors ResumeAI: it
+		// clears the user-takeover latch even when no HTTP caller ran.
+		s.ownership.ClearTakeover()
+	}
 
 	if control.Stopped && (!previousStopped || previousEpoch != control.Epoch) {
 		s.interruptActions("stopped")

@@ -155,59 +155,91 @@ type activeAction struct {
 	Cancel  func(string)
 }
 
+type completedAction struct {
+	at      time.Time
+	tokenID string
+}
+
 type actionRegistry struct {
 	mu        sync.Mutex
 	active    map[string]*activeAction
-	completed map[string]time.Time
+	completed map[string]completedAction
 	now       func() time.Time
 }
 
 func newActionRegistry(now func() time.Time) *actionRegistry {
-	return &actionRegistry{active: map[string]*activeAction{}, completed: map[string]time.Time{}, now: now}
+	return &actionRegistry{active: map[string]*activeAction{}, completed: map[string]completedAction{}, now: now}
 }
 
-func (r *actionRegistry) register(action *activeAction) {
+// register binds one request_id to an action. Reusing a request_id while it is
+// active (or still actionable after finishing) is rejected instead of silently
+// overwriting the registry entry.
+func (r *actionRegistry) register(action *activeAction) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.active[action.ID] = action
-	for id, at := range r.completed {
-		if r.now().Sub(at) > 10*time.Minute {
+	for id, entry := range r.completed {
+		if r.now().Sub(entry.at) > 10*time.Minute {
 			delete(r.completed, id)
 		}
 	}
-}
-
-func (r *actionRegistry) finish(id string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.active, id)
-	r.completed[id] = r.now()
-}
-
-// cancel requests cancellation for one action. It returns whether the action is
-// currently active (false means it already finished).
-func (r *actionRegistry) cancel(id, tokenID, reason string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	action, ok := r.active[id]
-	if !ok {
+	if _, exists := r.active[action.ID]; exists {
 		return false
 	}
-	if action.TokenID != tokenID {
+	if _, exists := r.completed[action.ID]; exists {
 		return false
 	}
-	action.Cancel(reason)
+	r.active[action.ID] = action
 	return true
 }
 
-func (r *actionRegistry) known(id string) bool {
+func (r *actionRegistry) finish(action *activeAction) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.active[id]; ok {
-		return true
+	if current, ok := r.active[action.ID]; ok && current == action {
+		delete(r.active, action.ID)
+		r.completed[action.ID] = completedAction{at: r.now(), tokenID: action.TokenID}
 	}
-	_, ok := r.completed[id]
-	return ok
+}
+
+// discard removes an action that finished before producing a receipt (for
+// example a pre-injection input_denied). It must not reserve the request_id:
+// the caller may retry the same action id.
+func (r *actionRegistry) discard(action *activeAction) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current, ok := r.active[action.ID]; ok && current == action {
+		delete(r.active, action.ID)
+	}
+}
+
+type cancelStatus int
+
+const (
+	cancelUnknown cancelStatus = iota
+	cancelActive
+	cancelFinished
+	cancelForbidden
+)
+
+// cancel requests cancellation for one action. A different token can neither
+// cancel nor learn about another token's action.
+func (r *actionRegistry) cancel(id, tokenID, reason string) cancelStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if action, ok := r.active[id]; ok {
+		if action.TokenID != tokenID {
+			return cancelForbidden
+		}
+		action.Cancel(reason)
+		return cancelActive
+	}
+	if entry, ok := r.completed[id]; ok {
+		if entry.tokenID != tokenID {
+			return cancelForbidden
+		}
+		return cancelFinished
+	}
+	return cancelUnknown
 }
 
 // cancelAll interrupts every active action with reason.

@@ -199,6 +199,9 @@ agent 启动引擎时默认请求硬件 HEVC：
 - **状态位置**：CU 可变状态在 `<stateDir>/cu/`（profiles、idempotency、frames、control），
   鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即 `~/.config/fde2e-desk`）。
   `control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机用户可写。
+- **物理像素**：`desk-cu serve` 在启动最前启用 PerMonitorV2 DPI awareness
+  （`SetProcessDpiAwarenessContext(-4)`，必要时回退 `SetProcessDpiAwareness(2)`）；
+  失败则拒绝启动，避免把虚拟化坐标写进 `capture_bounds`/`monitors` 或用于输入换算。
 - **与 engine 解耦**：服务启动顺序不依赖 engine；engine/bridge 不可用时 `health` 仍然
   可用，像素 Provider 返回 `backend_unavailable`。CU 不经过 viewer/WebRTC 解码回路。
 - **当前切片边界**：已实现 health/meta、配对与 token、Profile API/存储/热更新/审计、
