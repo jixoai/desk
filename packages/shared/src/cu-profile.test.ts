@@ -107,6 +107,7 @@ test('duplicate ids and invalid ids are rejected', () => {
   expectInvalid(documentWith([app(), app()]), '重复的 Profile id "wechat"');
   expectInvalid(documentWith([app({ id: 'WeChat' })]), '小写字母');
   expectInvalid(documentWith([app({ id: 'wechat ', match: { exe: 'x' } })]), '首尾空白');
+  expectInvalid(documentWith([app({ id: 'default', match: { exe: 'x' } })]), '保留 id');
 });
 
 test('uia_pattern requires uia observation on the same app profile', () => {
@@ -229,6 +230,10 @@ test('window class, title, URL, and domain matching', () => {
   );
   assert.deepEqual(
     scoreCuProfileMatch({ domain: '*.example.com' }, { domain: 'a.b.example.com' }),
+    { tier: CU_PROFILE_MATCH_TIERS.url, specificity: 1 },
+  );
+  assert.deepEqual(
+    scoreCuProfileMatch({ domain: '.example.com' }, { domain: 'mail.example.com' }),
     { tier: CU_PROFILE_MATCH_TIERS.url, specificity: 1 },
   );
 

@@ -167,8 +167,13 @@ const CONSTRAINT_KEYS = ['foregroundOnly', 'maskWindow', 'pauseOnUserInput'] as 
 const FALLBACK_KEYS = ['on', 'observe', 'act'] as const;
 
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const RESERVED_PROFILE_IDS = new Set(['default']);
 const DEFAULT_OBSERVE_CHAIN: readonly CuObserveProvider[] = ['pixel'];
 const DEFAULT_ACT_CHAIN: readonly CuActionBackend[] = ['desk_input', 'desk_macro'];
+
+export function isValidCuProfileId(value: string): boolean {
+  return PROFILE_ID_PATTERN.test(value) && !RESERVED_PROFILE_IDS.has(value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -498,6 +503,8 @@ function parseAppProfile(
     push(issues, `${path}.id`, '必填且必须是非空字符串');
   } else if (id !== id.trim()) {
     push(issues, `${path}.id`, '不能包含首尾空白');
+  } else if (RESERVED_PROFILE_IDS.has(id)) {
+    push(issues, `${path}.id`, `"${id}" 是保留 id，不能用于应用 Profile`);
   } else if (!PROFILE_ID_PATTERN.test(id)) {
     push(issues, `${path}.id`, '只能使用小写字母、数字、点、下划线和连字符，且以字母或数字开头（最长 64）');
   } else {
@@ -677,7 +684,7 @@ function targetHostname(target: CuWindowTarget): string | null {
 }
 
 function domainMatch(pattern: string, hostname: string): boolean {
-  const normalized = pattern.trim().toLowerCase();
+  const normalized = pattern.trim().toLowerCase().replace(/^\./, '');
   if (normalized.includes('*')) return globMatch(normalized, hostname);
   return hostname === normalized || hostname.endsWith(`.${normalized}`);
 }

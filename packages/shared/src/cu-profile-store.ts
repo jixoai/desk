@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
   CU_PROFILE_SCHEMA_VERSION,
+  isValidCuProfileId,
   parseCuProfileDocument,
   type CuProfileDocument,
   type CuProfileValidationIssue,
@@ -22,6 +23,12 @@ export interface CuProfileStoreSnapshot {
   schemaVersion: typeof CU_PROFILE_SCHEMA_VERSION;
   document: CuProfileDocument;
   history: CuProfileRevision[];
+  /**
+   * Profile id（含 `default`）已经分配过的最高 version；删除应用后保留
+   * tombstone，确保同一 id 重新创建时版本号不会回退。history 可裁剪，这份
+   * 高位标记不可丢。
+   */
+  lastVersions: Record<string, number>;
 }
 
 export interface CuProfileStoreWriteOptions {
@@ -59,8 +66,25 @@ export class CuProfileStoreError extends Error {
   }
 }
 
-const SNAPSHOT_KEYS = ['schemaVersion', 'document', 'history'] as const;
+const SNAPSHOT_KEYS = ['schemaVersion', 'document', 'history', 'lastVersions'] as const;
 const REVISION_KEYS = ['revision', 'document', 'savedAt', 'savedBy', 'note'] as const;
+
+/** 从文档与历史中收集每个 id 的最高版本；删除后 id 不在文档里，由调用方保留旧标记。 */
+export function collectCuProfileVersions(
+  document: CuProfileDocument,
+  history: readonly CuProfileRevision[] = [],
+): Record<string, number> {
+  const versions: Record<string, number> = {};
+  const record = (current: CuProfileDocument): void => {
+    versions.default = Math.max(versions.default ?? 0, current.default.version);
+    for (const app of current.apps) {
+      versions[app.id] = Math.max(versions[app.id] ?? 0, app.version);
+    }
+  };
+  record(document);
+  for (const entry of history) record(entry.document);
+  return versions;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -90,6 +114,23 @@ export function parseCuProfileStoreSnapshot(input: unknown): CuProfileStoreSnaps
   }
   if (input.schemaVersion !== CU_PROFILE_SCHEMA_VERSION) {
     push('schemaVersion', `必须为 ${CU_PROFILE_SCHEMA_VERSION}`);
+  }
+
+  const lastVersions: Record<string, number> = {};
+  const lastVersionsValidShape = isRecord(input.lastVersions);
+  if (!lastVersionsValidShape) {
+    push('lastVersions', '必须是对象');
+  } else {
+    for (const [id, version] of Object.entries(input.lastVersions as Record<string, unknown>)) {
+      if (id !== 'default' && !isValidCuProfileId(id)) {
+        push(`lastVersions.${id}`, 'key 必须是合法 Profile id 或 "default"');
+      }
+      if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+        push(`lastVersions.${id}`, '必须是大于等于 1 的整数');
+      } else {
+        lastVersions[id] = version;
+      }
+    }
   }
 
   let document: CuProfileDocument | null = null;
@@ -188,11 +229,35 @@ export function parseCuProfileStoreSnapshot(input: unknown): CuProfileStoreSnaps
     }
   }
 
+  if (lastVersionsValidShape) {
+    const checkVersionMark = (id: string, version: number, path: string): void => {
+      const mark = lastVersions[id];
+      if (mark === undefined) {
+        push(path, `lastVersions 缺少 "${id}" 的最高版本标记`);
+      } else if (mark < version) {
+        push(path, `lastVersions["${id}"]=${mark} 不能低于已分配版本 ${version}`);
+      }
+    };
+
+    if (document) {
+      checkVersionMark('default', document.default.version, 'lastVersions.default');
+      for (const app of document.apps) {
+        checkVersionMark(app.id, app.version, `lastVersions.${app.id}`);
+      }
+    }
+    for (const entry of history) {
+      checkVersionMark('default', entry.document.default.version, 'lastVersions.default');
+      for (const app of entry.document.apps) {
+        checkVersionMark(app.id, app.version, `lastVersions.${app.id}`);
+      }
+    }
+  }
+
   if (issues.length > 0 || !document) {
     throw new CuProfileStoreError(`Profile 存储校验失败：\n${formatIssues(issues)}`);
   }
 
-  return { schemaVersion: CU_PROFILE_SCHEMA_VERSION, document, history };
+  return { schemaVersion: CU_PROFILE_SCHEMA_VERSION, document, history, lastVersions };
 }
 
 function clone<T>(value: T): T {
@@ -278,10 +343,16 @@ export class JsonFileCuProfileStore implements CuProfileStore {
   }
 }
 
-/** 常用初始值：当前文档 + 单条历史。 */
+/** 常用初始值：当前文档 + 历史 + 自动收集的版本高位标记。 */
 export function createCuProfileStoreSnapshot(
   document: CuProfileDocument,
   history: CuProfileRevision[] = [],
+  lastVersions: Record<string, number> = collectCuProfileVersions(document, history),
 ): CuProfileStoreSnapshot {
-  return { schemaVersion: CU_PROFILE_SCHEMA_VERSION, document, history };
+  return {
+    schemaVersion: CU_PROFILE_SCHEMA_VERSION,
+    document,
+    history,
+    lastVersions,
+  };
 }

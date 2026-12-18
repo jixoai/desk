@@ -241,6 +241,108 @@ test('rollback rejects unknown revisions and stale expected revisions', () => {
   assert.equal(registry.currentRevision(), 1);
 });
 
+test('re-adding a removed app keeps the version strictly monotonic', () => {
+  const store = new MemoryCuProfileStore();
+  const registry = new CuProfileRegistry({ store, now: clock().now });
+  registry.upsertApp(wechat(), { expectedRevision: 0, updatedBy: 'user' });
+  registry.upsertApp(wechat({ constraints: { maskWindow: true } }), {
+    expectedRevision: 1,
+    updatedBy: 'user',
+  });
+  registry.removeApp('wechat', { expectedRevision: 2, updatedBy: 'user' });
+
+  const reAdded = registry.upsertApp(wechat(), { expectedRevision: 3, updatedBy: 'user' });
+  assert.equal(reAdded.version, 3);
+  assert.ok(reAdded.version > 2);
+  assert.equal(store.read()!.lastVersions.wechat, 3);
+});
+
+test('cross-registry remove and re-add is reported by reload with the writer identity', () => {
+  const store = new MemoryCuProfileStore();
+  const writer = new CuProfileRegistry({ store, now: clock().now });
+  writer.upsertApp(wechat(), { expectedRevision: 0, updatedBy: 'user' });
+  const reader = new CuProfileRegistry({ store, now: clock().now });
+  assert.equal(reader.currentRevision(), 1);
+
+  writer.removeApp('wechat', { expectedRevision: 1, updatedBy: 'user' });
+  writer.upsertApp(wechat({ constraints: { maskWindow: true } }), {
+    expectedRevision: 2,
+    updatedBy: 'ai',
+  });
+
+  const events: Array<{ changedIds: readonly string[]; changedBy: string }> = [];
+  reader.subscribe((event) => events.push(event));
+  assert.equal(reader.reload(), true);
+  assert.equal(reader.currentRevision(), 3);
+  assert.equal(reader.getApp('wechat')!.version, 2);
+  assert.deepEqual(events[0]!.changedIds, ['wechat']);
+  assert.equal(events[0]!.changedBy, 'ai');
+});
+
+test('reload reports content changes even when the app version is unchanged', () => {
+  const store = new MemoryCuProfileStore();
+  const writer = new CuProfileRegistry({ store, now: clock().now });
+  writer.upsertApp(wechat(), { expectedRevision: 0, updatedBy: 'user' });
+  const reader = new CuProfileRegistry({ store, now: clock().now });
+  const snapshot = store.read()!;
+
+  // 模拟外部写入：revision 增加，但 app version 因冲突/手工编辑保持不变。
+  const nextDocument = structuredClone(snapshot.document);
+  nextDocument.revision = 2;
+  nextDocument.apps[0]!.constraints = { maskWindow: true };
+  const history = [
+    ...snapshot.history,
+    { revision: 2, document: nextDocument, savedAt: 2_000, savedBy: 'external' },
+  ];
+  store.write(
+    {
+      schemaVersion: snapshot.schemaVersion,
+      document: nextDocument,
+      history,
+      lastVersions: snapshot.lastVersions,
+    },
+    { expectedRevision: 1 },
+  );
+
+  const events: Array<{ changedIds: readonly string[]; changedBy: string }> = [];
+  reader.subscribe((event) => events.push(event));
+  assert.equal(reader.reload(), true);
+  assert.deepEqual(events[0]!.changedIds, ['wechat']);
+  assert.equal(events[0]!.changedBy, 'external');
+});
+
+test('json file store keeps tombstones across restart even after history trimming', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-cu-profile-tombstone-'));
+  const path = join(dir, 'cu-profiles.json');
+  try {
+    const first = new CuProfileRegistry({
+      store: new JsonFileCuProfileStore(path),
+      historyLimit: 1,
+      now: clock().now,
+    });
+    first.upsertApp(wechat(), { expectedRevision: 0, updatedBy: 'user' });
+    first.removeApp('wechat', { expectedRevision: 1, updatedBy: 'user' });
+
+    const raw = new JsonFileCuProfileStore(path).read()!;
+    assert.equal(raw.lastVersions.wechat, 1);
+    assert.equal(raw.history.length, 1);
+    assert.equal(raw.history[0]!.document.apps.length, 0);
+
+    const restarted = new CuProfileRegistry({
+      store: new JsonFileCuProfileStore(path),
+      now: clock().now,
+    });
+    const reAdded = restarted.upsertApp(wechat(), {
+      expectedRevision: 2,
+      updatedBy: 'user',
+    });
+    assert.equal(reAdded.version, 2);
+    assert.ok(reAdded.version > 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('changes are published to subscribers immediately; listener errors do not fail writes', () => {
   const registry = new CuProfileRegistry({ now: clock().now });
   const events: string[] = [];

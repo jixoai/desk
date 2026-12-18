@@ -17,6 +17,7 @@ import {
   type CuWindowTarget,
 } from './cu-profile.js';
 import {
+  collectCuProfileVersions,
   CuProfileRevisionConflictError,
   type CuProfileRevision,
   type CuProfileStore,
@@ -94,21 +95,87 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-function versionMap(document: CuProfileDocument): Map<string, number> {
-  const versions = new Map<string, number>();
-  versions.set('default', document.default.version);
-  for (const app of document.apps) versions.set(app.id, app.version);
-  return versions;
+function sortedList(value: string | string[] | undefined): string[] | undefined {
+  if (value === undefined) return undefined;
+  return [...(Array.isArray(value) ? value : [value])].sort();
+}
+
+/**
+ * 规范化后的语义内容（忽略 version/updatedAt/updatedBy）。match 条件与
+ * fallback.on 是集合语义，排序后比较；observe/act 链顺序有语义，保持原样。
+ */
+function profileContentKey(profile: CuAppProfile | CuDefaultProfile): string {
+  const match =
+    'match' in profile
+      ? [
+          sortedList(profile.match.exe),
+          sortedList(profile.match.process),
+          sortedList(profile.match.windowClass),
+          sortedList(profile.match.windowTitle),
+          sortedList(profile.match.url),
+          sortedList(profile.match.domain),
+        ]
+      : null;
+  const constraints = profile.constraints
+    ? [
+        profile.constraints.foregroundOnly ?? null,
+        profile.constraints.maskWindow ?? null,
+        profile.constraints.pauseOnUserInput ?? null,
+      ]
+    : null;
+  const fallback = profile.fallback
+    ? [
+        profile.fallback.on ? [...profile.fallback.on].sort() : null,
+        profile.fallback.observe ? [...profile.fallback.observe] : null,
+        profile.fallback.act ? [...profile.fallback.act] : null,
+      ]
+    : null;
+  return JSON.stringify([match, [...profile.observe], [...profile.act], constraints, fallback]);
+}
+
+function profileStates(
+  document: CuProfileDocument,
+): Map<string, { version: number; content: string }> {
+  const states = new Map<string, { version: number; content: string }>();
+  states.set('default', {
+    version: document.default.version,
+    content: profileContentKey(document.default),
+  });
+  for (const app of document.apps) {
+    states.set(app.id, { version: app.version, content: profileContentKey(app) });
+  }
+  return states;
 }
 
 function diffChangedIds(previous: CuProfileDocument, next: CuProfileDocument): string[] {
-  const before = versionMap(previous);
-  const after = versionMap(next);
+  const before = profileStates(previous);
+  const after = profileStates(next);
   const changed: string[] = [];
   for (const id of new Set([...before.keys(), ...after.keys()])) {
-    if (before.get(id) !== after.get(id)) changed.push(id);
+    const oldState = before.get(id);
+    const newState = after.get(id);
+    if (
+      !oldState ||
+      !newState ||
+      oldState.version !== newState.version ||
+      oldState.content !== newState.content
+    ) {
+      changed.push(id);
+    }
   }
   return changed;
+}
+
+function mergeVersionMarks(
+  ...maps: readonly Record<string, number>[]
+): Record<string, number> {
+  const merged: Record<string, number> = {};
+  for (const map of maps) {
+    for (const [id, version] of Object.entries(map)) {
+      merged[id] = Math.max(merged[id] ?? 0, version);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -126,6 +193,7 @@ export class CuProfileRegistry {
 
   private documentValue: CuProfileDocument;
   private historyValue: readonly CuProfileRevision[];
+  private lastVersionsValue: Record<string, number>;
 
   constructor(options: CuProfileRegistryOptions = {}) {
     this.store = options.store;
@@ -139,24 +207,33 @@ export class CuProfileRegistry {
 
     let document: CuProfileDocument;
     let history: CuProfileRevision[] = [];
+    let lastVersions: Record<string, number>;
 
     if (options.document) {
       document = parseCuProfileDocument(options.document);
+      lastVersions = collectCuProfileVersions(document);
     } else if (this.store) {
       const snapshot = this.store.read();
       if (snapshot) {
         document = parseCuProfileDocument(snapshot.document);
         history = snapshot.history;
+        lastVersions = mergeVersionMarks(
+          snapshot.lastVersions ?? {},
+          collectCuProfileVersions(document, history),
+        );
       } else {
         document = createDefaultCuProfileDocument({ now: this.now(), updatedBy: 'system' });
+        lastVersions = collectCuProfileVersions(document);
       }
     } else {
       document = createDefaultCuProfileDocument({ now: this.now(), updatedBy: 'system' });
+      lastVersions = collectCuProfileVersions(document);
     }
 
     document = deepFreeze(document);
     this.documentValue = document;
     this.historyValue = deepFreeze(this.normalizeHistory(history, document));
+    this.lastVersionsValue = deepFreeze(lastVersions);
   }
 
   /** 当前文档（冻结，写入只能走 upsert/updateDefault/removeApp/rollbackTo）。 */
@@ -203,9 +280,14 @@ export class CuProfileRegistry {
     const draft = parseCuAppProfileDraft(input);
     const existingIndex = this.documentValue.apps.findIndex((app) => app.id === draft.id);
     const existing = existingIndex >= 0 ? this.documentValue.apps[existingIndex]! : null;
+    // lastVersions 保留已删除 id 的 tombstone；history 可能已裁剪，不能作为唯一依据。
+    const versionFloor = Math.max(
+      existing?.version ?? 0,
+      this.lastVersionsValue[draft.id] ?? 0,
+    );
     const stored: CuAppProfile = {
       ...draft,
-      version: existing ? existing.version + 1 : 1,
+      version: versionFloor + 1,
       updatedAt: this.now(),
       updatedBy: actor,
     };
@@ -228,9 +310,13 @@ export class CuProfileRegistry {
   updateDefault(input: unknown, options: CuProfileWriteOptions): CuDefaultProfile {
     const { actor, note } = this.prepareWrite(options);
     const draft = parseCuDefaultProfileDraft(input);
+    const versionFloor = Math.max(
+      this.documentValue.default.version,
+      this.lastVersionsValue.default ?? 0,
+    );
     const nextDefault: CuDefaultProfile = {
       ...draft,
-      version: this.documentValue.default.version + 1,
+      version: versionFloor + 1,
       updatedAt: this.now(),
       updatedBy: actor,
     };
@@ -268,7 +354,7 @@ export class CuProfileRegistry {
     const target = this.historyEntry(targetRevision);
     if (!target) throw new CuProfileRevisionNotFoundError(targetRevision);
 
-    const maxVersions = new Map<string, number>();
+    const maxVersions = new Map<string, number>(Object.entries(this.lastVersionsValue));
     const record = (document: CuProfileDocument): void => {
       maxVersions.set(
         'default',
@@ -323,13 +409,20 @@ export class CuProfileRegistry {
     const previous = this.documentValue;
     const frozen = deepFreeze(next);
     const history = this.normalizeHistory(snapshot.history, frozen);
+    const lastVersions = mergeVersionMarks(
+      this.lastVersionsValue,
+      snapshot.lastVersions ?? {},
+      collectCuProfileVersions(frozen, history),
+    );
+    const savedBy = history.find((entry) => entry.revision === frozen.revision)?.savedBy ?? 'store';
     this.documentValue = frozen;
     this.historyValue = deepFreeze(history);
+    this.lastVersionsValue = deepFreeze(lastVersions);
     this.emit({
       source: 'reload',
       previousRevision: previous.revision,
       revision: frozen.revision,
-      changedBy: 'store',
+      changedBy: savedBy,
       changedIds: diffChangedIds(previous, frozen),
       document: frozen,
     });
@@ -421,10 +514,18 @@ export class CuProfileRegistry {
       ...(note !== undefined ? { note } : {}),
     });
     const history = [...this.historyValue, entry].slice(-this.historyLimit);
+    // 同时合并写入前文档，确保 removeApp 删除的 id 以 tombstone 形式保留。
+    const lastVersions = mergeVersionMarks(
+      this.lastVersionsValue,
+      collectCuProfileVersions(this.documentValue),
+      collectCuProfileVersions(document),
+      ...history.map((revision) => collectCuProfileVersions(revision.document)),
+    );
     const snapshot: CuProfileStoreSnapshot = {
       schemaVersion: CU_PROFILE_SCHEMA_VERSION,
       document,
       history,
+      lastVersions,
     };
 
     if (this.store) {
@@ -433,6 +534,7 @@ export class CuProfileRegistry {
 
     this.documentValue = deepFreeze(document);
     this.historyValue = deepFreeze(history);
+    this.lastVersionsValue = deepFreeze(lastVersions);
     this.emit({
       source: 'local',
       previousRevision,
