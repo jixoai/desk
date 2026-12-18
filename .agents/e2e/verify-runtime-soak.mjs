@@ -16,13 +16,18 @@ const watchTimes = rows.map(row => Date.parse(row.wall));
 const gaps = watchTimes.slice(1).map((time, index) => time - watchTimes[index]);
 const windowStart = Date.parse(baseline.startedAt);
 const windowEnd = watchTimes.at(-1);
-const inWindow = (line, file, index) => line.wall >= baseline.startedAt && (index === 0 || line.wall > rows[index - 1].wall);
 const errorLines = {engineNotReady:[],disconnected:[]};
+const healthProbeFailures = [];
+const topologyFailures = [];
 for (let i = 0; i < rows.length; i++) {
   const row = rows[i];
-  if (!row.health || row.issue) problems.push('runtime issue at '+row.wall);
+  if (!row.health) healthProbeFailures.push({wall:row.wall});
+  if (row.issue) problems.push('runtime issue at '+row.wall);
   if (row.parent !== baseline.agent.pid) problems.push('agent pid changed at '+row.wall);
-  if (row.children.length !== 1 || row.children[0]?.pid !== baseline.bridge.pid || row.children[0]?.port !== baseline.bridge.port) problems.push('bridge count/pid/port mismatch at '+row.wall);
+  if (row.children.length !== 1 || row.children[0]?.pid !== baseline.bridge.pid || row.children[0]?.port !== baseline.bridge.port) {
+    topologyFailures.push({wall:row.wall, children:row.children});
+    problems.push('bridge count/pid/port mismatch at '+row.wall);
+  }
   if (row.engine.pid !== baseline.engine.pid || row.engine.port !== baseline.engine.port || row.engine.state !== 'ready') problems.push('engine pid/port/state mismatch at '+row.wall);
   for (const log of row.logs) {
     if (log.rotated || log.missing) problems.push('log rotated or missing at '+row.wall+' '+log.path);
@@ -47,6 +52,9 @@ const result = {
   enginePort: baseline.engine.port,
   issueCount: problems.length,
   issues: problems.slice(0,50),
+  healthProbeFailures,
+  topologyFailureCount: topologyFailures.length,
+  topologyFailures: topologyFailures.slice(0,50),
   engineNotReadyLines: errorLines.engineNotReady,
   disconnectedLines: errorLines.disconnected,
   logRotations: rows.filter(row=>row.logs.some(log=>log.rotated||log.missing)).length,

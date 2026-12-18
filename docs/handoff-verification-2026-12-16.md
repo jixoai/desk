@@ -1,6 +1,6 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-18 17:35（Asia/Shanghai）
+更新时间为 2026-12-18 17:49（Asia/Shanghai）
 
 ## 范围与结论
 
@@ -133,3 +133,4 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 - 严格运行 verifier 额外将 2026-12-18 06:42:58 UTC 的单次 bridge health 探测超时列为 issue，因此严格 verifier 当前为 failed。该样本及前后样本的 agent/bridge/engine PID、listener 端口、engine ready 状态和 token 均保持不变，前后 health 探测分别在约 5 秒后成功。故障行完整保留在原始 JSONL 中。
 - 随后以 250 ms 间隔连续做了 60 次只读 health 探测，60/60 成功，p50 约 2.0 ms、p95 约 2.5 ms、最大约 38.1 ms。记录在 `verification/bridge-health-probe-2026-12-18.json`。这不能回溯证明先前 900 ms 探测超时的瞬时原因，也不覆盖公网。
 - `.agents/e2e/audit-acceptance-criteria.mjs` 按交接中的三条原始标准分别输出结果，并把 health 探测异常单独披露。当前快照在 `verification/reliability-audit-2026-12-18-current.json`。24 小时采样尚未达到首样本加 24 小时，第一和第三项仍 pending。
+- 截至 2026-12-18 09:48:32 UTC，最终包已观测约 23 小时 18 分，16,512 个样本。agent PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 未变，拓扑异常为零，最大采样间隔 6.718 秒，日志轮转与目标日志均为零。单次 health timeout 仍在严格 verifier 结果中。首样本加 24 小时目标为 2026-12-18 10:31:50 UTC，需等该时点后的新样本再审计。

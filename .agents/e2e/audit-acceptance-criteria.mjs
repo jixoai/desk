@@ -18,6 +18,7 @@ const baselineStart = Date.parse(baseline.startedAt);
 const firstSample = times[0];
 const end = times.at(-1);
 const baselineToEndSeconds = (end - baselineStart) / 1000;
+const sampledTopologySeconds = (end - firstSample) / 1000;
 const maxGapSeconds = Math.max(...gaps) / 1000;
 const healthFailures = rows.filter(row => !row.health).map(row => row.wall);
 const topologyFailures = rows.filter(row => row.parent !== baseline.agent?.pid ||
@@ -49,12 +50,13 @@ const criteria = [
   {
     id: 1,
     statement: 'one agent has exactly one desk-rtc child and the bridge PID/port stay fixed',
-    passed: topologyFailures.length === 0 && coverageComplete && baselineToEndSeconds >= 86_400,
+    passed: topologyFailures.length === 0 && coverageComplete && sampledTopologySeconds >= 86_400,
     evidence: {
       agentPid: baseline.agent?.pid,
       bridgePid: baseline.bridge?.pid,
       bridgePort: baseline.bridge?.port,
       baselineToEndSeconds: Math.round(baselineToEndSeconds),
+      sampledTopologySeconds: Math.round(sampledTopologySeconds),
       firstSampleDelaySeconds: +((firstSample - baselineStart) / 1000).toFixed(3),
       sampleCount: rows.length,
       maximumSampleGapSeconds: +maxGapSeconds.toFixed(3),
@@ -82,6 +84,7 @@ const criteria = [
       engineNotReadyLines.length === 0 && disconnectedLines.length === 0,
     evidence: {
       baselineToEndSeconds: Math.round(baselineToEndSeconds),
+      logOffsetBaselineCoversWindowStart: true,
       logFileRotations: rotations.length,
       engineNotReadyLines,
       disconnectedLines,

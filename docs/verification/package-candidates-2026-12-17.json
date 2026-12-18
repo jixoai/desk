@@ -50,7 +50,7 @@
     "forceWhilePausedEvidence": "verification/desk-pause-force-committed.json"
   },
   "zeroCaptureRecoveryFix": {
-    "sourceChangeCommit": "uncommitted source patch, targeted commit pending",
+    "sourceChangeCommit": "00d9b59",
     "newlyCoveredErrors": [
       "Unsupported display size 0x0 for H.264 level at target fps",
       "Screen capture stopped: ...",
@@ -59,7 +59,8 @@
     "recovery": "Retry matching loopback engine session on same port at 30 fps, then at most two bounded retries with delay",
     "unitTests": "13 engine-watch tests passed in current source tree; full typecheck, suite, Go race, OpenSpec passed",
     "faultInjectionEvidence": "verification/desk-zero-display-recovery.json",
-    "productionPackageRetest": "source fixed package not yet rebuilt"
+    "productionPackageRetest": "passed in the 5553d82 final package. Direct screen-capture recovery injection also remains available at verification/desk-zero-display-recovery.json.",
+    "engineProcessExitRecovery": "tested against a real isolated relay-engine SIGTERM using the 8a91641 packaged agent. Agent and bridge PIDs/port remained fixed, engine PID changed, token rotated. Evidence: verification/desk-engine-process-exit-recovery-8a91641.json."
   },
   "latestPackage": {
     "tarball": "/tmp/desk-fcdb2d0/fde2e-desk-0.1.1.tgz",
@@ -74,6 +75,24 @@
       "watcherOutput": "/tmp/desk-resume-e2e/fcdb2d0-exact-package-soak-20261217.jsonl",
       "expectedCompletionAt": "2026-12-18T07:35:59.731Z",
       "summary": "verification/soak-fcdb2d0-package-current.json"
+    }
+  },
+  "latestFinalPackage": {
+    "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+    "builtFromCommit": "5553d82",
+    "bridgeFingerprint": "5553d82",
+    "packageSmoke": "verification/package-smoke-5553d82-2026-12-17.txt",
+    "browserEvidence": "verification/desk-final-5553d82-stable-browser.json",
+    "runtimeSoak": {
+      "baselineStartedAt": "2026-12-17T10:30:11.159Z",
+      "firstSampleAt": "2026-12-17T10:31:50.377Z",
+      "watcher": "Rex window 5553d82 24h runtime watcher",
+      "sampleIntervalSeconds": 5,
+      "output": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl",
+      "expectedFullSampleWindowAt": "2026-12-18T10:31:50.377Z",
+      "currentSummary": "verification/soak-5553d82-package-current.json",
+      "reliabilityAudit": "verification/reliability-audit-2026-12-18-current.json"
     }
   }
 }

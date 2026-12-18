@@ -1,5 +1,5 @@
 {
-  "reportAt": "2026-12-18T04:38:59.857Z",
+  "reportAt": "2026-12-18T09:50:48.159Z",
   "scope": {
     "repository": "desk",
     "screenRelayForkTouched": false
@@ -27,10 +27,10 @@
         "enginePids": [
           71067
         ],
-        "samples": 12835,
-        "elapsedSeconds": 65166,
-        "healthFailures": 0,
-        "issueSamples": 0
+        "samples": 16512,
+        "elapsedSeconds": 83802,
+        "healthFailures": 1,
+        "topologyFailures": 0
       },
       "gap": "final package window is shorter than 24 hours"
     },
@@ -65,5 +65,60 @@
     "Windows Chrome without hardware decode not tested",
     "M6 hardware AV1 encoding not tested",
     "real screen-relay 4K HEVC/AV1 browser path not tested"
+  ],
+  "strictHealthProbeGate": {
+    "passed": false,
+    "failures": [
+      "2026-12-18T06:42:58.065Z"
+    ],
+    "postEventProbeEvidence": "docs/verification/bridge-health-probe-2026-12-18.json"
+  },
+  "originalCriteriaStatus": [
+    {
+      "id": 1,
+      "passed": false,
+      "evidence": {
+        "agentPid": 80049,
+        "bridgePid": 80072,
+        "bridgePort": 64180,
+        "baselineToEndSeconds": 84033,
+        "sampledTopologySeconds": 83934,
+        "firstSampleDelaySeconds": 99.218,
+        "sampleCount": 16538,
+        "maximumSampleGapSeconds": 6.718,
+        "topologyFailureSamples": 0,
+        "healthProbeFailureSamples": [
+          "2026-12-18T06:42:58.065Z"
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "passed": true,
+      "evidence": {
+        "packageSha256Matches": true,
+        "samples": 180,
+        "liveSamples": 180,
+        "connectedSamples": 180,
+        "pairs": [
+          "host->host"
+        ],
+        "resolutions": [
+          "3840x2160"
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "passed": false,
+      "evidence": {
+        "baselineToEndSeconds": 84033,
+        "logOffsetBaselineCoversWindowStart": true,
+        "logFileRotations": 0,
+        "engineNotReadyLines": [],
+        "disconnectedLines": [],
+        "sampleCoverageComplete": true
+      }
+    }
   ]
 }
