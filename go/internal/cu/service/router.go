@@ -1,0 +1,302 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jixoai/desk/go/internal/cu/auth"
+)
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.logger.Error("panic serving CU request", "path", r.URL.Path, "panic", fmt.Sprint(recovered))
+			writeAPIError(w, newUUID(), internalError("internal error"))
+		}
+	}()
+
+	w.Header().Set("Desk-CU-Contract", strconv.Itoa(ContractVersion))
+
+	if !s.validHost(r) {
+		writeAPIError(w, newUUID(), newAPIError(http.StatusForbidden, "permission_denied",
+			"request Host is not the loopback CU endpoint"))
+		return
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		normalized, allowed := s.originAllowed(origin)
+		if !allowed {
+			writeAPIError(w, newUUID(), newAPIError(http.StatusForbidden, "permission_denied",
+				"browser origins are rejected unless DESK_CU_ALLOW_ORIGIN lists this loopback origin"))
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", normalized)
+		w.Header().Set("Vary", "Origin")
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Desk-CU-Contract, Last-Event-ID")
+			w.Header().Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	if contract := strings.TrimSpace(r.Header.Get("Desk-CU-Contract")); contract != "" && contract != strconv.Itoa(ContractVersion) {
+		writeAPIError(w, newUUID(), newAPIError(http.StatusBadRequest, "contract_version_unsupported",
+			"Desk-CU-Contract must be 1"))
+		return
+	}
+
+	path := r.URL.Path
+	if path == "/cu/v1/health" {
+		if r.Method != http.MethodGet {
+			writeAPIError(w, newUUID(), invalidArgument("method not allowed"))
+			return
+		}
+		s.handleHealth(w)
+		return
+	}
+	if !strings.HasPrefix(path, "/cu/v1/") {
+		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown endpoint"))
+		return
+	}
+	rest := strings.TrimPrefix(path, "/cu/v1/")
+
+	switch {
+	case rest == "pair/claim":
+		s.handlePairClaim(w, r)
+	case rest == "auth/rotate":
+		s.handleAuthRotate(w, r)
+	case rest == "auth/revoke":
+		s.handleAuthRevoke(w, r)
+	case rest == "meta":
+		s.handleMeta(w, r)
+	case rest == "events":
+		token, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if failure := requireScope(token, auth.ScopeEvents); failure != nil {
+			writeAPIError(w, newUUID(), failure)
+			return
+		}
+		s.handleEvents(w, r, token)
+	case rest == "profiles" || strings.HasPrefix(rest, "profiles/"):
+		s.handleProfiles(w, r, rest)
+	case rest == "tasks" || strings.HasPrefix(rest, "tasks/"):
+		s.handleTasks(w, r, rest)
+	case rest == "observe" || rest == "act" || strings.HasPrefix(rest, "act/") ||
+		rest == "snapshots" || strings.HasPrefix(rest, "snapshots/") ||
+		rest == "frames" || strings.HasPrefix(rest, "frames/"):
+		writeAPIError(w, newUUID(), newAPIError(http.StatusBadRequest, "unsupported_capability",
+			"this endpoint is not implemented in the current Desk CU slice"))
+	default:
+		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "unknown endpoint"))
+	}
+}
+
+func (s *Server) validHost(r *http.Request) bool {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		return false
+	}
+	if port != strconv.Itoa(s.port) {
+		return false
+	}
+	switch strings.ToLower(host) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) originAllowed(origin string) (string, bool) {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	scheme := strings.ToLower(parsed.Scheme)
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return "", false
+	}
+	normalized := scheme + "://" + host
+	if port := parsed.Port(); port != "" {
+		normalized += ":" + port
+	}
+	return normalized, s.allowOrigins[normalized]
+}
+
+func (s *Server) remoteKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Token, bool) {
+	key := "auth:" + s.remoteKey(r)
+	if blocked, retryAfter := s.limiter.Blocked(key, s.now()); blocked {
+		failure := newAPIError(http.StatusTooManyRequests, "too_many_attempts", "too many failed authentication attempts")
+		failure.RetryAfter = retryAfter
+		writeAPIError(w, newUUID(), failure)
+		return auth.Token{}, false
+	}
+
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	scheme, secret, found := strings.Cut(header, " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(secret) == "" {
+		s.limiter.Fail(key, s.now())
+		writeAPIError(w, newUUID(), unauthenticated())
+		return auth.Token{}, false
+	}
+	token, err := s.auth.Authenticate(strings.TrimSpace(secret))
+	if err != nil {
+		if errors.Is(err, auth.ErrUnauthenticated) {
+			s.limiter.Fail(key, s.now())
+			writeAPIError(w, newUUID(), unauthenticated())
+			return auth.Token{}, false
+		}
+		s.logger.Error("auth store read failed", "err", err)
+		writeAPIError(w, newUUID(), internalError("the local auth store is unreadable"))
+		return auth.Token{}, false
+	}
+	s.limiter.Succeed(key)
+	go s.auth.Touch(token.ID)
+	return token, true
+}
+
+func requireScope(token auth.Token, scope string) *apiError {
+	if !auth.HasScope(token.Scopes, scope) {
+		return permissionDenied(scope)
+	}
+	return nil
+}
+
+func requireAnyScope(token auth.Token, scopes ...string) *apiError {
+	if !auth.HasAnyScope(token.Scopes, scopes...) {
+		required := ""
+		if len(scopes) > 0 {
+			required = scopes[0]
+		}
+		return permissionDenied(required)
+	}
+	return nil
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"contract_version": ContractVersion,
+		"server_version":   s.version,
+		"stopped":          s.Stopped(),
+		"auth":             "required",
+	})
+}
+
+func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAPIError(w, newUUID(), invalidArgument("method not allowed"))
+		return
+	}
+	token, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	if _, _, err := s.profiles.Reload(); err != nil {
+		writeAPIError(w, newUUID(), internalError("profile store is unreadable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"contract_version": ContractVersion,
+		"server_version":   s.version,
+		"os": map[string]any{
+			"platform": runtime.GOOS,
+			"version":  osVersion(),
+		},
+		"capabilities": map[string]any{
+			"observers":     []string{},
+			"backends":      []string{},
+			"frame_formats": []string{},
+		},
+		"profile_revision": s.profiles.CurrentRevision(),
+		"token": map[string]any{
+			"id":     token.ID,
+			"scopes": token.Scopes,
+		},
+		"stopped": s.Stopped(),
+	})
+}
+
+func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, rest string) {
+	taskID := strings.TrimPrefix(rest, "tasks/")
+	taskID = strings.TrimSpace(taskID)
+	if rest == "tasks" || taskID == "" || len(taskID) > 1024 {
+		writeAPIError(w, newUUID(), newAPIError(http.StatusNotFound, "not_found", "task pin not found"))
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		token, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if failure := requireAnyScope(token, auth.ScopeAct, auth.ScopeObserve); failure != nil {
+			writeAPIError(w, newUUID(), failure)
+			return
+		}
+		pin, exists := s.profiles.TaskPin(taskID)
+		if !exists {
+			failure := newAPIError(http.StatusNotFound, "not_found", "task pin not found")
+			failure.Details["reason"] = "task_not_pinned"
+			writeAPIError(w, newUUID(), failure)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"pinned":    true,
+			"task_id":   taskID,
+			"pinned_at": pin.PinnedAt.UTC().Format(time.RFC3339),
+			"profile": map[string]any{
+				"id":                pin.ProfileID,
+				"kind":              pin.Kind,
+				"version":           pin.Version,
+				"document_revision": pin.DocumentRevision,
+				"tier":              pin.Tier,
+				"specificity":       pin.Specificity,
+				"observe":           pin.Observe,
+				"act":               pin.Act,
+				"constraints":       pin.Constraints,
+				"fallback":          pin.Fallback,
+			},
+		})
+	case http.MethodDelete:
+		token, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if failure := requireScope(token, auth.ScopeAct); failure != nil {
+			writeAPIError(w, newUUID(), failure)
+			return
+		}
+		released := s.profiles.ReleaseTask(taskID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"released": released,
+			"task_id":  taskID,
+		})
+	default:
+		writeAPIError(w, newUUID(), invalidArgument("method not allowed"))
+	}
+}
