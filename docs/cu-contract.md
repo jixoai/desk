@@ -87,6 +87,7 @@ Windows 11（同一台机器、同一登录用户）
 ```
 
 - 目录 `0700`、文件 `0600`（Windows 用等价 ACL：仅当前用户）。发现文件不含 token。
+- 示例中的 `51342` 只是 OS 动态分配的回环端口示意；本机 CU 服务动态端口不占用服务器部署端口，不适用仓库 `PORT.md` 的 13600~13799 登记范围（部署侧固定端口/隧道仍受其约束）。
 - 客户端发现顺序：`DESK_CU_ENDPOINT` 环境变量 → `endpoint.json` → 失败并返回可读错误。两处来源都 MUST 在发送任何 Bearer 之前解析并校验：只接受 `http://127.0.0.1:<port>`、`http://[::1]:<port>` 或 `http://localhost:<port>`（`localhost` 解析出的所有地址都必须是回环）；拒绝 https、非回环主机、userinfo、非根路径、query/fragment、重定向。校验失败立即失败关闭，不读取 token、不发请求。
 - `health` 失败视为过期文件，不得继续使用。
 - 健康检查：`GET /cu/v1/health`，无需鉴权，只返回无敏感信息的状态；用于 agent 判定就绪：
@@ -189,10 +190,11 @@ Windows 11（同一台机器、同一登录用户）
 - 缓存键 = `token_id + idempotency_key`；TTL 10 分钟；缓存**终态回执**（2xx 成功、执行后 `ok:false`）。`409 revision_conflict` / `409 idempotency_in_progress` 不缓存。
 - 同键同请求体：返回缓存响应，附 `"idempotent_replay": true`。重试必须复用同一 `request_id`（即 `action_id`）与同一 action 内容；只改 `request_id` 会被判为同键不同体。
 - 同键不同请求体：`409 idempotency_conflict`。
+- 请求体同一性：移除顶层 `idempotency_key` 后，按 RFC 8785 JSON Canonicalization Scheme（JCS）序列化为 UTF-8，再算 SHA-256（hex）作为 `action_hash`；对象键序/空白不影响，数组顺序/数值/字段缺失影响。`action_hash` 覆盖完整请求体（含 `request_id`、`task_id`、`snapshot_id`、`action`、Profile 文档等），不得忽略 `request_id` 或动作字段。同键重放必须复用同一 `request_id` 并产生相同 `action_hash`，否则按同键不同体返回 `409 idempotency_conflict`。
 - 同键仍在执行：`409 idempotency_in_progress`，`Retry-After: 1`。
 - 超过 TTL 后同键视为新请求；此时若动作可能已投递，客户端必须先 `observe` 确认，再决定。
-- **持久化与崩溃**：执行 `act` 前先把 `{key, status:"in_flight", action_hash, started_at}` 原子写入 `<stateDir>/cu/idempotency.json`（目录 `0700`、文件 `0600`），完成后再写终态回执。文件不存在时初始化；不可读/损坏时按失败关闭处理。服务重启时把 `in_flight` 转为 `status:"uncertain"`，其回执为 `ok:false`、`error.code="idempotency_cache_lost"`、`delivery:"delivery_uncertain"`；同键重试返回该回执，**绝不再注入一次**。若启动时该文件不可读/损坏，服务拒绝所有变更 `act`（`503 idempotency_store_unavailable`，`not_delivered`，不可重试），直到本机用户执行 `desk-cu idempotency reset`；观察类请求仍可用。不得静默退化为纯内存缓存。
-- **Profile 写缓存失效**：Profile 写/删除/rollback 成功后，服务 MUST 使该 token 下所有涉及被改动 `profile_id` 的幂等条目失效；`configure_cu` 补偿/回滚后，同 `run_id` 的旧成功回执不得再被返回。请求失败（含补偿）不留下可复用的成功缓存。
+- **持久化与崩溃**：执行 `act` 或 Profile 写/删除/rollback 前先把 `{key, status:"in_flight", action_hash, started_at}` 原子写入 `<stateDir>/cu/idempotency.json`（目录 `0700`、文件 `0600`），完成后再写终态回执。文件不存在时初始化；不可读/损坏时按失败关闭处理。服务重启时把 `in_flight` 转为 `status:"uncertain"`，其回执为 `ok:false`、`error.code="idempotency_cache_lost"`、`delivery:"delivery_uncertain"`；同键重试返回该回执，**绝不再注入一次**。若启动时该文件不可读/损坏，服务拒绝所有变更请求（`act` 与 Profile 写/删除/rollback 均返回 `503 idempotency_store_unavailable`，`not_delivered`，不可重试），直到本机用户执行 `desk-cu idempotency reset`；观察类请求仍可用。不得静默退化为纯内存缓存。
+- **Profile 写缓存失效**：Profile 写/删除/rollback 与 `act` 共用同一幂等存储/失败关闭规则，成功终态同样缓存；Profile 写/删除/rollback 成功后，服务 MUST 使该 token 下所有涉及被改动 `profile_id` 的幂等条目失效；`configure_cu` 补偿/回滚后，同 `run_id` 的旧成功回执不得再被返回。请求失败（含补偿）不留下可复用的成功缓存。
 
 ### 4.3 坐标空间
 - `observe.region` 的 `normalized_0_1` 相对于**目标窗口**（无窗口时为目标显示器）的 `bounds`；`region.space:"pixels"` 相对于同一窗口/显示器的左上角。解析后的 `capture_bounds` 才是帧在虚拟桌面中的物理矩形。
@@ -508,7 +510,7 @@ Bearer 鉴权，任意有效 token（无需额外 scope）。用于适配器组�
 - 键盘/文本/快捷键要求目标窗口在前台；否则 `409 input_denied`（不抢焦点）。
 - 指针动作需要目标在前台时，Desk 可以将目标窗口置前并在回执中标记 `window_activated:true`；Profile `constraints.foregroundOnly=true` 时改为返回 `409 input_denied`。
 - `bbox` 点击/滚动使用 bbox 中心点；`point` 解析为物理像素处 1×1 的矩形，并在 `target.resolved` 中如实反映。
-- 远程 viewer 操作者或用户输入拥有输入所有权时，`act` 返回 `409 input_denied`（含 `ownership:"remote"|"user"`）。用户接管后，后续 `act` 返回 `409 user_takeover`；若全局停止闸门已置位则返回 `409 stopped`，直到用户在本机显式恢复。
+- 远程 viewer 操作者、用户输入或其他 AI 动作拥有输入所有权时，`act` 返回 `409 input_denied`（含 `ownership:"remote"|"user"|"ai"`）。用户接管后，后续 `act` 返回 `409 user_takeover`；若全局停止闸门已置位则返回 `409 stopped`，直到用户在本机显式恢复。
 - `act` 引用的快照必须由与任务 pin 相同的 Profile id/version 生成；不一致返回 `410 stale_snapshot`（先按 pin 版本重新 observe），避免用旧 Profile 的坐标/元素执行新链。
 - 无论成功、失败、超时、停止还是接管，执行结束后服务 MUST 释放所有按住的键鼠状态；回执在 `detail.released` 如实标记。停止/接管路径不得留下按住的修饰键。
 
@@ -605,10 +607,10 @@ HTTP 200，`ok:false`：
 
 取消：
 
-- 显式取消：`POST /cu/v1/act/{action_id}/cancel`（Bearer，`cu.act`）。`action_id` 就是该 act 请求的 `request_id`；服务在动作仍执行时接受，返回 `202 {"ok":true,"action_id":"...","cancelled":true,"delivery":"...","released":true,"error":null}`；不在执行中返回 `404 not_found`，已结束返回 `409 not_cancellable`。
+- 显式取消：`POST /cu/v1/act/{action_id}/cancel`（Bearer，`cu.act`）。`action_id` 就是该 act 请求的 `request_id`；服务在动作仍执行时接受，返回 `202 {"ok":true,"action_id":"...","cancel_requested":true,"error":null}`；`released` 是动作实际停止并释放输入后的终态事实，只能出现在最终取消回执（及审计）中，不得在尚未确认时以 202 同步宣告；不在执行中返回 `404 not_found`，已结束返回 `409 not_cancellable`。
 - 客户端断连（HTTP 连接关闭、sidecar 杀掉 adapter 子进程、调用方进程退出）：服务把连接关闭视为隐式取消，停止注入、释放输入，并把该 `idempotency_key` 的终态写成取消回执；原请求若还能返回，返回 `ok:false`、`error.code="cancelled"`、`category="cancelled"`。
 - 取消后的 `delivery`：未跨过注入点 → `not_delivered`；已跨过注入点或无法判断 → `delivery_uncertain`；已完成验证 → 按实际 `effect` 映射。`retryable` 一律 `false`，取消不是重试信号。
-- 服务端必须在取消回执与审计中记录 `released:true`，并测试“按住修饰键/拖拽中断连”不留下按键或鼠标按下状态。
+- 服务端必须在最终取消回执（或取回同一 `idempotency_key` 的终态回执）与审计中记录 `released:true`，并测试“按住修饰键/拖拽中断连”不留下按键或鼠标按下状态。
 
 ### 6.7 停止与恢复入口
 
@@ -669,7 +671,8 @@ Profile 文档逐字复用 `packages/shared/src/cu-profile.ts` 的 schema（came
 
 - `GET /cu/v1/profiles` → `{"ok":true,"document":{...CuProfileDocument...}}`
 - `GET /cu/v1/profiles/{id}` → `{"ok":true,"profile":{...}}`；`id="default"` 返回 default。
-- `GET /cu/v1/profiles/history?limit=50` → `{"ok":true,"revisions":[{"revision":12,"savedAt":1766044800000,"savedBy":"ai:ownerbot","changedIds":["wechat"],"note":"..."}]}`；`limit` 默认 50、最大 200（与 registry 默认 history 上限一致）；不返回整份历史文档，避免无界响应。`changedIds` 由相邻修订比较得出（新增/删除/内容变化），`savedAt` 是 epoch 毫秒数字；v1 不返回完整 `diff`，需要时客户端按 `revision` 读历史快照自行比较。
+- `GET /cu/v1/profiles/history?limit=50` → `{"ok":true,"revisions":[{"revision":12,"savedAt":1766044800000,"savedBy":"ai:ownerbot","changedIds":["wechat"],"note":"..."}]}`；`limit` 默认 50、最大 200（与 registry 默认 history 上限一致）；不返回整份历史文档，避免无界响应。`changedIds` 由相邻修订比较得出（新增/删除/内容变化），`savedAt` 是 epoch 毫秒数字；v1 不返回完整 `diff` 摘要，需要完整比较的客户端按 `revision` 读历史快照。history 窗口内没有相邻前序可比的第一条（窗口起点/首条）`changedIds` 为 `[]` 且带 `"baseline":true`；客户端不得把 baseline 的 `[]` 当作“无变更”，非 baseline 条目总是返回数组。
+- `GET /cu/v1/profiles/history/{revision}`（Bearer，`cu.profile.read`）→ `{"ok":true,"revision":12,"savedAt":...,"savedBy":"...","note":"...","changedIds":[...],"baseline":false,"document":{...CuProfileDocument...}}`，返回该修订的完整 `document` 快照（受 history 窗口保留限制）；不在保留窗口返回 `404 revision_not_found`。
 - `GET /cu/v1/profiles/examples` → `{"ok":true,"examples":[{"id":"wechat","profile":{...draft...}}]}`。
 
 内置示例（draft，不自动写入）：
@@ -864,7 +867,7 @@ desk-cu grant show|requests|apps --json
 
 ### 11.2 `exec -` 命令映射
 
-命令名沿用 `computer-adapter/0.1` 参考面；Desk 只实现下表，未列出的返回 `UNSUPPORTED_CAPABILITY`（不静默降级）。所有 `observe.*` / `act.*` 命令都要求任务身份（`command.task_id` 或 `DESK_CU_TASK_ID`），缺失时 fail-closed，见 §11.7。
+命令名沿用 `computer-adapter/0.1` 参考面；Desk 只实现下表，未列出的返回 `UNSUPPORTED_CAPABILITY`（不静默降级）。所有 `observe.*` / `act.*` 命令都要求任务身份（`command.task_id` 或 `DESK_CU_TASK_ID`），缺失时 fail-closed，见 §11.7；所有 `act.*` 命令还要求适配器扩展字段 `command.idempotency_key`，缺失时 fail-closed，见 §11.8。
 
 | 参考命令 | Desk 调用 | 映射 |
 |---|---|---|
@@ -879,14 +882,14 @@ desk-cu grant show|requests|apps --json
 | `act.vision.click` | `POST /act` | `type=click`、point 目标、`button`；`delivery` 缺省/`background` 返回 `UNSUPPORTED_CAPABILITY`，只有显式 `foreground` 执行 |
 | `act.vision.type` | `POST /act` | `type=type_text`、`text`；`delivery` 缺省/`background` 返回 `UNSUPPORTED_CAPABILITY`，只有显式 `foreground` 执行 |
 | `act.vision.key` | `POST /act` | 单键 → `type=press`；`+` 组合 → `type=hotkey`；`delivery` 规则同上 |
-| `act.vision.drag` | `POST /act` | `type=drag`、`from`/`to`；参考面无 `delivery` 字段，按 foreground 合成执行 |
-| `act.vision.scroll` | `POST /act` | `type=scroll`、`direction`、`amount`、`at` → point；`amount` 为浮点时按 `max(1, round(amount))` 转整数滚轮格，钳 1..50；参考面无 `delivery` 字段，按 foreground 合成执行 |
+| `act.vision.drag` | `POST /act` | `type=drag`、`from`/`to`；`delivery` 缺省按参考面 `background` 处理，返回 `UNSUPPORTED_CAPABILITY`，只有显式 `foreground` 执行 |
+| `act.vision.scroll` | `POST /act` | `type=scroll`、`direction`、`amount`、`at` → point；`amount` 为浮点时按 `max(1, round(amount))` 转整数滚轮格，钳 1..50；`delivery` 缺省/`background` 返回 `UNSUPPORTED_CAPABILITY`，只有显式 `foreground` 执行 |
 | `meta.wait` | 本地等待 | `seconds` 钳到 0..30；返回 `detail.waited_ms`，调用方必须重新 observe |
 | `meta.capabilities` | `GET /meta` | 组装 ActionReply；`detail.capabilities` 含 provider/backend 可用性；**不输出 `app_scope`**（缺失=unverified，不是 unsupported） |
 | `fde2e.request_control` / `release_control` | — | `UNSUPPORTED_CAPABILITY`（v1 无审批 UI；用户接管由本机处理） |
 | `batch_run` / `intent_run` | — | `UNSUPPORTED_CAPABILITY`（批/意图归 Keel，Desk 只做单动作 + 宏） |
 
-- `act.vision.click` / `act.vision.type` / `act.vision.key` 的 `delivery` 缺省按参考面的 `background` 语义处理，v1 不支持，必须显式 `foreground`；不得静默置前抢焦点。`act.vision.drag` / `scroll` 参考面不携带 `delivery`，按 foreground 合成执行。
+- `act.vision.click` / `act.vision.type` / `act.vision.key` / `act.vision.drag` / `act.vision.scroll` 的 `delivery` 缺省按参考面的 `background` 语义处理（参考面这四个/五个命令都带 `delivery` 默认值 `background`），v1 不支持 `background`，必须显式 `foreground`，否则返回 `UNSUPPORTED_CAPABILITY`；不得静默置前抢焦点。`transport=message` 对所有 `act.vision.*` 同样返回 `UNSUPPORTED_CAPABILITY`。
 - `act.vision.*` 的 `transport` 只允许合成输入；`transport="message"` 返回 `UNSUPPORTED_CAPABILITY`。
 - `observe.capture mode=som` 的编号元素：适配器从 `semantic.elements` 按顺序赋 1-based `index`，并在 `detail.elements[]` 同时保留 `index`、`ref`、`role`、`name`、`value`、`bounds`、`states`；`mode=ax` 不要求编号，但要求 `semantic` 非空。
 - `observe.capture mode=som|ax`、`observe.ax_read`、`observe.ax_query` 都要求 `semantic` 非空；若该 Profile 未启用 UIA/CDP，返回 `UNSUPPORTED_CAPABILITY`，不得用空元素表伪装成功。`som` 还要求帧图像存在且元素可编号。
@@ -957,7 +960,7 @@ desk-cu grant show|requests|apps --json
 - `disposition.retry`：`not_delivered` → `safe`，其余 → `unsafe`。
 - `retryable` = Desk `retryable` 且 `delivery=not_delivered`。
 - `code`：成功为 `null`；失败按 §11.4 映射。
-- `id`：优先用命令里的 `id`，否则生成 `cmd-<ULID>`；`capture.snapshot_id` 与 `detail.desk.action_id` 可回查 Desk。
+- `id`：优先用命令里的 `id`；否则对 `act.*` 用与 `request_id` 相同的确定性派生值（同一 `idempotency_key` 重试得到同一 `id`，格式 `cmd-<uuid>`），其它命令生成 `cmd-<ULID>`；`capture.snapshot_id` 与 `detail.desk.action_id` 可回查 Desk。
 - `detail.desk` 至少包含 `request_id`、`action_id`、`task_id`、`profile_id`、`profile_version`、`delivery`；`action_id` 等于原 act 的 `request_id`。
 - `capture.mode`：`vision`（有图）/`som`（图像+编号元素）/`ax`（仅语义）/`none`。
 
@@ -980,6 +983,7 @@ desk-cu grant show|requests|apps --json
 | `timeout` | `E_TIMEOUT` | `delivery` 按回执 |
 | `payload_too_large` / `frame_too_large` | `E_EXECUTION` | 消息说明上限 |
 | `idempotency_cache_lost` | `ACTION_OUTCOME_UNKNOWN` | `delivery_uncertain`；同 key 取回执，不重放 |
+| `idempotency_conflict` | `ACTION_OUTCOME_UNKNOWN` | 同键被用于不同请求体；`delivery_uncertain`/unsafe；先 `observe`，不换键重放，保留 `detail.desk.code` |
 | `idempotency_store_unavailable` | `E_OFFLINE` | 幂等存储不可用；`not_delivered` + `safe`，需本机修复 |
 | `too_many_tasks` | `E_EXECUTION` | 释放 task pin 后重试 |
 | `internal` | `E_INTERNAL` | 不泄露堆栈 |
@@ -1094,11 +1098,12 @@ sidecar 只把 `command` 对象原样写到 stdin，本身不携带任务身份�
 
 - 解析顺序：`command.task_id`（字符串，1..128）> `DESK_CU_TASK_ID` 环境变量 > 无。`command.task_id` 是 Desk adapter 对参考命令对象的扩展字段；sidecar 不校验、原样透传。
 - `observe.*` / `act.*` 没有任务身份时**fail-closed**：不调用 Desk，stdout 输出 `{"ok":false,"code":"INVALID_ARGS","message":"task_id_required: ...","detail":{"reason":"task_id_required"}}`，退出码 2。不得为每次调用生成新 task，也不得静默退化为“每次重新解析 Profile”（那会让热更新在任务中途换链）。
-- `command.task_id` 是推荐方式：每次调用显式携带，sidecar 进程可跨任务复用；`DESK_CU_TASK_ID` 只适合“一个 adapter 进程只服务一个任务”的部署，Keel 必须把该变量名加入 `KEEL_CU_ENV_ALLOW`。两者冲突时 `command.task_id` 优先。
+- `command.task_id` 是推荐方式：每次调用显式携带，sidecar 进程可跨任务复用；`DESK_CU_TASK_ID` 只适合“一个 sidecar/adapter 实例只服务一个任务”的部署（sidecar 长驻时环境变量在启动时固定，无法按任务切换；Keel 默认经 `command.task_id` 注入），Keel 必须把该变量名加入 `KEEL_CU_ENV_ALLOW`。两者冲突时 `command.task_id` 优先。
 - task_id 是稳定的“任务 + 应用/阶段”标识，例如 `task-20261218-001/wechat`；同一段的所有 observe/act 复用同一个值。Desk 首次 observe/act 时 pin，后续不会因 Profile 热更新换版本；新任务使用新 task_id 才会取新版本。
 - 不要用 `session_id`/`run_id`/`request_id` 代替 task_id：这些是宿主保留键（会被 Keel 在到达 sidecar 前剔除）；`task_id` 不在保留键清单内，可安全放在 `command` 里。
 - `meta.*`、`status`、`grant` 不需要任务身份。`fde2e.request_control` 等未实现命令仍返回 `UNSUPPORTED_CAPABILITY`。
 - v1 **不提供**“无 task_id 时按 snapshot 链隐式 pin”的 fallback；没有稳定身份就明确拒绝，由 Keel 修正。
+- `command.task_id` 与 `command.idempotency_key` 是 Desk adapter 对参考命令对象的扩展字段，sidecar 不校验、原样透传。旧参考执行核 `fde2e-cu` 不识别它们（按封闭 union 可能拒绝，绝不保证忽略）；回滚到旧核时 Keel MUST 切换为不传扩展字段的调用路径或保留 `desk-cu` 适配器，不得把扩展字段透传给旧核。
 
 端到端流程（Keel task 4.2b 必须支持注入）：
 
@@ -1112,6 +1117,17 @@ Keel 创建任务 → task_id = "<task>/<app-segment>"
 ```
 
 缺少上述注入时，所有 observe/act 都会得到 `INVALID_ARGS/task_id_required`；这是有意的 fail-closed，不是兼容缺口。
+
+### 11.8 适配器幂等身份（idempotency_key / request_id）
+
+参考 `Command` 没有 `idempotency_key`/`request_id` 字段，sidecar 每次 `computer_use` 派生 one-shot 子进程也不保存幂等状态；适配器必须自包含：
+
+- 所有 `act.*`（含 `act.ax.*` 与 `act.vision.*`）必须带适配器扩展字段 `command.idempotency_key`（字符串，8..128 字符），由调用方（Keel task 4.2b）为每个逻辑动作生成，并在同一动作的超时/断连重试中复用。适配器将其映射为 Desk `POST /act` 顶层 `idempotency_key`（不放进 `action` 对象）；缺失、非字符串或长度越界：不调用 Desk，stdout 输出 `{"ok":false,"code":"INVALID_ARGS","message":"idempotency_key_required: ...","detail":{"reason":"idempotency_key_required"}}`，退出码 2。
+- 适配器 MUST NOT 按进程/调用随机生成 `idempotency_key`，也不得用 `task_id`、命令内容哈希或时间戳代替：同一 task 的多个合法重复动作（两次点击/滚动）各自带不同稳定 key；同一逻辑动作在 sidecar `E_TIMEOUT`/断连后的重试必须复用同一个 key。缺少稳定 key 时 Keel 采用新的逻辑动作 key，不得盲目重放旧动作。
+- 适配器发给 Desk 的 `request_id`（同时是 `action_id`，取消端点依赖）MUST 由 `command.idempotency_key` 确定性派生：固定 namespace 的 UUIDv5，例如 `UUIDv5(NAMESPACE_URL, "https://desk.fde2e.local/cu/act/" + idempotency_key)`；同一 key 总是同一 UUID。这样重试携带同一 `request_id` 与同一请求体，命中缓存回执，不会因只改 `request_id` 被判同键不同体。`ActionReply.id` 同源派生（见 §11.3）。
+- `observe.*` 不要求 `idempotency_key`（只读、可安全重试/重观察）；`meta.*`/`status`/`grant` 不需要。同键重试由 Desk 返回缓存回执（`idempotent_replay:true`），适配器映射为同一 ActionReply，不得换 key 再发一次。
+- 同键不同体由 Desk 返回 `409 idempotency_conflict`；适配器映射为参考码 `ACTION_OUTCOME_UNKNOWN`（`delivery_uncertain`、`unsafe`、`retryable:false`，`detail.desk.code` 保留），提示先 `observe` 而不是换键重放，见 §11.4。
+- Keel task 4.2b 负责把稳定的 `idempotency_key` 放进 `computer_use` 的 `command`（sidecar 原样透传）；适配器只做校验、映射与确定性 `request_id` 派生。契约测试 §13.18 覆盖缺失拒绝、确定性派生与重试不二次注入。
 
 ## 12. 跨仓责任边界
 
@@ -1138,15 +1154,16 @@ Keel OwnerBot 的 `configure_cu` 通过 profiles API 初始化/更新 Desk 默�
 2. 每个 Profile 用 `PUT /cu/v1/profiles/{id}`，`mode:"ensure"`，`expected_revision` 使用最近一次读取的修订，`idempotency_key` 用确定性值（如 `configure_cu:<run_id>:<profile_id>`）。记录本 run 实际写入成功的条目及其结果 version。
 3. `409 revision_conflict`：重新读取、重算 `expected_revision` 后重试（最多 3 次）；冲突不缓存，不能拿旧键硬撞。重试前重新采集该条目的 before 快照，避免覆盖并发修改。
 4. 任一步失败：记录 `before/after/actor` 审计；补偿顺序为**先 Desk 后 Keel**，且**只恢复本 run 实际改动过的条目**：
-   - 重新 `GET /cu/v1/profiles`；对每个本 run 写过的 `profile_id`，比较当前 version 与本 run 写入的 version。
-   - 未被并发改动（版本等于本 run 写入值）：用 before 快照内容 `PUT` 恢复（`mode:"apply"`、当前 `expected_revision`），生成新 revision/version。
+   - 先重新 `GET /cu/v1/profiles`；对每个本 run 写过的 `profile_id`，比较当前 version 与本 run 写入的 version。
+   - 未被并发改动（版本等于本 run 写入值）：用 before 快照内容 `PUT` 恢复（`mode:"apply"`、当前 `expected_revision`、确定性补偿 `idempotency_key`），生成新 revision/version。
+   - 多个条目连续恢复时，**每恢复一条都重新 `GET /cu/v1/profiles` 并重算 `expected_revision`**，再 PUT 下一条；若该 `PUT` 遇到 `409 revision_conflict`，按第 3 步重新读取/比较 version 后决定是否仍可恢复，不得复用上次读取的 `expected_revision`。
    - 已被并发用户/AI 改动（版本漂移）：**不得覆盖**；记录 `drift` 到审计并返回可读冲突，由 Owner 决定是否重试/合并。不得用整文档 rollback 覆盖无关条目。
    - 条目被并发删除：跳过恢复并记录 `deleted`。
    - 最后回滚 Keel 自身配置；返回可读失败与审计，不伪成功。
 5. Desk 不可用：返回 `desk_unavailable` 可读状态；不得写入 Keel 配置后声称成功。
 6. 重复执行：同一 `run_id` 的幂等键 + `mode:"ensure"` 保证不重复创建；返回 `changed:false` 或相同版本。只要进入补偿路径，相关幂等缓存即失效（无论恢复成功、漂移还是条目被删除），重复 `run_id` 不得返回补偿前的旧成功。
 
-注意：OpenSpec 中“恢复 Desk Profile 到 previous version”在本契约中落实为“恢复 previous revision 中对应条目的内容，并作为新 revision/version 写入”；版本号单调递增是既有 registry 语义，不能被解释为复用旧版本号，也不是整文档 rollback。
+注意：Keel OpenSpec 已将补偿语义表述为“恢复 previous revision 中对应条目的内容，并作为新 revision/version 写入”；版本号单调递增是既有 registry 语义，不能被解释为复用旧版本号，也不是整文档 rollback。
 
 OwnerBot 的默认 Harness MUST 排除 `computer_use` 等 CU 执行工具；`configure_cu` 只做配置初始化，不能替代 Captain 执行屏幕/键鼠动作。
 
@@ -1173,11 +1190,12 @@ OwnerBot 的默认 Harness MUST 排除 `computer_use` 等 CU 执行工具；`con
 10. **联合**：Keel sidecar 通过 `KEEL_CU_BIN=desk-cu` 跑 `computer_use`/`computer_capabilities`/`computer_status`/`computer_grant`；Desk 不可达时返回可读错误而非伪成功。
 11. **任务身份**：`command.task_id` 与 `DESK_CU_TASK_ID` 两种注入；缺失时 `INVALID_ARGS/task_id_required`；同一 task_id 中途热更新不换 Profile；不同 task_id 取新版本。
 12. **像素换算**：`space:"pixels"` 用 `frame.width/height` 换算；`frame_max_edge` 下采样后仍点击正确；禁止用 `capture_bounds` 的负向断言；无帧/越界返回 `STALE_TARGET`。
-13. **参考面语义**：`act.vision.click/type/key` 缺省/`background` 返回 `UNSUPPORTED_CAPABILITY`；`transport=message` 同上；`observe.capture vision/ax/som` 三种映射（som 无图像或无编号元素时拒绝）。
-14. **取消/断连**：`POST /act/{action_id}/cancel` 与 HTTP 断连都能中止拖拽/按住键并 `released:true`；取消回执 `delivery` 正确；取消后同 key 不二次注入。
-15. **幂等持久化**：崩溃重启后 in-flight 同 key 返回 `idempotency_cache_lost`/`delivery_uncertain`；缓存文件损坏时变更 act 503；Profile 写/rollback 后旧成功缓存不可重放。
-16. **configure_cu 补偿**：并发修改不同 Profile 时只恢复本 run 改过的条目；版本漂移不覆盖；整文档 rollback 负向断言；同 run_id 重试不返回补偿前成功。
+13. **参考面语义**：`act.vision.click/type/key/drag/scroll` 的 `delivery` 缺省/`background` 返回 `UNSUPPORTED_CAPABILITY`，只有显式 `foreground` 执行；`transport=message` 同上；`observe.capture vision/ax/som` 三种映射（som 无图像或无编号元素时拒绝）。
+14. **取消/断连**：`POST /act/{action_id}/cancel` 返回 `202` 且仅宣告 `cancel_requested:true`（不同步声称已释放）；HTTP 断连/取消后的最终回执与审计中止住拖拽/按住键并记录 `released:true`；取消回执 `delivery` 正确；取消后同 key 不二次注入。
+15. **幂等持久化**：崩溃重启后 in-flight 同 key 返回 `idempotency_cache_lost`/`delivery_uncertain`；缓存文件损坏时变更 `act` 与 Profile 写/删除/rollback 均 503；Profile 写/rollback 后旧成功缓存不可重放；`action_hash` 按 JCS/SHA-256 对规范化请求体（去 `idempotency_key`）计算。
+16. **configure_cu 补偿**：并发修改不同 Profile 时只恢复本 run 改过的条目；版本漂移不覆盖；逐条恢复时重新读取并重算 `expected_revision`；整文档 rollback 负向断言；同 run_id 重试不返回补偿前成功。
 17. **探针错误**：Desk 服务不可达时 `status`/`grant` 最终经 sidecar 呈现为 `E_CU_CLI_REFUSED` 桥失败（`source:keel.computer-use-bridge`、`not_delivered`/`safe`），不是 `E_CU_CLI_UNAVAILABLE`。
+18. **适配器幂等身份**：`act.*` 缺 `command.idempotency_key` → `INVALID_ARGS/idempotency_key_required`（退出码 2、零服务调用）；同一 key 重试派生相同 `request_id`/`ActionReply.id` 并命中缓存回执；sidecar 超时重试不二次点击；同键不同体 → `ACTION_OUTCOME_UNKNOWN`/`delivery_uncertain`。
 
 ## 14. 未冻结项（Open questions）
 
@@ -1213,7 +1231,8 @@ OwnerBot 的默认 Harness MUST 排除 `computer_use` 等 CU 执行工具；`con
 | GET | `/cu/v1/events` | Bearer | `cu.events` | SSE |
 | GET | `/cu/v1/profiles` | Bearer | `cu.profile.read` | 读文档 |
 | GET | `/cu/v1/profiles/{id}` | Bearer | `cu.profile.read` | 读单条 |
-| GET | `/cu/v1/profiles/history` | Bearer | `cu.profile.read` | 修订摘要 |
+| GET | `/cu/v1/profiles/history` | Bearer | `cu.profile.read` | 修订摘要（含 baseline 标记） |
+| GET | `/cu/v1/profiles/history/{revision}` | Bearer | `cu.profile.read` | 指定修订完整快照（受 history 窗口限制） |
 | GET | `/cu/v1/profiles/examples` | Bearer | `cu.profile.read` | 内置示例 draft |
 | PUT | `/cu/v1/profiles/{id}` | Bearer | `cu.profile.write` | 新增/更新（`apply`/`ensure`） |
 | DELETE | `/cu/v1/profiles/{id}` | Bearer | `cu.profile.write` | 删除 |
@@ -1236,7 +1255,7 @@ OwnerBot 的默认 Harness MUST 排除 `computer_use` 等 CU 执行工具；`con
 9. POST /act {request_id, task_id, idempotency_key, snapshot_id, action:{type:"click", target:{kind:"bbox",...}}}
    → before/after、verification、delivery；request_id 即 action_id，可用于 cancel
 10. 收到 user_takeover/stop → 取消 Captain/Team 动作，不再 act；本地用户可 desk-cu stop/resume
-11. sidecar 侧：KEEL_CU_BIN=desk-cu；computer_use → desk-cu exec - → ActionReply 返回
+11. sidecar 侧：KEEL_CU_BIN=desk-cu；computer_use → desk-cu exec - → ActionReply 返回；`act.*` 的 `command.idempotency_key` 由 Keel 按逻辑动作生成并保留到重试结束，adapter 确定性派生 `request_id`
 ```
 
 本契约的“完成”口径：双方按 §13 跑通契约测试；Desk 实现 `desk-cu` 服务与适配器；Keel 用现有 sidecar 完成一次真实任务并通过 A/B/C 复核。
