@@ -206,5 +206,7 @@ SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
   `GET /cu/v1/health`。health 失败说明文件已过期；下次 `desk up` 会覆盖，崩溃时 agent 会自动重启服务。
 - 子进程日志在 `~/.local/state/fde2e-desk/cu/desk-cu.log`（token/配对码已脱敏）。连续重启失败会
   在 agent 日志里写 error；先修二进制或权限，再 `desk down && desk up -d`。
+- engine/bridge 故障不会回收 CU：agent 会保持常驻并按退避恢复 engine/桥。只有 `desk down`
+  或 SIGINT/SIGTERM 会关闭 CU。接续到的外部 CU 不属于本次 agent，`desk down` 不会杀它。
 - 不要给 `desk-cu` 安装 Windows 服务：session 0 无法采集桌面或注入输入。自启动只走登录用户的
   agent（LaunchAgent / systemd user unit / 用户级启动项）。

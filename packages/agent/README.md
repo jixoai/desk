@@ -48,13 +48,21 @@ desk doctor
 `desk up` 会同时拉起本地 CU 服务 `desk-cu serve`（Desk↔Keel CU contract v1）：
 
 - 与 engine/WebRTC 桥独立启动；engine 或桥启动失败只影响各自能力，不会阻止 CU 启动，
-  CU 缺失也不影响 desk 的远程控制能力（只记 warning）。agent 整体退出时 CU 一并回收。
+  CU 缺失也不影响 desk 的远程控制能力（只记 warning）。engine 启动失败不会让 agent 退出：
+  agent 与 CU 常驻并按退避重试；运行中 engine 丢失时后台恢复，桥退出时有界退避重建并
+  更新隧道端口，失败期间回退 WebSocket。只有 agent 自身 `SIGINT`/`SIGTERM`（含 `desk down`）
+  会回收 CU。
 - 服务只绑 `127.0.0.1` 动态端口，把地址写入 `cu/endpoint.json`，正常退出时删除。
 - agent 通过 stdin 管道看门狗持有子进程：退出时先关 stdin 等它自行清理，再按需
-  `SIGTERM`/`SIGKILL`；非预期退出按 500ms 起指数退避重启（上限 30s，连续 8 次失败后停止）。
-- 启动前会探测既有健康服务；发现已运行的 CU 直接接续，不会重复拉起。
-- 子进程日志写入 `cu/desk-cu.log`，会脱敏 Bearer/token/secret/配对码。子进程环境是
-  白名单，不继承 relay/engine token 或 provider key。
+  `SIGTERM`/`SIGKILL`；非预期退出每次只调度一次重启（500ms 起指数退避，上限 30s），
+  连续 8 次失败后停止。慢启动超时会后台重新发现，`EAGAIN` 等瞬态 spawn 错误继续退避，
+  `ENOENT`/`EACCES`/`EPERM` 等不可恢复错误直接停止重启。
+- 启动前会探测既有健康服务；发现已运行的 CU 直接接续，不会重复拉起。接续的外部服务
+  不属于本次 agent：`desk down`/agent 退出不会杀掉它；若另一个 CU 已占用发现文件，本次
+  拉起的重复子进程会被关闭。
+- 子进程日志写入 `cu/desk-cu.log`，会脱敏 Bearer/Basic token、`dcu1_` 密钥、`token=`/
+  `secret=`、`pairing_code=`/`pairing code:`/`配对码：` 与 Crockford 一次性码。子进程
+  环境是白名单，不继承 relay/engine token 或 provider key。
 - Windows 不自建 session 0 服务；自启动沿用登录用户的 agent 安装方式。
 
 ## 文件位置
@@ -75,7 +83,7 @@ desk doctor
 | 变量 | 说明 |
 | --- | --- |
 | `SCREEN_RELAY_BIN` | 显式指定 screen-relay 可执行文件；否则依次尝试本包依赖、`PATH` |
-| `DESK_CU_BIN` | 显式指定 `desk-cu` 可执行文件；否则依次尝试发布包 `bin/<platform>-<arch>/`、仓库 `go/bin/`、`PATH` |
+| `DESK_CU_BIN` | 显式指定 `desk-cu` 可执行文件；设置后不再回退，路径无效则 CU 不可用（fail-closed）。未设置时依次尝试发布包 `bin/<platform>-<arch>/`、仓库 `go/bin/`、`PATH` |
 | `DESK_CU_PORT` | 固定 CU 回环端口（默认 `0` 由系统分配，仅调试/受限环境使用） |
 | `DESK_CU_STATE_DIR` / `DESK_CU_CONFIG_DIR` | 覆盖 CU 的状态 / 配置根目录（agent 与 `desk-cu` 共用） |
 | `SCREEN_RELAY_AUDIO_OUTPUT` | 默认 `auto`；`off` 禁用桌面音频。Windows 无播放设备时 Desk 会自动降级，设置为 `auto` 可强制保留并让引擎报告错误 |
