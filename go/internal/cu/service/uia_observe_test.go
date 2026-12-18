@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -836,6 +837,13 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		if semantic["provider"] != "uia" || semantic["composed"] != true {
 			t.Fatalf("semantic provider/composed = %+v", semantic)
 		}
+		snapshotID := payload["snapshot_id"].(string)
+		providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+		firstPayload, _ := providerPayloads["uia"].(map[string]any)
+		if firstPayload == nil {
+			t.Fatalf("provider_payloads = %+v", providerPayloads)
+		}
+		assertV1SemanticMatchesFirst(t, semantic, firstPayload)
 		if semantic["generation"] != "uia_g1" {
 			t.Fatalf("v1 generation must keep the first contributor generation: %+v", semantic["generation"])
 		}
@@ -846,56 +854,49 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		if semantic["unavailable_providers"] != nil {
 			t.Fatalf("unavailable providers = %+v", semantic["unavailable_providers"])
 		}
-		snapshotID := payload["snapshot_id"].(string)
 		elements, _ := semantic["elements"].([]any)
-		if len(elements) != 5 {
-			t.Fatalf("merged elements = %+v", elements)
+		if len(elements) != 3 {
+			t.Fatalf("v1 elements must be the UIA contributor only: %+v", elements)
 		}
 		first, _ := elements[0].(map[string]any)
-		if first["ref"] != snapshotID+":uia:e1" || first["source"] != "uia" {
-			t.Fatalf("element[0] = %+v", first)
+		if first["ref"] != snapshotID+":uia:e1" || first["source"] != nil {
+			t.Fatalf("v1 element[0] = %+v", first)
+		}
+		if semantic["nodes_observed"] != float64(4) {
+			t.Fatalf("v1 nodes_observed = %+v", semantic["nodes_observed"])
+		}
+		for _, key := range []string{"tabs", "frames", "scroll"} {
+			if semantic[key] != nil {
+				t.Fatalf("v1 %s must not come from the second contributor: %+v", key, semantic[key])
+			}
+		}
+
+		allElements, _ := semantic["all_elements"].([]any)
+		if len(allElements) != 5 {
+			t.Fatalf("all_elements = %+v", allElements)
 		}
 		foundCDP := false
-		for _, raw := range elements {
+		for _, raw := range allElements {
 			element, _ := raw.(map[string]any)
 			if element["source"] == "cdp" && element["ref"] == snapshotID+":cdp:e1" {
 				foundCDP = true
 			}
 		}
 		if !foundCDP {
-			t.Fatalf("merged elements lost the CDP provider attribution: %+v", elements)
+			t.Fatalf("all_elements lost the CDP provider attribution: %+v", allElements)
 		}
 		roots, _ := semantic["roots"].([]any)
 		if len(roots) != 2 {
 			t.Fatalf("roots = %+v", roots)
 		}
-		tabs, _ := semantic["tabs"].([]any)
-		if len(tabs) != 1 {
-			t.Fatalf("tabs = %+v", tabs)
-		}
-		root, _ := semantic["root"].(map[string]any)
-		if root["source"] != "uia" {
-			t.Fatalf("root attribution = %+v", root)
-		}
-		focus, _ := semantic["focus"].(map[string]any)
-		if focus["source"] != "uia" {
-			t.Fatalf("focus attribution = %+v", focus)
-		}
 		focuses, _ := semantic["focuses"].([]any)
 		if len(focuses) != 2 {
 			t.Fatalf("focuses = %+v", focuses)
 		}
-		frames, _ := semantic["frames"].([]any)
-		if len(frames) != 2 {
-			t.Fatalf("frames = %+v", frames)
-		}
-		if semantic["scroll"] == nil {
-			t.Fatal("composed semantic must preserve the CDP scroll metrics")
-		}
-		limitations, _ := semantic["limitations"].([]any)
+		allLimitations, _ := semantic["all_limitations"].([]any)
 		hasFileDialog := false
 		hasSecureDesktop := false
-		for _, raw := range limitations {
+		for _, raw := range allLimitations {
 			switch raw {
 			case "file_dialog":
 				hasFileDialog = true
@@ -904,7 +905,7 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 			}
 		}
 		if !hasFileDialog || !hasSecureDesktop {
-			t.Fatalf("merged limitations = %+v", limitations)
+			t.Fatalf("all_limitations = %+v", allLimitations)
 		}
 		providerLimitations, _ := semantic["provider_limitations"].(map[string]any)
 		if providerLimitations["cdp"] == nil || providerLimitations["uia"] == nil {
@@ -913,6 +914,9 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		generations, _ := semantic["generations"].(map[string]any)
 		if generations["cdp"] == nil || generations["uia"] == nil {
 			t.Fatalf("generations = %+v", generations)
+		}
+		if semantic["total_nodes_observed"] != float64(7) || semantic["all_complete"] != true || semantic["any_truncated"] != false {
+			t.Fatalf("additive aggregate = %+v", semantic)
 		}
 		observers, _ := payload["observers"].([]any)
 		if len(observers) != 3 || observers[0] != "pixel" || observers[1] != "uia" || observers[2] != "cdp" {
@@ -959,6 +963,13 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		if semantic["provider"] != "cdp" || semantic["composed"] != true {
 			t.Fatalf("semantic provider/composed = %+v", semantic)
 		}
+		snapshotID := payload["snapshot_id"].(string)
+		providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+		firstPayload, _ := providerPayloads["cdp"].(map[string]any)
+		if firstPayload == nil {
+			t.Fatalf("provider_payloads = %+v", providerPayloads)
+		}
+		assertV1SemanticMatchesFirst(t, semantic, firstPayload)
 		if generation, _ := semantic["generation"].(string); generation == "" {
 			t.Fatalf("v1 generation must be the first contributor generation: %+v", semantic["generation"])
 		}
@@ -966,14 +977,38 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		if len(providers) != 2 || providers[0] != "cdp" || providers[1] != "uia" {
 			t.Fatalf("providers = %+v", providers)
 		}
-		snapshotID := payload["snapshot_id"].(string)
 		elements, _ := semantic["elements"].([]any)
-		if len(elements) != 5 {
-			t.Fatalf("merged elements = %+v", elements)
+		if len(elements) != 2 {
+			t.Fatalf("v1 elements must be the CDP contributor only: %+v", elements)
 		}
 		first, _ := elements[0].(map[string]any)
-		if first["ref"] != snapshotID+":cdp:e1" || first["source"] != "cdp" {
-			t.Fatalf("element[0] = %+v", first)
+		if first["ref"] != snapshotID+":cdp:e1" || first["source"] != nil {
+			t.Fatalf("v1 element[0] = %+v", first)
+		}
+		if semantic["nodes_observed"] != float64(3) {
+			t.Fatalf("v1 nodes_observed = %+v", semantic["nodes_observed"])
+		}
+		if tabs, _ := semantic["tabs"].([]any); len(tabs) != 1 {
+			t.Fatalf("v1 tabs = %+v", semantic["tabs"])
+		}
+		if frames, _ := semantic["frames"].([]any); len(frames) != 2 {
+			t.Fatalf("v1 frames = %+v", semantic["frames"])
+		}
+		if semantic["scroll"] == nil {
+			t.Fatal("v1 scroll must come from the first CDP contributor")
+		}
+		allElements, _ := semantic["all_elements"].([]any)
+		if len(allElements) != 5 {
+			t.Fatalf("all_elements = %+v", allElements)
+		}
+		if roots, _ := semantic["roots"].([]any); len(roots) != 2 {
+			t.Fatalf("roots = %+v", semantic["roots"])
+		}
+		if focuses, _ := semantic["focuses"].([]any); len(focuses) != 2 {
+			t.Fatalf("focuses = %+v", semantic["focuses"])
+		}
+		if semantic["total_nodes_observed"] != float64(7) {
+			t.Fatalf("total_nodes_observed = %+v", semantic["total_nodes_observed"])
 		}
 		if observe, _ := uiaFake.counts(); observe != 1 {
 			t.Fatalf("UIA calls = %d", observe)
@@ -982,4 +1017,16 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 			t.Fatal("CDP should have been used")
 		}
 	})
+}
+
+func assertV1SemanticMatchesFirst(t *testing.T, semantic, first map[string]any) {
+	t.Helper()
+	for _, key := range []string{
+		"provider", "generation", "snapshot_id", "elements", "nodes_observed",
+		"complete", "truncated", "limitations", "root", "focus", "tabs", "frames", "scroll",
+	} {
+		if !reflect.DeepEqual(semantic[key], first[key]) {
+			t.Fatalf("v1 field %s = %#v, want first contributor %#v", key, semantic[key], first[key])
+		}
+	}
 }

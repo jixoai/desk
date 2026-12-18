@@ -169,67 +169,45 @@ func (s *semanticSnapshot) trim() bool {
 	return false
 }
 
-// composedWire builds the additive merged shape. The frozen contract's fields
-// remain present (provider/complete/truncated/nodes_observed/root/elements/
-// focus/limitations); provider/generation keep their v1 meaning for the first
-// successful contributor, while composed/providers/roots/focuses/
-// provider_limitations/generations are additive extensions. Consumers must
-// ignore unknown fields.
+// composedWire keeps every v1 field byte-for-byte equal to the first successful
+// contributor's payload (provider, generation, elements, nodes_observed,
+// complete, truncated, limitations, root, focus and provider-specific
+// frames/tabs/scroll included). Multi-provider data lives only under additive
+// fields: composed/providers/provider_payloads/all_elements/roots/focuses/
+// all_limitations/provider_limitations/generations/total_nodes_observed/
+// all_complete/any_truncated. Consumers must ignore unknown fields.
 func (s *semanticSnapshot) composedWire() map[string]any {
-	firstProvider := ""
-	firstGeneration := ""
-	if len(s.parts) > 0 {
-		firstProvider = s.parts[0].Provider
-		switch {
-		case s.parts[0].CDP != nil:
-			firstGeneration = s.parts[0].CDP.Generation
-		case s.parts[0].UIA != nil:
-			firstGeneration = s.parts[0].UIA.Generation
-		}
-	}
-	out := map[string]any{
-		"provider":       firstProvider,
-		"generation":     firstGeneration,
-		"composed":       true,
-		"complete":       true,
-		"truncated":      false,
-		"nodes_observed": 0,
-		"providers":      s.providers(),
-		"elements":       []any{},
-	}
-	if len(s.unavailable) > 0 {
-		out["unavailable_providers"] = append([]string(nil), s.unavailable...)
-	}
-	if len(s.skipped) > 0 {
-		out["skipped_providers"] = append([]string(nil), s.skipped...)
+	var out map[string]any
+	switch {
+	case s.parts[0].CDP != nil:
+		out = mapFromWire(s.parts[0].CDP)
+	case s.parts[0].UIA != nil:
+		out = mapFromWire(s.parts[0].UIA)
+	default:
+		out = map[string]any{}
 	}
 
-	complete := len(s.unavailable) == 0 && len(s.skipped) == 0
-	truncated := len(s.skipped) > 0
-	nodes := 0
-	snapshotID := ""
+	providerPayloads := map[string]any{}
 	roots := make([]any, 0, len(s.parts))
 	focuses := make([]any, 0, len(s.parts))
-	elements := make([]any, 0)
+	allElements := make([]any, 0)
 	limitations := []string{}
 	providerLimitations := map[string][]string{}
 	generations := map[string]string{}
+	nodes := 0
+	allComplete := len(s.unavailable) == 0 && len(s.skipped) == 0
+	anyTruncated := len(s.skipped) > 0
 	seenRefs := map[string]bool{}
 	dropped := 0
-	var tabs []cdp.Tab
-	var frames []cdp.Frame
-	var scroll *cdp.Scroll
 
 	for _, part := range s.parts {
 		switch {
 		case part.CDP != nil:
 			snapshot := part.CDP
-			if snapshotID == "" {
-				snapshotID = snapshot.SnapshotID
-			}
-			complete = complete && snapshot.Complete
-			truncated = truncated || snapshot.Truncated
+			providerPayloads["cdp"] = mapFromWire(snapshot)
 			nodes += snapshot.NodesObserved
+			allComplete = allComplete && snapshot.Complete
+			anyTruncated = anyTruncated || snapshot.Truncated
 			if snapshot.Root != nil {
 				roots = append(roots, rootWire("cdp", snapshot.Root.Ref, snapshot.Root.Role, snapshot.Root.Name))
 			}
@@ -237,28 +215,19 @@ func (s *semanticSnapshot) composedWire() map[string]any {
 				if seenRefs[element.Ref] {
 					// Provider-scoped ref namespaces make this impossible, but a
 					// collision is never silently merged: it is dropped and the
-					// truncation flags stay honest.
+					// additive truncation flags stay honest.
 					dropped++
 					continue
 				}
 				seenRefs[element.Ref] = true
 				wire := mapFromWire(element)
 				wire["source"] = "cdp"
-				elements = append(elements, wire)
+				allElements = append(allElements, wire)
 			}
 			if snapshot.Focus != nil {
 				focus := mapFromWire(snapshot.Focus)
 				focus["source"] = "cdp"
 				focuses = append(focuses, focus)
-			}
-			if len(snapshot.Tabs) > 0 {
-				tabs = snapshot.Tabs
-			}
-			if len(snapshot.Frames) > 0 {
-				frames = snapshot.Frames
-			}
-			if snapshot.Scroll != nil {
-				scroll = snapshot.Scroll
 			}
 			limitations = appendUniqueStrings(limitations, snapshot.Limitations...)
 			if len(snapshot.Limitations) > 0 {
@@ -269,12 +238,10 @@ func (s *semanticSnapshot) composedWire() map[string]any {
 			}
 		case part.UIA != nil:
 			snapshot := part.UIA
-			if snapshotID == "" {
-				snapshotID = snapshot.SnapshotID
-			}
-			complete = complete && snapshot.Complete
-			truncated = truncated || snapshot.Truncated
+			providerPayloads["uia"] = mapFromWire(snapshot)
 			nodes += snapshot.NodesObserved
+			allComplete = allComplete && snapshot.Complete
+			anyTruncated = anyTruncated || snapshot.Truncated
 			if snapshot.Root != nil {
 				roots = append(roots, rootWire("uia", snapshot.Root.Ref, snapshot.Root.Role, snapshot.Root.Name))
 			}
@@ -286,7 +253,7 @@ func (s *semanticSnapshot) composedWire() map[string]any {
 				seenRefs[element.Ref] = true
 				wire := mapFromWire(element)
 				wire["source"] = "uia"
-				elements = append(elements, wire)
+				allElements = append(allElements, wire)
 			}
 			if snapshot.Focus != nil {
 				focus := mapFromWire(snapshot.Focus)
@@ -303,30 +270,25 @@ func (s *semanticSnapshot) composedWire() map[string]any {
 		}
 	}
 	if dropped > 0 {
-		truncated = true
-		complete = false
-		if nodes >= dropped {
-			nodes -= dropped
-		}
+		anyTruncated = true
+		allComplete = false
 	}
 
-	if snapshotID != "" {
-		out["snapshot_id"] = snapshotID
-	}
-	out["complete"] = complete
-	out["truncated"] = truncated
-	out["nodes_observed"] = nodes
-	out["elements"] = elements
+	out["composed"] = true
+	out["providers"] = s.providers()
+	out["provider_payloads"] = providerPayloads
+	out["all_elements"] = allElements
+	out["total_nodes_observed"] = nodes
+	out["all_complete"] = allComplete
+	out["any_truncated"] = anyTruncated
 	if len(roots) > 0 {
 		out["roots"] = roots
-		out["root"] = roots[0]
 	}
 	if len(focuses) > 0 {
 		out["focuses"] = focuses
-		out["focus"] = focuses[0]
 	}
 	if len(limitations) > 0 {
-		out["limitations"] = limitations
+		out["all_limitations"] = limitations
 	}
 	if len(providerLimitations) > 0 {
 		out["provider_limitations"] = providerLimitations
@@ -334,14 +296,11 @@ func (s *semanticSnapshot) composedWire() map[string]any {
 	if len(generations) > 0 {
 		out["generations"] = generations
 	}
-	if len(tabs) > 0 {
-		out["tabs"] = tabs
+	if len(s.unavailable) > 0 {
+		out["unavailable_providers"] = append([]string(nil), s.unavailable...)
 	}
-	if len(frames) > 0 {
-		out["frames"] = frames
-	}
-	if scroll != nil {
-		out["scroll"] = scroll
+	if len(s.skipped) > 0 {
+		out["skipped_providers"] = append([]string(nil), s.skipped...)
 	}
 	return out
 }

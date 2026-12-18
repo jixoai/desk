@@ -21,7 +21,7 @@ CDP **只**在命中的 App Profile 的 `observe` 链包含 `"cdp"` 时调用：
 - `options.semantic = "none"` 时即使 Profile 含 `cdp` 也不调用。
 - 像素 Provider 仍是帧源：即使 `observe` 只有 `["cdp"]`，`observe` 仍返回像素帧/窗口/显示器/DPI 元数据；`observers` 为 `["pixel","cdp"]`。
 - 语义层失败（调试端口未开、连接失败、超时、页面无可用 DOM）不阻塞像素观测：HTTP 仍为 `200`，`semantic: null`，`observers` 只含实际成功的 Provider。依赖语义的 CLI 命令（如 `observe.capture mode=ax`）会按现有契约返回 `UNSUPPORTED_CAPABILITY`。
-- 同一 Profile 同时声明 `cdp` 与 `uia` 时按 `docs/cu-provider-composition.md` 组合：两个 Provider 都会在共享语义预算内被调用，结果按 `observe` 声明顺序合并（ref 前缀分别为 `<snapshot_id>:cdp:` 与 `<snapshot_id>:uia:`）；`semantic.provider`/`generation` 保持 v1 语义（首个成功贡献者），新增 `composed:true`/`providers`/`generations`；一个失败只降级该 Provider，全部失败才返回 `semantic:null`，不伪造数据。
+- 同一 Profile 同时声明 `cdp` 与 `uia` 时按 `docs/cu-provider-composition.md` 组合：两个 Provider 都会在共享语义预算内被调用；所有 v1 字段（`provider`/`generation`/`elements`/`nodes_observed`/`complete`/`truncated`/`limitations`/`root`/`focus` 及 `tabs`/`frames`/`scroll`）等于首个成功贡献者，全部贡献者数据只进入 additive `composed:true`/`providers`/`provider_payloads`/`all_elements`/`focuses`/`generations` 等；ref 前缀分别为 `<snapshot_id>:cdp:` 与 `<snapshot_id>:uia:`。一个失败只降级该 Provider，全部失败才返回 `semantic:null`，不伪造数据。
 
 ## 2. Chrome/Edge 调试端口、用户目录与启动方式
 

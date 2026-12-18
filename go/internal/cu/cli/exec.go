@@ -506,12 +506,22 @@ func (s *execSession) observeCapture(fields map[string]json.RawMessage, stdout i
 		detail["elements"] = elements
 	}
 	if semantic != nil {
-		detail["semantic"] = map[string]any{
+		detailSemantic := map[string]any{
 			"provider":       semantic["provider"],
 			"complete":       semantic["complete"],
 			"truncated":      semantic["truncated"],
 			"nodes_observed": semantic["nodes_observed"],
 		}
+		for _, key := range []string{
+			"generation", "composed", "providers", "generations",
+			"provider_limitations", "all_limitations", "total_nodes_observed",
+			"all_complete", "any_truncated",
+		} {
+			if value, exists := semantic[key]; exists {
+				detailSemantic[key] = value
+			}
+		}
+		detail["semantic"] = detailSemantic
 	}
 	return writeReply(stdout, reply, 0)
 }
@@ -742,14 +752,23 @@ func semanticElements(semantic map[string]any) []map[string]any {
 	if semantic == nil {
 		return nil
 	}
+	// Composed observations keep the v1 `elements` field equal to the first
+	// contributor. The adapter additionally exposes all contributors through the
+	// additive `all_elements` list so Keel can see per-element provenance.
 	raw, _ := semantic["elements"].([]any)
+	if boolField(semantic["composed"], false) {
+		if merged, ok := semantic["all_elements"].([]any); ok && len(merged) > 0 {
+			raw = merged
+		}
+	}
+	provider := stringFieldValue(semantic["provider"])
 	elements := make([]map[string]any, 0, len(raw))
 	for index, item := range raw {
 		element, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		elements = append(elements, map[string]any{
+		entry := map[string]any{
 			"index":   index + 1,
 			"ref":     element["ref"],
 			"role":    element["role"],
@@ -758,7 +777,13 @@ func semanticElements(semantic map[string]any) []map[string]any {
 			"bounds":  element["bounds"],
 			"states":  element["states"],
 			"actions": element["actions"],
-		})
+		}
+		if source := stringFieldValue(element["source"]); source != "" {
+			entry["source"] = source
+		} else if provider != "" {
+			entry["source"] = provider
+		}
+		elements = append(elements, entry)
 	}
 	return elements
 }

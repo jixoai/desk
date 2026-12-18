@@ -459,6 +459,22 @@ func chooseBackend(record *snapshotRecord, pinned profile.PinnedProfile, request
 		return "", invalidArgument("unsupported action type " + action.Type)
 	}
 	if requested != "" && requested != "auto" {
+		// Explicit backend requests must also follow the ref's provider. A CDP
+		// ref cannot be attributed to uia_pattern/desk_input, and a UIA ref
+		// cannot be attributed to cdp.
+		if refProvider := refProviderForAction(record, action); refProvider != "" {
+			wanted := semanticBackendForProvider(refProvider)
+			if wanted == "" || requested != wanted {
+				return "", unsupportedCapability("the requested backend cannot express this ref target", refProvider)
+			}
+			if !containsString(pinned.Act, requested) {
+				failure := newAPIError(http.StatusForbidden, "backend_not_allowed", "the requested backend is not in the pinned profile act chain")
+				failure.Details["backend"] = requested
+				failure.Details["provider"] = refProvider
+				return "", failure
+			}
+			return requested, nil
+		}
 		if !containsString(pinned.Act, requested) {
 			failure := newAPIError(http.StatusForbidden, "backend_not_allowed", "the requested backend is not in the pinned profile act chain")
 			failure.Details["backend"] = requested
@@ -509,6 +525,17 @@ func refProviderForAction(record *snapshotRecord, action *actAction) string {
 		return ""
 	}
 	return record.Semantic.providerForRef(action.Target.Ref)
+}
+
+func semanticBackendForProvider(provider string) string {
+	switch provider {
+	case profile.ObserveUIA:
+		return profile.ActUIAPattern
+	case profile.ObserveCDP:
+		return profile.ActCDP
+	default:
+		return ""
+	}
 }
 
 func backendProvider(backend string) string {

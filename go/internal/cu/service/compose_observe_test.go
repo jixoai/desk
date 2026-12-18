@@ -63,6 +63,105 @@ func composeObserveBody(taskID string, options map[string]any) map[string]any {
 	return body
 }
 
+func TestComposeReobserveKeepsOldSnapshotValid(t *testing.T) {
+	s, _, _, _, input := startComposeServer(t)
+	installComposeProfile(t, s, []string{"cdp", "uia"})
+	token := s.token(t)
+	status, first, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+		composeObserveBody("task-reobserve-valid", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, first)
+	}
+	firstID := first["snapshot_id"].(string)
+	firstVersion := int64(first["snapshot_version"].(float64))
+
+	status, second, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+		composeObserveBody("task-reobserve-valid", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+	if status != 200 {
+		t.Fatalf("re-observe = %d %+v", status, second)
+	}
+	secondID := second["snapshot_id"].(string)
+	secondVersion := int64(second["snapshot_version"].(float64))
+
+	// A new observe does not invalidate the old snapshot; it stays usable until
+	// TTL/geometry/generation changes.
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token,
+		actBody(newUUID(), "task-reobserve-valid", "task-reobserve-valid:old", firstID, firstVersion), nil)
+	if status != 200 || receipt["ok"] != true {
+		t.Fatalf("old snapshot act = %d %+v", status, receipt)
+	}
+	status, receipt, _ = s.request(t, http.MethodPost, "/cu/v1/act", token,
+		actBody(newUUID(), "task-reobserve-valid", "task-reobserve-valid:new", secondID, secondVersion), nil)
+	if status != 200 || receipt["ok"] != true {
+		t.Fatalf("new snapshot act = %d %+v", status, receipt)
+	}
+
+	// The old ref namespace is not valid in the new snapshot.
+	body := actBody(newUUID(), "task-reobserve-valid", "task-reobserve-valid:ref", secondID, secondVersion)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": firstID + ":cdp:e1"}
+	status, receipt, _ = s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("old ref on new snapshot = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if details["reason"] != "stale_ref" {
+		t.Fatalf("old ref reason = %+v", details)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 2 {
+		t.Fatalf("clicks = %d", clicks)
+	}
+}
+
+func TestComposeFirstContributorFocusNil(t *testing.T) {
+	s, uiaFake, _, _, _ := startComposeServer(t)
+	uiaFake.mu.Lock()
+	for index := range uiaFake.tree.Nodes {
+		states := make([]string, 0, len(uiaFake.tree.Nodes[index].States))
+		for _, state := range uiaFake.tree.Nodes[index].States {
+			if state != "focused" {
+				states = append(states, state)
+			}
+		}
+		uiaFake.tree.Nodes[index].States = states
+	}
+	uiaFake.mu.Unlock()
+	installComposeProfile(t, s, []string{"uia", "cdp"})
+	token := s.token(t, auth.ScopeObserve)
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+		composeObserveBody("task-focus-nil", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, payload)
+	}
+	semantic, _ := payload["semantic"].(map[string]any)
+	if semantic["provider"] != "uia" || semantic["composed"] != true {
+		t.Fatalf("semantic = %+v", semantic)
+	}
+	if semantic["focus"] != nil {
+		t.Fatalf("v1 focus must stay nil when the first contributor has no focus: %+v", semantic["focus"])
+	}
+	providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+	firstPayload, _ := providerPayloads["uia"].(map[string]any)
+	if firstPayload == nil {
+		t.Fatalf("provider_payloads = %+v", providerPayloads)
+	}
+	if firstPayload["focus"] != nil {
+		t.Fatalf("first contributor payload focus = %+v", firstPayload["focus"])
+	}
+	focuses, _ := semantic["focuses"].([]any)
+	if len(focuses) != 1 {
+		t.Fatalf("additive focuses should contain only the contributing second provider: %+v", focuses)
+	}
+	only, _ := focuses[0].(map[string]any)
+	if only["source"] != "cdp" {
+		t.Fatalf("additive focus attribution = %+v", only)
+	}
+}
+
 func TestComposeNodeBudgetSplitAndSkip(t *testing.T) {
 	t.Run("split", func(t *testing.T) {
 		s, uiaFake, _, _, _ := startComposeServer(t)
@@ -83,8 +182,8 @@ func TestComposeNodeBudgetSplitAndSkip(t *testing.T) {
 			semantic["complete"] != true || semantic["truncated"] != false {
 			t.Fatalf("semantic header = %+v", semantic)
 		}
-		if semantic["nodes_observed"] != float64(7) {
-			t.Fatalf("nodes_observed = %+v", semantic["nodes_observed"])
+		if semantic["nodes_observed"] != float64(4) || semantic["total_nodes_observed"] != float64(7) {
+			t.Fatalf("nodes_observed = %+v / %+v", semantic["nodes_observed"], semantic["total_nodes_observed"])
 		}
 	})
 
@@ -135,9 +234,9 @@ func TestComposeNodeBudgetSplitAndSkip(t *testing.T) {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
-		elements, _ := semantic["elements"].([]any)
+		allElements, _ := semantic["all_elements"].([]any)
 		cdpElements := 0
-		for _, raw := range elements {
+		for _, raw := range allElements {
 			element, _ := raw.(map[string]any)
 			if element["source"] == "cdp" {
 				cdpElements++
@@ -147,8 +246,11 @@ func TestComposeNodeBudgetSplitAndSkip(t *testing.T) {
 		if cdpElements != 3 {
 			t.Fatalf("CDP effective element budget = %d, want 3", cdpElements)
 		}
-		if semantic["truncated"] != true {
-			t.Fatalf("the CDP contributor should be truncated by its budget: %+v", semantic)
+		if semantic["truncated"] != false {
+			t.Fatalf("v1 truncated must remain the first contributor's value: %+v", semantic)
+		}
+		if semantic["any_truncated"] != true {
+			t.Fatalf("the CDP contributor should set any_truncated: %+v", semantic)
 		}
 	})
 }
@@ -176,14 +278,14 @@ func TestComposePartialProviderFailureIsHonest(t *testing.T) {
 		if len(unavailable) != 1 || unavailable[0] != "uia" {
 			t.Fatalf("unavailable_providers = %+v", unavailable)
 		}
-		if semantic["complete"] != false {
-			t.Fatalf("partial semantic must be complete=false: %+v", semantic)
+		if semantic["complete"] != true || semantic["all_complete"] != false {
+			t.Fatalf("v1 complete stays the first contributor's value; all_complete must be false: %+v", semantic)
 		}
-		elements, _ := semantic["elements"].([]any)
-		for _, raw := range elements {
+		allElements, _ := semantic["all_elements"].([]any)
+		for _, raw := range allElements {
 			element, _ := raw.(map[string]any)
 			if element["source"] != "cdp" {
-				t.Fatalf("partial semantic leaked a non-contributor element: %+v", element)
+				t.Fatalf("partial additive data leaked a non-contributor element: %+v", element)
 			}
 		}
 		observers, _ := payload["observers"].([]any)
@@ -210,6 +312,39 @@ func TestComposePartialProviderFailureIsHonest(t *testing.T) {
 		if _, generation := uiaFake.counts(); generation != 0 {
 			t.Fatalf("a non-contributing provider must not be generation-checked: %d", generation)
 		}
+	})
+
+	t.Run("first-declared-fails", func(t *testing.T) {
+		s, uiaFake, _, _, _ := startComposeServer(t)
+		uiaFake.setErr(errors.New("uia failed"))
+		installComposeProfile(t, s, []string{"uia", "cdp"})
+		token := s.token(t, auth.ScopeObserve)
+		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+			composeObserveBody("task-partial-first-declared", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+		if status != 200 {
+			t.Fatalf("observe = %d %+v", status, payload)
+		}
+		semantic, _ := payload["semantic"].(map[string]any)
+		if semantic["provider"] != "cdp" {
+			t.Fatalf("provider must be the first successful contributor, not first declared: %+v", semantic["provider"])
+		}
+		if generation, _ := semantic["generation"].(string); generation == "" {
+			t.Fatalf("generation must follow the first successful contributor: %+v", semantic)
+		}
+		providers, _ := semantic["providers"].([]any)
+		if len(providers) != 1 || providers[0] != "cdp" {
+			t.Fatalf("providers = %+v", providers)
+		}
+		unavailable, _ := semantic["unavailable_providers"].([]any)
+		if len(unavailable) != 1 || unavailable[0] != "uia" {
+			t.Fatalf("unavailable_providers = %+v", unavailable)
+		}
+		providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+		firstPayload, _ := providerPayloads["cdp"].(map[string]any)
+		if firstPayload == nil {
+			t.Fatalf("provider_payloads = %+v", providerPayloads)
+		}
+		assertV1SemanticMatchesFirst(t, semantic, firstPayload)
 	})
 
 	t.Run("cdp-fails", func(t *testing.T) {
@@ -855,6 +990,66 @@ func TestComposeRefBackendAttribution(t *testing.T) {
 			t.Fatalf("uia ref attribution without desk_input = %+v", details)
 		}
 	})
+
+	t.Run("explicit-uia-pattern-for-cdp-ref", func(t *testing.T) {
+		s, _, _, _, _ := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_input", "uia_pattern"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-explicit-uia")
+		body := actBody(newUUID(), "task-ref-explicit-uia", "task-ref-explicit-uia:click", snapshotID, version)
+		body["backend"] = "uia_pattern"
+		action := body["action"].(map[string]any)
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":cdp:e1"}
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "cdp" {
+			t.Fatalf("explicit backend ref attribution = %+v", details)
+		}
+	})
+
+	t.Run("explicit-cdp-for-uia-ref", func(t *testing.T) {
+		s, _, _, _, _ := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_input", "cdp"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-explicit-cdp")
+		body := actBody(newUUID(), "task-ref-explicit-cdp", "task-ref-explicit-cdp:click", snapshotID, version)
+		body["backend"] = "cdp"
+		action := body["action"].(map[string]any)
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":uia:e1"}
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "uia" {
+			t.Fatalf("explicit backend ref attribution = %+v", details)
+		}
+	})
+
+	t.Run("explicit-cdp-not-in-chain-for-cdp-ref", func(t *testing.T) {
+		s, _, _, _, _ := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_input"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-explicit-missing")
+		body := actBody(newUUID(), "task-ref-explicit-missing", "task-ref-explicit-missing:click", snapshotID, version)
+		body["backend"] = "cdp"
+		action := body["action"].(map[string]any)
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":cdp:e1"}
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusForbidden || errorCode(receipt) != "backend_not_allowed" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "cdp" || details["backend"] != "cdp" {
+			t.Fatalf("explicit backend-not-allowed attribution = %+v", details)
+		}
+	})
 }
 
 func TestComposeRefGeometryAndReanchorBehavior(t *testing.T) {
@@ -916,7 +1111,7 @@ func TestComposeRefGeometryAndReanchorBehavior(t *testing.T) {
 
 func TestComposeSnapshotStoreEnforcesSemanticBudget(t *testing.T) {
 	fixed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	store := newSnapshotStore(func() time.Time { return fixed }, 3000)
+	store := newSnapshotStore(func() time.Time { return fixed }, 5000)
 	for index := 0; index < 6; index++ {
 		semantic := newComposedSemantic([]semanticPart{
 			{Provider: "cdp", RefPrefix: "snap-cdp:", CDP: &cdp.Snapshot{
@@ -934,8 +1129,8 @@ func TestComposeSnapshotStoreEnforcesSemanticBudget(t *testing.T) {
 			Semantic:  semantic,
 		})
 	}
-	if store.semanticBytes > 3000 {
-		t.Fatalf("composed semantic bytes = %d, budget 3000", store.semanticBytes)
+	if store.semanticBytes > 5000 {
+		t.Fatalf("composed semantic bytes = %d, budget 5000", store.semanticBytes)
 	}
 	if _, ok := store.get("snap-budget-a"); ok {
 		t.Fatal("the oldest composed snapshot must be evicted")
@@ -1050,14 +1245,14 @@ func TestComposeResponseBudgetTrimsMergedSemantic(t *testing.T) {
 		t.Fatal(err)
 	}
 	semantic, _ := payload["semantic"].(map[string]any)
-	if semantic == nil || semantic["truncated"] != true {
-		t.Fatalf("composed semantic must be trimmed and marked truncated: %+v", semantic)
+	if semantic == nil || semantic["any_truncated"] != true {
+		t.Fatalf("composed semantic must be trimmed and set any_truncated: %+v", semantic)
 	}
 	if semantic["provider"] != "uia" || semantic["composed"] != true {
 		t.Fatalf("semantic provider/composed = %+v", semantic["provider"])
 	}
-	elements, _ := semantic["elements"].([]any)
-	if len(elements) >= 122 {
-		t.Fatalf("composed semantic elements were not trimmed: %d", len(elements))
+	allElements, _ := semantic["all_elements"].([]any)
+	if len(allElements) >= 122 {
+		t.Fatalf("composed all_elements were not trimmed: %d", len(allElements))
 	}
 }

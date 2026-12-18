@@ -484,6 +484,69 @@ func TestObserveCaptureAXRequiresSemantic(t *testing.T) {
 	}
 }
 
+func TestObserveCaptureComposedSemanticPreservesAttribution(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = map[string]any{
+		"ok": true, "snapshot_id": "snap-mixed", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  map[string]any{"mode": "none", "width": 0, "height": 0},
+		"semantic": map[string]any{
+			"provider": "uia", "generation": "uia_g1", "complete": true, "truncated": false, "nodes_observed": 2,
+			"elements": []any{
+				map[string]any{"ref": "snap-mixed:uia:e1", "role": "Edit", "name": "Input", "states": []any{"enabled"}},
+			},
+			"composed":  true,
+			"providers": []any{"uia", "cdp"},
+			"all_elements": []any{
+				map[string]any{"ref": "snap-mixed:uia:e1", "role": "Edit", "name": "Input", "states": []any{"enabled"}, "source": "uia"},
+				map[string]any{"ref": "snap-mixed:cdp:e1", "role": "Button", "name": "Send", "states": []any{"enabled"}, "source": "cdp"},
+			},
+			"generations":          map[string]any{"uia": "uia_g1", "cdp": "cdp_g1"},
+			"provider_limitations": map[string]any{"uia": []any{"password_values_masked"}, "cdp": []any{"file_dialog"}},
+			"all_limitations":      []any{"file_dialog", "password_values_masked"},
+			"total_nodes_observed": 3,
+			"all_complete":         true,
+			"any_truncated":        false,
+		},
+	}
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "ax", "task_id": "task-mixed"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%s", code, stdout)
+	}
+	reply := decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	semantic, _ := detail["semantic"].(map[string]any)
+	if semantic["composed"] != true {
+		t.Fatalf("detail.semantic.composed = %+v", semantic)
+	}
+	providers, _ := semantic["providers"].([]any)
+	if len(providers) != 2 || providers[0] != "uia" || providers[1] != "cdp" {
+		t.Fatalf("detail.semantic.providers = %+v", providers)
+	}
+	generations, _ := semantic["generations"].(map[string]any)
+	if generations["uia"] != "uia_g1" || generations["cdp"] != "cdp_g1" {
+		t.Fatalf("detail.semantic.generations = %+v", generations)
+	}
+	if semantic["provider_limitations"] == nil {
+		t.Fatalf("detail.semantic.provider_limitations = %+v", semantic)
+	}
+	elements, _ := detail["elements"].([]any)
+	if len(elements) != 2 {
+		t.Fatalf("detail.elements = %+v", elements)
+	}
+	sources := map[string]bool{}
+	for _, raw := range elements {
+		element, _ := raw.(map[string]any)
+		source, _ := element["source"].(string)
+		sources[source] = true
+	}
+	if !sources["uia"] || !sources["cdp"] {
+		t.Fatalf("detail.elements sources = %+v", elements)
+	}
+}
+
 func TestObserveCaptureInlineFrameIsNotInlined(t *testing.T) {
 	desk, server := startFakeDesk(t)
 	setAdapterEnv(t, server.URL, desk.token)
