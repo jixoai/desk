@@ -188,6 +188,10 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(staleSnapshot("snapshot_version_mismatch"))
 		return
 	}
+	if failure := s.checkSnapshotGeneration(r.Context(), record); failure != nil {
+		abort(failure)
+		return
+	}
 	if !s.desktop.Available() {
 		abort(backendUnavailable("pixel", "the desktop provider is not available", errors.New("unsupported")))
 		return
@@ -344,6 +348,27 @@ func assignActID(receipt map[string]any, id string) {
 	}
 	receipt["request_id"] = id
 	receipt["action_id"] = id
+}
+
+// checkSnapshotGeneration invalidates a CDP-backed snapshot after navigation or
+// a frame-tree change. A transient CDP failure is not treated as staleness:
+// the 30s snapshot TTL and window geometry checks still apply, and a flaky
+// optional observer must not block the pixel/desk-input path.
+func (s *Server) checkSnapshotGeneration(ctx context.Context, record *snapshotRecord) *apiError {
+	if record == nil || record.CDPHandle == nil || s.cdp == nil {
+		return nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	generation, err := s.cdp.Generation(checkCtx, *record.CDPHandle)
+	if err != nil {
+		s.logger.Warn("CDP snapshot generation check failed", "err", err)
+		return staleSnapshot("semantic_generation_unavailable")
+	}
+	if generation != record.CDPHandle.Generation {
+		return staleSnapshot("semantic_generation_changed")
+	}
+	return nil
 }
 
 func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (profile.PinnedProfile, *apiError) {
@@ -657,7 +682,15 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 		rect := desktop.Rect{X: point.X, Y: point.Y, W: 1, H: 1}
 		return &rect, nil, nil
 	case "ref":
-		return nil, nil, unsupportedCapability("ref targets require a semantic snapshot, which is not available in this slice", "uia")
+		if record.Semantic != nil && record.Semantic.RefPrefix != "" &&
+			!strings.HasPrefix(target.Ref, record.Semantic.RefPrefix) {
+			return nil, nil, staleSnapshot("stale_ref")
+		}
+		provider := "uia"
+		if record.Semantic != nil && record.Semantic.Provider == "cdp" {
+			provider = "cdp"
+		}
+		return nil, nil, unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", provider)
 	default:
 		return nil, nil, invalidArgument("target.kind must be box, bbox or point")
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/idempotency"
@@ -40,6 +41,14 @@ type Config struct {
 	Desktop      desktop.Provider
 	Input        desktop.InputBackend
 	InputMonitor desktop.InputMonitor
+	// CDP configures the read-only browser semantic observer. It is lazy and
+	// is only used when a Profile's observe chain explicitly contains "cdp".
+	CDP cdp.Config
+	// SemanticMemoryBudget bounds the aggregate semantic bytes retained by the
+	// snapshot store. Defaults to 64 MiB and never drops below one snapshot cap.
+	SemanticMemoryBudget int64
+	// MaxObserveResponseBytes bounds the whole observe JSON response.
+	MaxObserveResponseBytes int
 	// DisableInputMonitor is used by tests and headless hosts.
 	DisableInputMonitor bool
 }
@@ -64,11 +73,14 @@ type Server struct {
 	desktop      desktop.Provider
 	input        desktop.InputBackend
 	inputMonitor desktop.InputMonitor
+	cdp          *cdp.Provider
 	snapshots    *snapshotStore
 	frames       *frameStore
 	ownership    *ownershipState
 	actions      *actionRegistry
 	unsubscribe  func()
+
+	maxObserveResponseBytes int
 
 	endpointPath string
 	controlPath  string
@@ -148,6 +160,22 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open profile store: %w", err)
 	}
+	cdpProvider, err := cdp.New(cfg.CDP)
+	if err != nil {
+		return nil, fmt.Errorf("configure CDP provider: %w", err)
+	}
+	semanticBudget := cfg.SemanticMemoryBudget
+	if semanticBudget <= 0 {
+		semanticBudget = defaultSemanticMemoryBudget
+	}
+	if semanticBudget < cdp.DefaultMaxResponseBytes {
+		// A single snapshot is allowed to reach the per-snapshot cap.
+		semanticBudget = cdp.DefaultMaxResponseBytes
+	}
+	maxObserveResponseBytes := cfg.MaxObserveResponseBytes
+	if maxObserveResponseBytes <= 0 {
+		maxObserveResponseBytes = defaultObserveResponseBytes
+	}
 
 	server := &Server{
 		stateDir:     stateDir,
@@ -166,7 +194,8 @@ func New(cfg Config) (*Server, error) {
 		desktop:      cfg.Desktop,
 		input:        cfg.Input,
 		inputMonitor: cfg.InputMonitor,
-		snapshots:    newSnapshotStore(now),
+		cdp:          cdpProvider,
+		snapshots:    newSnapshotStore(now, semanticBudget),
 		frames:       newFrameStore(cudirs.FramesDir(stateDir), now),
 		ownership:    newOwnershipState(),
 		actions:      newActionRegistry(now),
@@ -176,6 +205,8 @@ func New(cfg Config) (*Server, error) {
 		port:         cfg.Port,
 		done:         make(chan struct{}),
 		served:       make(chan error, 1),
+
+		maxObserveResponseBytes: maxObserveResponseBytes,
 	}
 	if server.desktop == nil {
 		server.desktop = desktop.NewProvider()

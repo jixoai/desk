@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -17,9 +18,14 @@ import (
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 )
+
+// cdpObservationTimeout bounds the optional semantic layer without letting it
+// consume the whole observe budget.
+const cdpObservationTimeout = 6 * time.Second
 
 type observeRequest struct {
 	RequestID string          `json:"request_id"`
@@ -159,13 +165,11 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		request.Options = &options
 	}
 
-	frameMode, format, quality, maxEdge, semantic, maxNodes, failure := parseObserveOptions(request.Options)
+	frameMode, format, quality, maxEdge, semanticMode, maxNodes, failure := parseObserveOptions(request.Options)
 	if failure != nil {
 		writeAPIError(w, requestIDValue, failure)
 		return
 	}
-	_ = semantic
-	_ = maxNodes
 
 	if !s.desktop.Available() {
 		writeAPIError(w, requestIDValue, backendUnavailable("pixel", "pixel capture is not available on this platform", errors.New("unsupported")))
@@ -192,10 +196,11 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, requestIDValue, failure)
 		return
 	}
-	if !containsString(snapshotProfile.Observe, profile.ObservePixel) {
+	if !containsString(snapshotProfile.Observe, profile.ObservePixel) &&
+		!containsString(snapshotProfile.Observe, profile.ObserveCDP) {
 		failure := newAPIError(http.StatusBadRequest, "unsupported_capability",
-			"this profile does not allow the pixel observer and no semantic provider is implemented in this slice")
-		failure.Details["provider"] = "pixel"
+			"this profile does not enable the pixel frame source or the CDP observer; the semantic provider is not implemented in this slice")
+		failure.Details["provider"] = "uia"
 		writeAPIError(w, requestIDValue, failure)
 		return
 	}
@@ -212,12 +217,48 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := s.now().UTC()
 	snapshotID, err := newSnapshotID()
 	if err != nil {
 		writeAPIError(w, requestIDValue, internalError("could not allocate a snapshot id"))
 		return
 	}
+
+	observers := []string{profile.ObservePixel}
+	var semantic *cdp.Snapshot
+	var cdpHandle *cdp.Handle
+	if semanticMode == "auto" && containsString(snapshotProfile.Observe, profile.ObserveCDP) && s.cdp != nil {
+		cdpRequest := cdp.Request{
+			SnapshotID: snapshotID,
+			Exe:        target.Exe,
+			Title:      target.Title,
+			CaptureX:   captureBounds.X,
+			CaptureY:   captureBounds.Y,
+			CaptureW:   captureBounds.W,
+			CaptureH:   captureBounds.H,
+			MaxNodes:   maxNodes,
+		}
+		if request.App != nil {
+			cdpRequest.URL = stringValue(request.App.URL)
+			cdpRequest.Domain = stringValue(request.App.Domain)
+		}
+		observeCtx, cancelObserve := context.WithTimeout(r.Context(), cdpObservationTimeout)
+		snapshot, err := s.cdp.Observe(observeCtx, cdpRequest)
+		cancelObserve()
+		if err != nil {
+			// CDP is an optional semantic layer. A closed debug port or a page
+			// without a usable DOM must not hide the pixel observation.
+			s.logger.Warn("CDP semantic observation unavailable", "err", err)
+		} else {
+			semantic = snapshot
+			cdpHandle = snapshot.Handle
+			observers = append(observers, profile.ObserveCDP)
+		}
+	}
+
+	// Capture the pixel frame after the semantic pass so the frame and the DOM
+	// snapshot are as close as possible; the CDP generation check still guards
+	// navigation between observe and act.
+	now := s.now().UTC()
 	frame := noFrameMeta()
 	if frameMode != "none" {
 		captured, err := s.desktop.Capture(captureBounds, desktop.CaptureOptions{
@@ -268,16 +309,18 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(snapshotTTL),
 		Profile:        snapshotProfile,
-		Observers:      []string{profile.ObservePixel},
+		Observers:      observers,
 		Target:         target,
 		TargetIdentity: identity,
 		CaptureBounds:  captureBounds,
 		Monitors:       monitors,
+		Semantic:       semantic,
+		CDPHandle:      cdpHandle,
 	}
 	if frameMode != "none" {
 		record.Frame = frame
 	}
-	s.snapshots.add(record)
+	record.Version = s.snapshots.reserveVersion()
 
 	payload := map[string]any{
 		"ok":               true,
@@ -293,9 +336,18 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		"normalized_space": "capture_bounds",
 		"frame":            frame.wire(),
 		"monitors":         monitorsWire(record.Monitors),
-		"semantic":         nil,
+		"semantic":         semanticWire(record.Semantic),
 	}
-	writeJSON(w, http.StatusOK, payload)
+	responseBody, ok := boundObservePayload(payload, record, s.maxObserveResponseBytes)
+	if !ok {
+		writeAPIError(w, requestIDValue, newAPIError(http.StatusRequestEntityTooLarge, "payload_too_large",
+			"the observe response exceeds the 8 MiB limit even after semantic trimming"))
+		return
+	}
+	// Trim before publishing the record so a concurrent snapshot read never sees
+	// a half-mutated semantic payload.
+	s.snapshots.add(record)
+	writeRawJSON(w, http.StatusOK, responseBody)
 }
 
 func parseObserveOptions(options *observeOptions) (frameMode, format string, quality, maxEdge int, semantic string, maxNodes int, failure *apiError) {
@@ -605,7 +657,7 @@ func (s *Server) handleSnapshotByID(w http.ResponseWriter, r *http.Request, id s
 		"normalized_space": "capture_bounds",
 		"frame":            nil,
 		"monitors":         monitorsWire(record.Monitors),
-		"semantic":         nil,
+		"semantic":         semanticWire(record.Semantic),
 	}
 	if mode == "file" && record.Frame != nil && record.Frame.Mode == "file" {
 		meta, ok := s.frames.get(record.ID)
@@ -617,7 +669,17 @@ func (s *Server) handleSnapshotByID(w http.ResponseWriter, r *http.Request, id s
 			}).wire()
 		}
 	}
-	writeJSON(w, http.StatusOK, payload)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		writeAPIError(w, newUUID(), internalError("encode response"))
+		return
+	}
+	if len(body) > s.maxObserveResponseBytes {
+		writeAPIError(w, newUUID(), newAPIError(http.StatusRequestEntityTooLarge, "payload_too_large",
+			"the snapshot response exceeds the response budget"))
+		return
+	}
+	writeRawJSON(w, http.StatusOK, body)
 }
 
 // authenticateSilent is intentionally absent: every endpoint that needs a
@@ -723,6 +785,115 @@ func containsString(values []string, wanted string) bool {
 		}
 	}
 	return false
+}
+
+func semanticWire(snapshot *cdp.Snapshot) any {
+	if snapshot == nil {
+		return nil
+	}
+	return snapshot
+}
+
+// boundObservePayload enforces the whole response budget. It trims semantic
+// elements/frames/tabs in place and finally drops the semantic payload (and the
+// cdp observer claim) rather than returning a partial JSON document.
+func boundObservePayload(payload map[string]any, record *snapshotRecord, limit int) ([]byte, bool) {
+	if limit <= 0 {
+		limit = defaultObserveResponseBytes
+	}
+	for {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return nil, false
+		}
+		if len(body) <= limit {
+			return body, true
+		}
+		if record.Semantic == nil {
+			return nil, false
+		}
+		if trimSemantic(record.Semantic) {
+			continue
+		}
+		// Nothing left to trim: semantic is not usable within the budget.
+		record.Semantic = nil
+		record.CDPHandle = nil
+		record.Observers = removeString(record.Observers, profile.ObserveCDP)
+		payload["semantic"] = nil
+		payload["observers"] = record.Observers
+	}
+}
+
+func trimSemantic(snapshot *cdp.Snapshot) bool {
+	if snapshot == nil {
+		return false
+	}
+	if len(snapshot.Elements) > 0 {
+		snapshot.Elements = snapshot.Elements[:len(snapshot.Elements)/2]
+		snapshot.Truncated = true
+		snapshot.Complete = false
+		snapshot.NodesObserved = len(snapshot.Elements) + 1
+		if snapshot.Focus != nil && !semanticRefExists(snapshot.Elements, snapshot.Focus.Ref) {
+			snapshot.Focus = nil
+		}
+		return true
+	}
+	if len(snapshot.Frames) > 0 {
+		snapshot.Frames = snapshot.Frames[:len(snapshot.Frames)/2]
+		snapshot.Truncated = true
+		snapshot.Complete = false
+		return true
+	}
+	if len(snapshot.Tabs) > 0 {
+		snapshot.Tabs = snapshot.Tabs[:len(snapshot.Tabs)/2]
+		snapshot.Truncated = true
+		snapshot.Complete = false
+		return true
+	}
+	if snapshot.Scroll != nil {
+		snapshot.Scroll = nil
+		snapshot.Truncated = true
+		snapshot.Complete = false
+		return true
+	}
+	if snapshot.Focus != nil {
+		snapshot.Focus = nil
+		snapshot.Truncated = true
+		snapshot.Complete = false
+		return true
+	}
+	if len(snapshot.Limitations) > 0 {
+		snapshot.Limitations = nil
+		snapshot.Truncated = true
+		snapshot.Complete = false
+		return true
+	}
+	return false
+}
+
+func semanticRefExists(elements []cdp.Element, ref string) bool {
+	for _, element := range elements {
+		if element.Ref == ref {
+			return true
+		}
+	}
+	return false
+}
+
+func removeString(values []string, unwanted string) []string {
+	out := make([]string, 0, len(values))
+	removed := false
+	for _, value := range values {
+		if value == unwanted {
+			removed = true
+			continue
+		}
+		out = append(out, value)
+	}
+	if !removed {
+		return values
+	}
+	return out
 }
 
 func stringValue(value *string) string {

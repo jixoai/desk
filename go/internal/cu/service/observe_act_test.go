@@ -27,6 +27,7 @@ type fakeDesktop struct {
 	captures     int
 	activateFn   func()
 	foregroundFn func() bool
+	onCapture    func()
 }
 
 func newFakeDesktop() *fakeDesktop {
@@ -89,9 +90,13 @@ func (f *fakeDesktop) Capture(rect desktop.Rect, opts desktop.CaptureOptions) (d
 		f.mu.Unlock()
 		return desktop.Image{}, err
 	}
+	hook := f.onCapture
 	version := f.version
 	f.captures++
 	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	pixels := make([]byte, rect.W*rect.H*4)
 	red := byte(version * 37)
 	green := byte(version * 91)
