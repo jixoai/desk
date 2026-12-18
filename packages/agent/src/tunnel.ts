@@ -81,6 +81,16 @@ export class TunnelClient {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
+  /** The engine may be restarted on the same port with a rotated token. */
+  setEnginePort(port: number): void {
+    this.options.enginePort = port;
+  }
+
+  /** A restarted bridge binds a different port; undefined falls back to the engine. */
+  setRtcPort(port: number | undefined): void {
+    this.options.rtcPort = port;
+  }
+
   start(): void {
     this.stopped = false;
     this.connect();

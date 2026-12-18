@@ -71,6 +71,46 @@ export async function ensureEngine(desired: EngineMode, log: Logger): Promise<En
   return launchEngine(desired, log);
 }
 
+export interface ResilientEngineOptions {
+  mode: EngineMode;
+  log: Logger;
+  isStopping: () => boolean;
+  ensure?: (mode: EngineMode, log: Logger) => Promise<EngineHandle>;
+  sleep?: (ms: number) => Promise<void>;
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  /** Attempts per retry cycle. The agent itself stays alive after exhaustion. */
+  maxAttempts?: number;
+}
+
+/**
+ * Acquire an engine without letting a screen-relay failure terminate the agent.
+ *
+ * The CU service is independent of this loop. A bounded number of attempts is
+ * made with exponential backoff; callers keep the agent resident and can retry
+ * the whole cycle later if needed.
+ */
+export async function ensureEngineWithRetry(options: ResilientEngineOptions): Promise<EngineHandle | null> {
+  const ensure = options.ensure ?? ensureEngine;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+  const initialDelayMs = options.initialDelayMs ?? 1_000;
+  const maxDelayMs = options.maxDelayMs ?? 30_000;
+  const maxAttempts = options.maxAttempts ?? 20;
+  let delay = initialDelayMs;
+  for (let attempt = 1; attempt <= maxAttempts && !options.isStopping(); attempt++) {
+    try {
+      return await ensure(options.mode, options.log);
+    } catch (error) {
+      if (options.isStopping()) return null;
+      const message = error instanceof Error ? error.message : String(error);
+      options.log.error(`screen-relay 启动失败（第 ${attempt}/${maxAttempts} 次，CU 服务不受影响）: ${message}；${delay}ms 后重试`);
+      await sleep(delay);
+      delay = Math.min(delay * 2, maxDelayMs);
+    }
+  }
+  return null;
+}
+
 /** Recover only a failed startup of the session already owned by this agent. */
 export async function recoverEngine(engine: EngineHandle, log: Logger, deps = {
   status: screenRelayStatus, start: launchEngine, healthy: screenRelayHealthy,

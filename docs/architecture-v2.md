@@ -193,9 +193,31 @@ agent 启动引擎时默认请求硬件 HEVC：
 - **父进程回收**：与 `desk-rtc` 相同的 stdin 管道看门狗。agent 以管道打开 stdin 拉起
   `desk-cu serve`；agent 退出（包括被强杀）导致 EOF，服务优雅关闭并删除发现文件。
 - **自启动策略**：不安装 Windows session 0 服务（session 0 无法采集桌面或注入输入）。
-  v1 由登录用户的 agent（或用户级登录启动项/计划任务）在交互式会话内拉起并守护；
-  崩溃由 agent 重启，重启时覆盖发现文件。本切片只提供宿主与生命周期，agent 侧的
-  拉起/守护接线属于后续任务。
+  v1 由登录用户的 agent 在交互式会话内拉起并守护。Windows 的用户级登录启动继续由
+  agent 既有安装方式负责（用户级启动项/计划任务），CU 自身不注册任何服务。
+- **agent 接线（`packages/agent/src/cu.ts`）**：`desk up`（后台模式同样走
+  `up --foreground`）在 `claimAgentPid()` 之后、engine 启动之前**并行**拉起
+  `desk-cu serve`；CU 不等待 engine/rtc 就绪，engine/bridge 启动失败或运行中退出只影响
+  各自能力，不会阻止 CU 启动；agent 整体退出时按下文规则一并回收 CU。二进制定位顺序为 `DESK_CU_BIN` → 发布包
+  `bin/<platform>-<arch>/desk-cu[.exe]` → 仓库 `go/bin/desk-cu[.exe]` → `PATH`；
+  设置了 `DESK_CU_BIN` 后不再回退，路径无效即 fail-closed；找不到时只记一条可读
+  warning，`desk` 其余能力照常运行。
+- **崩溃恢复**：每次非预期退出只调度一次重启（从 500ms 起指数退避，上限 30s）；连续 8 次
+  未恢复则置为 disabled、清掉定时器并记 error，不再刷重启。慢启动超过 readiness 超时后
+  后台继续重新发现 endpoint，避免 `baseUrl` 永久为空。重启后由服务自己重写
+  `endpoint.json`；启动或重启前先读取发现文件并做 `health` 探测，健康的既有服务直接接续。
+  `spawn` 的 `ENOENT`/`EACCES`/`EPERM` 等不可恢复错误会停止重启，`EAGAIN` 等瞬态错误继续退避。
+- **退出回收**：只有 agent 自身的 `SIGINT`/`SIGTERM`（含 `desk down`）会回收 CU；engine、
+  bridge 或 relay 隧道的错误都不会触发 CU 回收。agent 先关闭子进程 stdin（服务端优雅退出
+  并删除发现文件），等待宽限后依次 `SIGTERM`、`SIGKILL`，不留下孤儿；agent 被强杀时由 OS
+  关闭 stdin 管道触发同一看门狗。
+- **外部服务所有权**：启动时（或重启前）发现健康 CU 时直接接续，且不把它当作本次运行的
+  子进程：`desk down`/agent 退出不会杀掉它。若接续期间发现另一个 CU 已占用发现文件，本次
+  已拉起的重复子进程会被关闭，避免两边互相覆盖 `endpoint.json`。
+- **日志与凭据**：`desk-cu` 的 stdout/stderr 写入 `<stateDir>/cu/desk-cu.log`，写入前
+  对 Bearer/Basic token、`dcu1_` 密钥、`token=`/`secret=`、`pairing_code=`/`pairing code:`/
+  `配对码：` 以及 Crockford 一次性码做脱敏。子进程环境走白名单，只传路径/临时目录/
+  `DESK_CU_*` 等必要变量，不传 relay/engine token、`lan.key` 或任何 provider key。
 - **状态位置**：CU 可变状态在 `<stateDir>/cu/`（profiles、idempotency、frames、control），
   鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即 `~/.config/fde2e-desk`）。
   `control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机用户可写。
@@ -204,6 +226,10 @@ agent 启动引擎时默认请求硬件 HEVC：
   失败则拒绝启动，避免把虚拟化坐标写进 `capture_bounds`/`monitors` 或用于输入换算。
 - **与 engine 解耦**：服务启动顺序不依赖 engine；engine/bridge 不可用时 `health` 仍然
   可用，像素 Provider 返回 `backend_unavailable`。CU 不经过 viewer/WebRTC 解码回路。
+  engine 启动失败时 agent 与 CU 保持常驻并按退避重试，不会因为 engine 抛错退出；运行中
+  engine 丢失时后台恢复（同端口 `recoverEngine`，失败后重新 `ensureEngine`），隧道连接
+  保留。bridge 退出时以有界退避重建并更新隧道的 `/__rtc/*` 端口；重建失败期间 viewer
+  回退 WebSocket，agent 与 CU 不受影响。
 - **当前切片边界**：已实现 health/meta、配对与 token、Profile API/存储/热更新/审计、
   任务 pin、事件流（window/focus/user_takeover/stop/profile_changed）、本地 stop/resume、
   `observe`（Windows GDI 像素帧 + 窗口/显示器/DPI 元数据 + 快照/帧读取）、`act`

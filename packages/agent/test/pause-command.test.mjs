@@ -70,11 +70,16 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   const results = await Promise.all(children);
   assert.equal(results.filter(result => result.code === 0).length, 1, JSON.stringify(results));
   assert.equal(results.filter(result => result.code === 1).length, 7, JSON.stringify(results));
-  // Windows startup cleanup can include an ACL repair round-trip before the
-  // failed engine exits; await the daemon's eventual PID cleanup instead of a
-  // fixed 1.5s window.
+  // Engine startup failure must not terminate the agent any more: the daemon
+  // stays resident and retries, so its PID remains published until desk down
+  // (SIGTERM) reaps it.
   const pidFile = join(isolated, 'state', 'fde2e-desk', 'agent.pid');
-  for (let attempt = 0; attempt < 300 && existsSync(pidFile); attempt++) await wait(50);
+  for (let attempt = 0; attempt < 100 && !existsSync(pidFile); attempt++) await wait(50);
+  assert.equal(existsSync(pidFile), true, 'daemon PID should stay published while engine retries');
+  await runFile(process.execPath, [fileURLToPath(cliUrl), 'down'], {
+    env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), SCREEN_RELAY_BIN: fakeCli },
+  });
+  for (let attempt = 0; attempt < 200 && existsSync(pidFile); attempt++) await wait(50);
   assert.equal(existsSync(pidFile), false);
 });
 

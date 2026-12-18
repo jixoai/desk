@@ -87,6 +87,9 @@ try {
     ['darwin-arm64', 'desk-rtc'], ['darwin-x64', 'desk-rtc'],
     ['linux-arm64', 'desk-rtc'], ['linux-x64', 'desk-rtc'],
     ['win32-arm64', 'desk-rtc.exe'], ['win32-x64', 'desk-rtc.exe'],
+    ['darwin-arm64', 'desk-cu'], ['darwin-x64', 'desk-cu'],
+    ['linux-arm64', 'desk-cu'], ['linux-x64', 'desk-cu'],
+    ['win32-arm64', 'desk-cu.exe'], ['win32-x64', 'desk-cu.exe'],
   ];
   for (const [target, executable] of supportedTargets) {
     assert.ok(existsSync(join(packageRoot, 'bin', target, executable)), `package is missing ${target}/${executable}`);
@@ -101,6 +104,14 @@ try {
   const rtcName = process.platform === 'win32' ? 'desk-rtc.exe' : 'desk-rtc';
   const rtcBinary = join(packageRoot, 'bin', platform, rtcName);
   console.log(run(process.execPath, [join(root, 'scripts/test-rtc-package.mjs'), rtcBinary, version]));
+
+  // Minimal CU smoke: the binary must start and report its version. Serving
+  // would touch the desktop, which package tests must not do.
+  const cuName = process.platform === 'win32' ? 'desk-cu.exe' : 'desk-cu';
+  const cuBinary = join(packageRoot, 'bin', platform, cuName);
+  const cuVersion = run(cuBinary, ['version']);
+  assert.match(cuVersion, /^\d+\.\d+\.\d+/, `unexpected desk-cu version: ${cuVersion}`);
+  console.log(`desk-cu version: ${cuVersion}`);
 
   const port = await freePort();
   relay = spawn(process.execPath, [join(packageRoot, 'dist', 'desk-relay.js')], {
