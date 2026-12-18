@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/idempotency"
@@ -40,6 +41,9 @@ type Config struct {
 	Desktop      desktop.Provider
 	Input        desktop.InputBackend
 	InputMonitor desktop.InputMonitor
+	// CDP configures the read-only browser semantic observer. It is lazy and
+	// is only used when a Profile's observe chain explicitly contains "cdp".
+	CDP cdp.Config
 	// DisableInputMonitor is used by tests and headless hosts.
 	DisableInputMonitor bool
 }
@@ -64,6 +68,7 @@ type Server struct {
 	desktop      desktop.Provider
 	input        desktop.InputBackend
 	inputMonitor desktop.InputMonitor
+	cdp          *cdp.Provider
 	snapshots    *snapshotStore
 	frames       *frameStore
 	ownership    *ownershipState
@@ -148,6 +153,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open profile store: %w", err)
 	}
+	cdpProvider, err := cdp.New(cfg.CDP)
+	if err != nil {
+		return nil, fmt.Errorf("configure CDP provider: %w", err)
+	}
 
 	server := &Server{
 		stateDir:     stateDir,
@@ -166,6 +175,7 @@ func New(cfg Config) (*Server, error) {
 		desktop:      cfg.Desktop,
 		input:        cfg.Input,
 		inputMonitor: cfg.InputMonitor,
+		cdp:          cdpProvider,
 		snapshots:    newSnapshotStore(now),
 		frames:       newFrameStore(cudirs.FramesDir(stateDir), now),
 		ownership:    newOwnershipState(),

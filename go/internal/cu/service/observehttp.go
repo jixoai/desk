@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -17,9 +18,14 @@ import (
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 )
+
+// cdpObservationTimeout bounds the optional semantic layer without letting it
+// consume the whole observe budget.
+const cdpObservationTimeout = 6 * time.Second
 
 type observeRequest struct {
 	RequestID string          `json:"request_id"`
@@ -159,13 +165,11 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		request.Options = &options
 	}
 
-	frameMode, format, quality, maxEdge, semantic, maxNodes, failure := parseObserveOptions(request.Options)
+	frameMode, format, quality, maxEdge, semanticMode, maxNodes, failure := parseObserveOptions(request.Options)
 	if failure != nil {
 		writeAPIError(w, requestIDValue, failure)
 		return
 	}
-	_ = semantic
-	_ = maxNodes
 
 	if !s.desktop.Available() {
 		writeAPIError(w, requestIDValue, backendUnavailable("pixel", "pixel capture is not available on this platform", errors.New("unsupported")))
@@ -192,10 +196,11 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, requestIDValue, failure)
 		return
 	}
-	if !containsString(snapshotProfile.Observe, profile.ObservePixel) {
+	if !containsString(snapshotProfile.Observe, profile.ObservePixel) &&
+		!containsString(snapshotProfile.Observe, profile.ObserveCDP) {
 		failure := newAPIError(http.StatusBadRequest, "unsupported_capability",
-			"this profile does not allow the pixel observer and no semantic provider is implemented in this slice")
-		failure.Details["provider"] = "pixel"
+			"this profile does not enable the pixel frame source or the CDP observer; the semantic provider is not implemented in this slice")
+		failure.Details["provider"] = "uia"
 		writeAPIError(w, requestIDValue, failure)
 		return
 	}
@@ -263,16 +268,50 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		frame.SHA256 = frameSHA256(captured.Encoded)
 	}
 
+	observers := []string{profile.ObservePixel}
+	var semantic *cdp.Snapshot
+	var cdpHandle *cdp.Handle
+	if semanticMode == "auto" && containsString(snapshotProfile.Observe, profile.ObserveCDP) && s.cdp != nil {
+		cdpRequest := cdp.Request{
+			SnapshotID: snapshotID,
+			Exe:        target.Exe,
+			Title:      target.Title,
+			CaptureX:   captureBounds.X,
+			CaptureY:   captureBounds.Y,
+			CaptureW:   captureBounds.W,
+			CaptureH:   captureBounds.H,
+			MaxNodes:   maxNodes,
+		}
+		if request.App != nil {
+			cdpRequest.URL = stringValue(request.App.URL)
+			cdpRequest.Domain = stringValue(request.App.Domain)
+		}
+		observeCtx, cancelObserve := context.WithTimeout(r.Context(), cdpObservationTimeout)
+		snapshot, err := s.cdp.Observe(observeCtx, cdpRequest)
+		cancelObserve()
+		if err != nil {
+			// CDP is an optional semantic layer. A closed debug port or a page
+			// without a usable DOM must not hide the pixel observation.
+			s.logger.Warn("CDP semantic observation unavailable", "err", err)
+		} else {
+			semantic = snapshot
+			cdpHandle = snapshot.Handle
+			observers = append(observers, profile.ObserveCDP)
+		}
+	}
+
 	record := &snapshotRecord{
 		ID:             snapshotID,
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(snapshotTTL),
 		Profile:        snapshotProfile,
-		Observers:      []string{profile.ObservePixel},
+		Observers:      observers,
 		Target:         target,
 		TargetIdentity: identity,
 		CaptureBounds:  captureBounds,
 		Monitors:       monitors,
+		Semantic:       semantic,
+		CDPHandle:      cdpHandle,
 	}
 	if frameMode != "none" {
 		record.Frame = frame
@@ -293,7 +332,7 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		"normalized_space": "capture_bounds",
 		"frame":            frame.wire(),
 		"monitors":         monitorsWire(record.Monitors),
-		"semantic":         nil,
+		"semantic":         semanticWire(record.Semantic),
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
@@ -605,7 +644,7 @@ func (s *Server) handleSnapshotByID(w http.ResponseWriter, r *http.Request, id s
 		"normalized_space": "capture_bounds",
 		"frame":            nil,
 		"monitors":         monitorsWire(record.Monitors),
-		"semantic":         nil,
+		"semantic":         semanticWire(record.Semantic),
 	}
 	if mode == "file" && record.Frame != nil && record.Frame.Mode == "file" {
 		meta, ok := s.frames.get(record.ID)
@@ -723,6 +762,13 @@ func containsString(values []string, wanted string) bool {
 		}
 	}
 	return false
+}
+
+func semanticWire(snapshot *cdp.Snapshot) any {
+	if snapshot == nil {
+		return nil
+	}
+	return snapshot
 }
 
 func stringValue(value *string) string {

@@ -284,6 +284,8 @@ const CHILD_ENV_KEYS = [
   'DESK_CU_PORT',
   'DESK_CU_ALLOW_ORIGIN',
   'DESK_CU_CONFIG_DIR',
+  'DESK_CU_CDP_ENDPOINT',
+  'DESK_CU_CDP_PORTS',
 ] as const;
 
 export function cuChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

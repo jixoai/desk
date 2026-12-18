@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/secure"
@@ -261,6 +262,8 @@ type snapshotRecord struct {
 	CaptureBounds  desktop.Rect
 	Monitors       []desktop.Monitor
 	Frame          *frameMeta
+	Semantic       *cdp.Snapshot
+	CDPHandle      *cdp.Handle
 }
 
 // snapshotStore keeps snapshots in process memory for the 30 second window.

@@ -232,10 +232,12 @@ agent 启动引擎时默认请求硬件 HEVC：
   回退 WebSocket，agent 与 CU 不受影响。
 - **当前切片边界**：已实现 health/meta、配对与 token、Profile API/存储/热更新/审计、
   任务 pin、事件流（window/focus/user_takeover/stop/profile_changed）、本地 stop/resume、
-  `observe`（Windows GDI 像素帧 + 窗口/显示器/DPI 元数据 + 快照/帧读取）、`act`
-  （desk_input 键鼠/文本/快捷键/滚动/拖拽、before/after、像素/窗口验证、幂等与取消）
-  以及机器级输入所有权。未实现：UIA/CDP Provider、宏引擎、动作后语义验证（`ref`
-  目标），这些返回结构化 `unsupported_capability`，不伪造能力。
+  `observe`（Windows GDI 像素帧 + 窗口/显示器/DPI 元数据 + 快照/帧读取 + CDP 只读 DOM
+  语义快照）、`act`（desk_input 键鼠/文本/快捷键/滚动/拖拽、before/after、像素/窗口验证、
+  幂等与取消）以及机器级输入所有权。CDP 只在浏览器 Profile 显式 `observe:["cdp"]` 时启用，
+  像素仍是帧源；文件对话框/原生弹窗限制见 `docs/cu-cdp-provider.md`。未实现：UIA Provider、
+  CDP 动作后端、动作后语义验证（`ref` 目标），这些返回结构化 `unsupported_capability`，
+  不伪造能力。
 
 ## 4. 仓库结构（Go 重写）
 

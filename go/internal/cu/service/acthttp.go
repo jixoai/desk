@@ -188,6 +188,10 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(staleSnapshot("snapshot_version_mismatch"))
 		return
 	}
+	if failure := s.checkSnapshotGeneration(r.Context(), record); failure != nil {
+		abort(failure)
+		return
+	}
 	if !s.desktop.Available() {
 		abort(backendUnavailable("pixel", "the desktop provider is not available", errors.New("unsupported")))
 		return
@@ -344,6 +348,27 @@ func assignActID(receipt map[string]any, id string) {
 	}
 	receipt["request_id"] = id
 	receipt["action_id"] = id
+}
+
+// checkSnapshotGeneration invalidates a CDP-backed snapshot after navigation or
+// a frame-tree change. A transient CDP failure is not treated as staleness:
+// the 30s snapshot TTL and window geometry checks still apply, and a flaky
+// optional observer must not block the pixel/desk-input path.
+func (s *Server) checkSnapshotGeneration(ctx context.Context, record *snapshotRecord) *apiError {
+	if record == nil || record.CDPHandle == nil || s.cdp == nil {
+		return nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	generation, err := s.cdp.Generation(checkCtx, *record.CDPHandle)
+	if err != nil {
+		s.logger.Warn("CDP snapshot generation check failed; relying on snapshot TTL", "err", err)
+		return nil
+	}
+	if generation != record.CDPHandle.Generation {
+		return staleSnapshot("semantic_generation_changed")
+	}
+	return nil
 }
 
 func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (profile.PinnedProfile, *apiError) {

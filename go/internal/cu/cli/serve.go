@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/service"
 )
@@ -57,6 +58,11 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 
+	cdpConfig, err := cdpConfigFromEnv()
+	if err != nil {
+		fmt.Fprintln(stderr, "desk-cu:", err)
+		return 2
+	}
 	server, err := service.New(service.Config{
 		StateDir:     stateDir,
 		ConfigDir:    configDir,
@@ -64,6 +70,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Logger:       logger,
 		ParentPipe:   stdin,
 		AllowOrigins: os.Getenv("DESK_CU_ALLOW_ORIGIN"),
+		CDP:          cdpConfig,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "desk-cu:", err)
@@ -84,4 +91,29 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// cdpConfigFromEnv reads the optional CDP endpoint overrides. The observer is
+// still gated by the Profile observe chain; this only configures where to look
+// when a Profile explicitly enables it.
+func cdpConfigFromEnv() (cdp.Config, error) {
+	config := cdp.Config{Endpoint: strings.TrimSpace(os.Getenv("DESK_CU_CDP_ENDPOINT"))}
+	raw := strings.TrimSpace(os.Getenv("DESK_CU_CDP_PORTS"))
+	if raw == "" {
+		return config, nil
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' '
+	})
+	for _, field := range fields {
+		port, err := strconv.Atoi(field)
+		if err != nil || port < 1 || port > 65535 {
+			return config, fmt.Errorf("DESK_CU_CDP_PORTS entry %q is not a TCP port", field)
+		}
+		config.Ports = append(config.Ports, port)
+	}
+	if len(config.Ports) == 0 {
+		return config, fmt.Errorf("DESK_CU_CDP_PORTS must list at least one port")
+	}
+	return config, nil
 }
