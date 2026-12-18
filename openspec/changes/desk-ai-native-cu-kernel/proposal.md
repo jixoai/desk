@@ -13,7 +13,7 @@ Owner 2026-12-18 确定：Desk 作为 CU（Computer Use）底座，同时提供�
 - 新增**观测 Provider 体系**：Desk 像素帧源（帧 + 窗口/屏幕/DPI 元数据）供上层/Keel 调模型 Provider 做 grounding；CDP、UIA 作为可配置语义 Provider；不引入 OCR 管线或 OCR fallback。
 - 新增**动作后端与路由**：按 App Profile 配置观测链与动作链；Desk 键鼠/参数化宏、UIA Pattern、CDP 动作可选；动作返回结构化结果、前后观测与验证，支持用户接管/停止与输入释放。
 - 新增**App Capability Profile**：按可执行文件/窗口类/标题/URL 匹配，分别配置 `observe` 与 `act` 链；用户与 AI 可修改并实时生效（新任务立即使用新版本，运行中任务按任务启动时版本固定）；带版本、校验与回滚。
-- 新增**本地 AI-native API**：`observe` / `act` / `events` / Profile 读写；本地配对 token 鉴权、只绑定回环；AI/Keel 不绕浏览器 WebRTC viewer 解码画面。
+- 新增**本地 AI-native API**：`observe` / `act` / `events` / Profile 读写；本地配对 token 鉴权、只绑定回环；AI/Keel 不绕浏览器 WebRTC viewer 解码画面；提供 `computer-adapter/0.1` CLI 适配器供 Keel 现有 `keel.computer-use` sidecar 复用。
 - 明确首期典型配置：微信=像素+Desk 键鼠/宏；浏览器=CDP 观测+Desk 键鼠执行；多数标准应用=UIA 观测+UIA 执行；纯绘制/无 AX 应用=像素+Desk 键鼠/宏。默认未匹配应用走像素+Desk（UIA 必须显式由 Profile 启用）。
 - 明确像素应用默认动作链：Desk 键鼠 → Desk 宏 → UIA（若 Profile 允许）；Profile 可按应用覆盖。
 - 新建参数化宏引擎（仓库当前没有宏执行引擎），不是盲坐标回放。

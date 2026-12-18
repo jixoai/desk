@@ -73,11 +73,11 @@ apps:
     act: [desk_input, desk_macro]
   default:
     observe: [pixel]
-    act: [desk_input, desk_macro, uia_pattern]  # uia 仅当 Profile 显式允许；default 不启用 uia
+    act: [desk_input, desk_macro]  # default 不启用 UIA
 ```
 
 - 匹配优先级：URL/窗口级 > 进程/exe 级 > default。
-- **default 不启用 UIA**：`default.observe=[pixel]`；UIA 只能由具体应用 Profile 显式加入，避免对监听 UIA 的应用自动探测。若 `act` 链写了 `uia_pattern` 但该 Profile 未启用 UIA，则校验拒绝或跳过并记录 trace。
+- **default 不启用 UIA**：`default.observe=[pixel]`、`default.act=[desk_input, desk_macro]`；UIA 只能由具体应用 Profile 显式加入，避免对监听 UIA 的应用自动探测。若 `act` 链写了 `uia_pattern` 但该 Profile 未启用 UIA，则 Profile 保存校验 MUST 拒绝并返回可读错误。
 - Profile 支持版本、更新者（user/AI）、校验与回滚；用户与 AI 可修改，**新任务立即使用新版本**。
 - 运行中任务在**启动时固定 Profile 版本**；新配置只影响新任务。若用户要运行中切换，应停止/重开任务，避免单次动作中途切换后端导致快照不一致。
 - UIA provider 默认不全局探测；对会监听 UIA 的应用，Profile 直接不配置 UIA。
@@ -116,7 +116,7 @@ apps:
 
 - AI/Keel 通过本地 API 直接获取帧/语义快照并提交动作；不从浏览器 viewer 的 WebRTC 视频流解码。
 - 首期新增独立**本地 CU API token/配对码**（不是 engine token、不是 lan.key）：首次启动生成/配对，写入用户级安全存储，支持轮换/撤销/权限范围，只绑定回环；Keel 通过同机配对流程获取。
-- 事件流（SSE/WebSocket）包含窗口切换、焦点变化、用户接管、停止；事件源（WinEventHook/前台窗口轮询等）在实现任务中选定并测试。
+- 事件流定为**本地 SSE**（HTTP 长连接，便于同机 Keel/Agent 消费），包含窗口切换、焦点变化、用户接管、停止；事件源以 **WinEventHook** 为主、前台窗口/焦点轻量轮询为兜底，并在单测/实机测试。
 - AI/Keel 订阅事件；收到 `user_takeover`/`stop` 后必须取消当前 Captain/Team 动作。
 
 ### D7. 宏是参数化配方（本次新建）

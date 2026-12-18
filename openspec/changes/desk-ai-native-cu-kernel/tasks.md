@@ -10,19 +10,20 @@
 
 ## 1. App Capability Profile
 
-- [ ] 1.1 定义 Profile schema（match、observe、act、constraints、fallback、version）与匹配优先级；default 不含 UIA；Owner: agent；Files: `packages/shared/src`、Profile 模块；验收：schema/匹配单测（含 default 不探测 UIA 负向用例）；证据：`test-results/...`
+- [ ] 1.1 定义 Profile schema（match、observe、act、constraints、fallback、version）与匹配优先级；default 不含 UIA；Owner: agent；Files: `packages/shared/src`、Profile 模块；验收：schema/匹配单测（含 default 与具体 Profile 非法 UIA 链被拒、default 不探测 UIA 负向用例）；证据：`test-results/...`
 - [ ] 1.2 实现 Profile 读取/写入/版本/乐观并发/回滚与热更新；任务启动时 pin 版本、新任务用新版本；运行中不切版本；验收：单测覆盖运行中更新不影响旧任务、新任务取新版本
 - [ ] 1.3 提供用户与 AI 可修改的 Profile API/入口；带审计与校验；首期内置微信/浏览器/标准 UIA/无 AX 示例；验收：CRUD/热更新/校验/审计测试
 - [ ] 1.4 存储位置与首期 UI/配置入口定稿并实现（本地配置/数据库）；验收：重启恢复/版本保留
 
 ## 2. 本地 CU 服务与 AI-native API
 
-- [ ] 2.1 定义宿主（建议 Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）
+- [ ] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）
 - [ ] 2.1a 本地 API 配对鉴权：首次生成/配对码、用户级安全存储、只绑回环、轮换/撤销/权限范围、Keel 同机获取流程；验收：鉴权缺失/重放/轮换/跨进程冒用负向测试
-- [ ] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（SSE 或 WS 与事件源定稿）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果
+- [ ] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果
 - [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试
 - [ ] 2.3 AI 直接调用本地 API，不经过 WebRTC viewer/浏览器解码回路；远程 viewer 行为不变；验收：回归测试证明 viewer 不受影响
 - [ ] 2.4 Keel/上层调用路径：Desk observe 提供帧/元数据；Keel 调 Provider 返回归一化 bbox/动作；Desk act 执行并验证；验收：共享 contract 测试
+- [ ] 2.5 实现 `computer-adapter/0.1` CLI 适配器（内部调用本地 CU API）：支持 `exec -`/`status --json`/`grant show|requests|apps --json`、ActionReply 原样透传、截图只留路径；用现有 `keel.computer-use` sidecar 做回归；验收：适配器/ sidecar 回归测试
 
 ## 3. 观测 Provider
 
@@ -45,7 +46,7 @@
 - [ ] 5.2 微信：像素观测 + Desk 键鼠/宏（聊天输入、发送、滚动、高 DPI）
 - [ ] 5.3 标准 UIA 应用（记事本/Office）：UIA 观测 + UIA 执行与失败回退
 - [ ] 5.4 无 AX 纯绘制应用：像素观测 + Desk 键鼠/宏；验证 UIA 完全不探测、坐标/DPI、停止/接管
-- [ ] 5.5 脚本生成 E2E 报告/截图（绑定 commit，覆盖率/负向断言）；回收进程/端口；文档更新（`docs/rtc-bridge.md`、`docs/architecture-v2.md` 等）
+- [ ] 5.5 脚本生成 E2E 报告/截图（绑定 commit，覆盖率/负向断言）；含 `computer-adapter/0.1` 适配器与 Keel 联合验收；回收进程/端口；文档更新（`docs/rtc-bridge.md`、`docs/architecture-v2.md` 等）
 
 ## 6. 审查门禁
 
