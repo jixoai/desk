@@ -1,0 +1,39 @@
+{
+  "engine": {
+    "version": "0.2.0",
+    "binarySha256": "669f935c8b2b7ccf179a60007618c391a1a8e0c0a1768123bc5a4c05d722aa06",
+    "backend": "macos",
+    "port": 60392
+  },
+  "bridge": {
+    "binary": "/Users/kingsword09/Documents/code/ai/desk/release/bin/darwin-arm64/desk-rtc",
+    "port": 60393
+  },
+  "browser": {
+    "state": "connected",
+    "frames": 174,
+    "samples": 6,
+    "liveSamples": 6,
+    "connectedSamples": 6,
+    "pairs": [
+      "host->host"
+    ],
+    "resolutions": [
+      "3840x2160"
+    ],
+    "staleSamples": 0,
+    "stalledSamples": 0,
+    "consoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+  },
+  "artifacts": {
+    "trace": "/tmp/desk-recompiled-engine-rtc-1797599825113/trace.jsonl",
+    "engineLog": "/tmp/desk-recompiled-engine-rtc-1797599825113/engine.log",
+    "bridgeLog": "/tmp/desk-recompiled-engine-rtc-1797599825113/bridge.log"
+  }
+}

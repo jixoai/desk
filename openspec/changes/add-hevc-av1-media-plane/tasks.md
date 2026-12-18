@@ -42,7 +42,7 @@
 ## 6. 传输：保留自研桥，承载 H.265
 
 - [x] 6.1 desk-rtc 抽象 payloader 选择：按协商 codec 注册 H264/H265 并使用对应 payloader
-- [ ] 6.2 验证引擎重编后 RTC 不受影响（重编引擎仍能 WebRTC 出画面）
+- [x] 6.2 验证引擎重编后 RTC 不受影响（重编引擎仍能 WebRTC 出画面；证据见 `docs/verification/desk-recompiled-engine-rtc-2026-12-18.json`）
 - [x] 6.3 记录不引入 libdatachannel 的决策与触发重议条件（ADR-8）
 - [ ] 6.4 回归：输入、剪贴板、光标、ACK 与码率控制在 H.265 链路下正常
 

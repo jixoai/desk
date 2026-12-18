@@ -120,7 +120,9 @@ SafariDriver 拒绝创建会话，要求启用 Safari 的「允许远程自动�
 
 额外核对了 desk 依赖的 npm `screen-relay@0.2.0`。在隔离目录按 macOS backend 重编后，`relay-engine --backend macos --check` 通过，帮助输出只有 `auto`、`x264` 和通用 encoder 名称，没有 `--codec` 选项，编译后端为 `macos`。因此本发布包使用该上游 engine 时会按 agent 的兼容逻辑回退到 H.264，HEVC/AV1 的浏览器证据仍然只代表合成 bridge 回归。机器可读证据见 `verification/screen-relay-020-capability-2026-12-18.json`。这次核对没有读取或修改用户的 screen-relay fork。
 
-OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change 仍保留 Safari/Windows 实测、重新编译 engine 后的 RTC 回归、真实 engine 的 H.265 输入/剪贴板/光标/ACK/码率控制、M6 AV1 硬件编码、fork 包发布和真实 screen-relay HEVC 浏览器画面。合成 bridge/browser 回归没有把这些任务标为完成。
+同一隔离重编 engine 直接接入最终包的 `desk-rtc` 后，Chrome 实测 6/6 个样本为 `rtc-live`、`connected`，分辨率 3840×2160，候选对 `host->host`，stale/stalled 均为零。engine 日志显示本机 4K30 的 VideoToolbox 超预算后回退 x264，所以这项补充证据证明的是“重编 engine 后 RTC/H.264 链路可用”，不是 HEVC 硬编通过。直连 bridge 页面还会请求 relay 才提供的 `/__desk/*` 辅助接口并收到 404，这些请求不影响 offer、视频帧或 trace。证据见 `verification/desk-recompiled-engine-rtc-2026-12-18.json` 和同前缀 trace。
+
+OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change 仍保留 Safari/Windows 实测、真实 engine 的 H.265 输入/剪贴板/光标/ACK/码率控制、M6 AV1 硬件编码、fork 包发布和真实 screen-relay HEVC 浏览器画面。合成 bridge/browser 回归没有把这些任务标为完成。
 
 ## 工作区和环境状态
 
