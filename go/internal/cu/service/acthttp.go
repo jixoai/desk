@@ -210,7 +210,7 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(failure)
 		return
 	}
-	backend, failure := chooseBackend(pinned, request.Backend, request.Action)
+	backend, failure := chooseBackend(record, pinned, request.Backend, request.Action)
 	if failure != nil {
 		abort(failure)
 		return
@@ -358,6 +358,11 @@ func assignActID(receipt map[string]any, id string) {
 	receipt["action_id"] = id
 }
 
+// generationCheckTimeout bounds one contributor's read-only generation
+// re-check. Each contributor gets its own budget so a slow first provider in a
+// composed snapshot cannot starve the later ones.
+const generationCheckTimeout = 2 * time.Second
+
 // checkSnapshotGeneration invalidates a semantic snapshot after navigation
 // (CDP frame-tree change) or a UIA root/tree replacement. Every contributing
 // provider is re-checked in declaration order; a provider that can no longer
@@ -368,39 +373,46 @@ func (s *Server) checkSnapshotGeneration(ctx context.Context, record *snapshotRe
 	if record == nil || len(record.Generations) == 0 {
 		return nil
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
 	for _, generationRef := range record.Generations {
-		provider := generationRef.Provider
-		var (
-			generation string
-			expected   string
-			err        error
-		)
-		switch provider {
-		case profile.ObserveCDP:
-			if s.cdp == nil || generationRef.CDP == nil {
-				return staleSemanticGeneration("semantic_generation_unavailable", provider)
-			}
-			expected = generationRef.CDP.Generation
-			generation, err = s.cdp.Generation(checkCtx, *generationRef.CDP)
-		case profile.ObserveUIA:
-			if s.uia == nil || generationRef.UIA == nil {
-				return staleSemanticGeneration("semantic_generation_unavailable", provider)
-			}
-			expected = generationRef.UIA.Generation
-			generation, err = s.uia.Generation(checkCtx, *generationRef.UIA)
-		default:
-			continue
+		if failure := s.checkOneGeneration(ctx, generationRef); failure != nil {
+			return failure
 		}
-		if err != nil {
-			s.logger.Warn("semantic snapshot generation check failed",
-				"provider", provider, "err", err)
+	}
+	return nil
+}
+
+func (s *Server) checkOneGeneration(ctx context.Context, generationRef semanticGeneration) *apiError {
+	provider := generationRef.Provider
+	checkCtx, cancel := context.WithTimeout(ctx, generationCheckTimeout)
+	defer cancel()
+	var (
+		generation string
+		expected   string
+		err        error
+	)
+	switch provider {
+	case profile.ObserveCDP:
+		if s.cdp == nil || generationRef.CDP == nil {
 			return staleSemanticGeneration("semantic_generation_unavailable", provider)
 		}
-		if generation != expected {
-			return staleSemanticGeneration("semantic_generation_changed", provider)
+		expected = generationRef.CDP.Generation
+		generation, err = s.cdp.Generation(checkCtx, *generationRef.CDP)
+	case profile.ObserveUIA:
+		if s.uia == nil || generationRef.UIA == nil {
+			return staleSemanticGeneration("semantic_generation_unavailable", provider)
 		}
+		expected = generationRef.UIA.Generation
+		generation, err = s.uia.Generation(checkCtx, *generationRef.UIA)
+	default:
+		return nil
+	}
+	if err != nil {
+		s.logger.Warn("semantic snapshot generation check failed",
+			"provider", provider, "err", err)
+		return staleSemanticGeneration("semantic_generation_unavailable", provider)
+	}
+	if generation != expected {
+		return staleSemanticGeneration("semantic_generation_changed", provider)
 	}
 	return nil
 }
@@ -441,7 +453,7 @@ func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (
 	return pinned, nil
 }
 
-func chooseBackend(pinned profile.PinnedProfile, requested string, action *actAction) (string, *apiError) {
+func chooseBackend(record *snapshotRecord, pinned profile.PinnedProfile, requested string, action *actAction) (string, *apiError) {
 	requires := requiredBackend(action.Type)
 	if requires == "" {
 		return "", invalidArgument("unsupported action type " + action.Type)
@@ -456,6 +468,14 @@ func chooseBackend(pinned profile.PinnedProfile, requested string, action *actAc
 			return "", unsupportedCapability("the requested backend cannot express this action", backendProvider(requested))
 		}
 		return requested, nil
+	}
+
+	// A ref target belongs to the semantic provider that minted it. The
+	// semantic action backends are not implemented in this slice, so the
+	// failure is attributed to that provider instead of guessing uia_pattern /
+	// desk_input from the high-level action type.
+	if refProvider := refProviderForAction(record, action); refProvider != "" {
+		return "", unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", refProvider)
 	}
 
 	switch requires {
@@ -482,6 +502,13 @@ func chooseBackend(pinned profile.PinnedProfile, requested string, action *actAc
 	default:
 		return "", unsupportedCapability("no action backend can express this action", requires)
 	}
+}
+
+func refProviderForAction(record *snapshotRecord, action *actAction) string {
+	if record == nil || record.Semantic == nil || action == nil || action.Target == nil || action.Target.Kind != "ref" {
+		return ""
+	}
+	return record.Semantic.providerForRef(action.Target.Ref)
 }
 
 func backendProvider(backend string) string {

@@ -21,7 +21,7 @@ UIA **只**在命中的 App Profile 的 `observe` 链包含 `"uia"` 时调用：
 - `options.semantic = "none"` 时即使 Profile 含 `uia` 也不调用。
 - 像素 Provider 仍是帧源：即使 `observe` 只有 `["uia"]`，`observe` 仍返回像素帧/窗口/显示器/DPI 元数据；`observers` 为 `["pixel","uia"]`。
 - 语义层失败（窗口已关闭、UIPI/提权拒绝、COM/UIA 不可用、超时、Provider 不响应）不阻塞像素观测：HTTP 仍为 `200`，`semantic: null`，`observers` 只含实际成功的 Provider。
-- 同一 Profile 同时声明 `uia` 与 `cdp` 时按 `docs/cu-provider-composition.md` 组合：两个 Provider 都会在共享语义预算内被调用，结果按 `observe` 声明顺序合并（ref 前缀分别为 `<snapshot_id>:uia:` 与 `<snapshot_id>:cdp:`）；一个失败只降级该 Provider，全部失败才返回 `semantic:null`，不伪造数据。
+- 同一 Profile 同时声明 `uia` 与 `cdp` 时按 `docs/cu-provider-composition.md` 组合：两个 Provider 都会在共享语义预算内被调用，结果按 `observe` 声明顺序合并（ref 前缀分别为 `<snapshot_id>:uia:` 与 `<snapshot_id>:cdp:`）；`semantic.provider`/`generation` 保持 v1 语义（首个成功贡献者），新增 `composed:true`/`providers`/`generations`；一个失败只降级该 Provider，全部失败才返回 `semantic:null`，不伪造数据。
 - `GET /cu/v1/meta` 会在 `capabilities.observers` 广告 `uia`（仅 Windows 且实现可用时；静态能力，不初始化 COM、不探测任何 Profile）。
 
 ## 2. COM 线程模型（必须遵守）

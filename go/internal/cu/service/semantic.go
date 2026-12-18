@@ -12,11 +12,10 @@ import (
 // snapshot has exactly one part; a composed snapshot keeps one part per
 // successful provider in observe-chain declaration order.
 type semanticPart struct {
-	Provider   string
-	RefPrefix  string
-	Generation string
-	CDP        *cdp.Snapshot
-	UIA        *uia.Snapshot
+	Provider  string
+	RefPrefix string
+	CDP       *cdp.Snapshot
+	UIA       *uia.Snapshot
 }
 
 // semanticSnapshot is the provider-neutral wrapper stored in a snapshot. It
@@ -42,10 +41,9 @@ func semanticFromCDP(snapshot *cdp.Snapshot) *semanticSnapshot {
 		return nil
 	}
 	return &semanticSnapshot{parts: []semanticPart{{
-		Provider:   "cdp",
-		RefPrefix:  snapshot.RefPrefix,
-		Generation: snapshot.Generation,
-		CDP:        snapshot,
+		Provider:  "cdp",
+		RefPrefix: snapshot.RefPrefix,
+		CDP:       snapshot,
 	}}}
 }
 
@@ -54,10 +52,9 @@ func semanticFromUIA(snapshot *uia.Snapshot) *semanticSnapshot {
 		return nil
 	}
 	return &semanticSnapshot{parts: []semanticPart{{
-		Provider:   "uia",
-		RefPrefix:  snapshot.RefPrefix,
-		Generation: snapshot.Generation,
-		UIA:        snapshot,
+		Provider:  "uia",
+		RefPrefix: snapshot.RefPrefix,
+		UIA:       snapshot,
 	}}}
 }
 
@@ -153,21 +150,6 @@ func (s *semanticSnapshot) providerForRef(ref string) string {
 	return ""
 }
 
-func (s *semanticSnapshot) refExists(ref string) bool {
-	if s == nil {
-		return false
-	}
-	for _, part := range s.parts {
-		if part.CDP != nil && cdpRefExists(part.CDP.Elements, ref) {
-			return true
-		}
-		if part.UIA != nil && uiaRefExists(part.UIA.Elements, ref) {
-			return true
-		}
-	}
-	return false
-}
-
 // trim drops one bounded chunk of semantic data. It trims the last contributing
 // provider first so declaration-order providers keep priority, and returns true
 // when it changed the payload.
@@ -189,12 +171,26 @@ func (s *semanticSnapshot) trim() bool {
 
 // composedWire builds the additive merged shape. The frozen contract's fields
 // remain present (provider/complete/truncated/nodes_observed/root/elements/
-// focus/limitations); mixed observations add providers, unavailable_providers,
-// skipped_providers, roots, focuses, provider_limitations and generations.
-// Consumers must ignore unknown fields.
+// focus/limitations); provider/generation keep their v1 meaning for the first
+// successful contributor, while composed/providers/roots/focuses/
+// provider_limitations/generations are additive extensions. Consumers must
+// ignore unknown fields.
 func (s *semanticSnapshot) composedWire() map[string]any {
+	firstProvider := ""
+	firstGeneration := ""
+	if len(s.parts) > 0 {
+		firstProvider = s.parts[0].Provider
+		switch {
+		case s.parts[0].CDP != nil:
+			firstGeneration = s.parts[0].CDP.Generation
+		case s.parts[0].UIA != nil:
+			firstGeneration = s.parts[0].UIA.Generation
+		}
+	}
 	out := map[string]any{
-		"provider":       "composed",
+		"provider":       firstProvider,
+		"generation":     firstGeneration,
+		"composed":       true,
 		"complete":       true,
 		"truncated":      false,
 		"nodes_observed": 0,

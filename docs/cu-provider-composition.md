@@ -8,7 +8,7 @@
 
 - 只有命中的 App Profile `observe` 链显式声明的语义 Provider 才会被访问。实现先计算声明列表；`default`、微信、未匹配 Profile 或 `observe: ["pixel"]` 的声明列表为空，不会检查 CDP 端点、不会初始化 COM、不会发起任何 CDP HTTP/WebSocket 或 UIA/COM 调用。
 - `options.semantic = "none"` 时不调用任何语义 Provider，即使 Profile 声明了 `cdp`/`uia`。
-- 声明了但当前不可用（例如非 Windows 的 UIA、未配置端点的 CDP）的 Provider 不会被调用；它只出现在 `unavailable_providers`。
+- 声明了但当前不可用（非 Windows 的 UIA、显式禁用发现且未配置端点的 CDP 等）的 Provider 不会被调用；它只出现在 `unavailable_providers`。CDP 在未显式配置端点时仍按默认端口 `9222,9223` 发现，因此“未配置端点”本身不等于不可用。
 - 单 Provider 链（`["pixel","cdp"]` / `["pixel","uia"]`）保持 3.2/3.3 的原有行为：`semantic.provider` 为 `cdp`/`uia`，ref 前缀为 `<snapshot_id>:`，响应结构不变。
 
 ## 2. 组合语义
@@ -33,7 +33,9 @@
 
 ```json
 {
-  "provider": "composed",
+  "provider": "uia",
+  "generation": "uia_18f...",
+  "composed": true,
   "snapshot_id": "snap_...",
   "complete": false,
   "truncated": false,
@@ -69,7 +71,9 @@
 
 字段规则：
 
-- `provider` 固定为 `composed`（组合模式）；单 Provider 保持 `uia`/`cdp`。
+- `provider`：保持 v1 语义，为**第一个成功贡献者**的 Provider（通常即声明顺序第一个成功者），因此混合链仍是 `uia`/`cdp`，不会变成新枚举值。单 Provider 不变。
+- `generation`：保持 v1 语义，为第一个成功贡献者的 generation；各 Provider 的完整集合在 `generations` map 中。
+- `composed`：组合模式标记（additive）；单 Provider 不出现该字段。
 - `providers`：实际贡献的 Provider，按声明顺序。
 - `unavailable_providers`：声明了但失败/不可用的 Provider，按声明顺序；存在时 `complete=false`。
 - `skipped_providers`：被节点预算跳过、未调用的 Provider；存在时 `complete=false`、`truncated=true`。
@@ -115,21 +119,24 @@
 - 任一贡献语义 Provider 报告 generation 变化（CDP frame tree 导航/iframe 增删/重载；UIA 根/一级树替换）。
 - 任一贡献 Provider 在复查时不可用/超时/拒绝访问（无法确认未变化时 fail closed）。
 
-### 3.2 act 前复查
+### 3.2 act 前复查（与实现一致）
 
-`act` 在注入任何输入之前按既有顺序检查：
+`act` 在注入任何输入之前按以下顺序检查：
 
 1. 请求/动作校验 `400`（`invalid_argument` / `unsupported_capability` 等）。
-2. Profile pin/版本/匹配 `409`（`profile_mismatch` 等）；`profile_version_changed` 为 `410`。
+2. 停止/用户接管闸门 `409`（`stopped` / `user_takeover`）。
 3. 快照存在且未过期/未逐出：否则 `410 stale_snapshot`（`snapshot_expired`）。
 4. `snapshot_version` 断言：不符 `410 stale_snapshot`（`snapshot_version_mismatch`）。
 5. **所有贡献语义 Provider 的 generation 复查**（见 3.3）。
-6. ref 命名空间：跨快照/无前缀 `410 stale_snapshot`（`stale_ref`）。
-7. 动作后端路由（`403 backend_not_allowed` / `400 unsupported_capability`）。
-8. 目标窗口几何/前台/输入所有权检查（`geometry_changed` / `window_closed` / `input_denied`）。
-9. 注入、释放、before/after 与验证。
+6. 桌面 Provider 可用性：不可用 `503 backend_unavailable`（`details.provider="pixel"`）。
+7. Profile pin/版本/匹配：`409 profile_mismatch`；pin 版本与快照不一致 `410 stale_snapshot`（`profile_version_changed`）；目标不匹配 pin `409 profile_mismatch`。
+8. ref 命名空间：跨快照/无前缀 `410 stale_snapshot`（`stale_ref`）。
+9. 动作后端路由：显式后端不在链内 `403 backend_not_allowed`；未实现/不匹配 `400 unsupported_capability`。
+10. 宏准备/几何规划：参数错误 `400`。
+11. 输入所有权与目标窗口：用户接管 `409 user_takeover`；窗口关闭 `410 window_closed`；几何变化 `410 geometry_changed`；前台条件不满足 `409 input_denied`。
+12. 注入、释放、before/after 与验证。
 
-错误优先级保持既有契约：`validateAction 400` → `profile 409` → `stale_ref 410` → backend routing。generation/几何/TTL 失效都在注入前返回 `410`，不会点击旧坐标。
+因此实际优先级是：请求/动作 `400` → 停止/接管 `409` → 快照过期/版本 `410` → generation `410` → provider 可用性 `503` → **profile `409`** → **stale_ref `410`** → backend routing。generation/几何/TTL 失效都在注入前返回 `410`，不会点击旧坐标。
 
 ### 3.3 generation 复查规则
 
@@ -142,15 +149,16 @@
 ### 3.4 重锚定（re-anchor）
 
 - 本实现不提供“原地重锚定”或自动刷新：快照失效后必须重新 `observe`，得到新的 `snapshot_id`、新 ref 与新 generation。
-- 新 `observe` 成功后旧快照仍然失效；旧 ref 在新快照中返回 `410 stale_ref`。
-- 窗口布局变化后使用旧快照的 bbox/ref 一律 `410`，不会按旧坐标点击；这正是 spec “不做旧坐标点击”的口径。
+- 新 `observe` **不会**主动使旧快照失效；旧快照仍按契约在 30 秒 TTL、窗口几何/切换或 generation 变化时失效。未被这些条件触发的旧快照在 TTL 内仍可 act。
+- 旧 ref 在新快照中使用会返回 `410 stale_ref`（新快照的 ref 命名空间不含旧前缀）；旧快照自身只有在上述失效条件成立时才拒绝动作。
+- 窗口布局变化后使用旧快照的 bbox/point 目标会在 `prepareForeground` 返回 `410 geometry_changed`，不会按旧坐标点击。**ref 目标**当前会先在 `chooseBackend` 因语义动作后端未实现返回 `400 unsupported_capability`（尚未注入，也不会点击）；因此 ref 场景不承诺 `410`，但同样不会产生输入。
 - 运行中任务固定 Profile 版本；重锚定不跨 Profile 版本，`act` 的 pin 校验仍先于 ref/后端路由。
 
 ## 4. 与旧行为的变化
 
 - 3.3 的混合链“只调用声明顺序第一个语义 Provider”已被本任务替换：现在按声明顺序尝试并合并全部声明的 Provider。
 - 单一 CDP/UIA 与纯像素 Profile 的响应结构、ref 前缀、失效与整定行为不变。
-- `docs/cu-contract.md` 未修改；`semantic` 的 `provider:"composed"`、`providers`、`unavailable_providers`、`skipped_providers`、`roots`、`focuses`、`source`、`provider_limitations`、`generations` 均为 additive 字段。
+- `docs/cu-contract.md` 未修改；混合链的 `provider`/`generation` 仍保持 v1 语义（首个成功贡献者），新增 `composed`、`providers`、`unavailable_providers`、`skipped_providers`、`roots`、`focuses`、`source`、`provider_limitations`、`generations` 等 additive 字段。
 
 ## 5. 验证
 

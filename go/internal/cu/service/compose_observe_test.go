@@ -36,13 +36,18 @@ func startComposeServer(t *testing.T) (*testServer, *fakeServiceUIA, *fakeServic
 
 func installComposeProfile(t *testing.T, s *testServer, observe []string) string {
 	t.Helper()
-	id := "mixed-" + strings.Join(observe, "-")
+	return installComposeProfileWithAct(t, s, observe, []string{"desk_input"})
+}
+
+func installComposeProfileWithAct(t *testing.T, s *testServer, observe, act []string) string {
+	t.Helper()
+	id := "mixed-" + strings.Join(observe, "-") + "-" + strings.Join(act, "-")
 	registry := s.server.Registry()
 	if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
 		ID:      id,
 		Match:   profile.Match{Exe: []string{"chrome.exe"}},
 		Observe: observe,
-		Act:     []string{"desk_input"},
+		Act:     act,
 	}, registry.CurrentRevision(), "test", "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +79,8 @@ func TestComposeNodeBudgetSplitAndSkip(t *testing.T) {
 			t.Fatalf("uia node budget = %d, want 5", request.MaxNodes)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
-		if semantic["provider"] != "composed" || semantic["complete"] != true || semantic["truncated"] != false {
+		if semantic["provider"] != "uia" || semantic["composed"] != true ||
+			semantic["complete"] != true || semantic["truncated"] != false {
 			t.Fatalf("semantic header = %+v", semantic)
 		}
 		if semantic["nodes_observed"] != float64(7) {
@@ -115,6 +121,36 @@ func TestComposeNodeBudgetSplitAndSkip(t *testing.T) {
 			t.Fatalf("nodes_observed = %+v", semantic["nodes_observed"])
 		}
 	})
+
+	t.Run("cdp-effective-budget", func(t *testing.T) {
+		s, _, cdpFake, _, _ := startComposeServer(t)
+		cdpFake.setEvalShape(20, "Submit")
+		installComposeProfile(t, s, []string{"uia", "cdp"})
+		token := s.token(t, auth.ScopeObserve)
+		body := composeObserveBody("task-budget-cdp", map[string]any{
+			"frame": "none", "semantic": "auto", "max_nodes": 9,
+		})
+		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+		if status != 200 {
+			t.Fatalf("observe = %d %+v", status, payload)
+		}
+		semantic, _ := payload["semantic"].(map[string]any)
+		elements, _ := semantic["elements"].([]any)
+		cdpElements := 0
+		for _, raw := range elements {
+			element, _ := raw.(map[string]any)
+			if element["source"] == "cdp" {
+				cdpElements++
+			}
+		}
+		// max_nodes=9 splits 5/4, so CDP may publish at most root + 3 elements.
+		if cdpElements != 3 {
+			t.Fatalf("CDP effective element budget = %d, want 3", cdpElements)
+		}
+		if semantic["truncated"] != true {
+			t.Fatalf("the CDP contributor should be truncated by its budget: %+v", semantic)
+		}
+	})
 }
 
 func TestComposePartialProviderFailureIsHonest(t *testing.T) {
@@ -129,6 +165,9 @@ func TestComposePartialProviderFailureIsHonest(t *testing.T) {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
+		if semantic["provider"] != "cdp" || semantic["composed"] != true {
+			t.Fatalf("partial semantic provider/composed = %+v", semantic)
+		}
 		providers, _ := semantic["providers"].([]any)
 		if len(providers) != 1 || providers[0] != "cdp" {
 			t.Fatalf("providers = %+v", providers)
@@ -168,6 +207,9 @@ func TestComposePartialProviderFailureIsHonest(t *testing.T) {
 		if clicks != 1 {
 			t.Fatalf("clicks = %d", clicks)
 		}
+		if _, generation := uiaFake.counts(); generation != 0 {
+			t.Fatalf("a non-contributing provider must not be generation-checked: %d", generation)
+		}
 	})
 
 	t.Run("cdp-fails", func(t *testing.T) {
@@ -181,6 +223,9 @@ func TestComposePartialProviderFailureIsHonest(t *testing.T) {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
+		if semantic["provider"] != "uia" || semantic["composed"] != true {
+			t.Fatalf("partial semantic provider/composed = %+v", semantic)
+		}
 		providers, _ := semantic["providers"].([]any)
 		if len(providers) != 1 || providers[0] != "uia" {
 			t.Fatalf("providers = %+v", providers)
@@ -312,6 +357,42 @@ func TestComposeGenerationChangesFailClosed(t *testing.T) {
 				t.Fatalf("a stale composed snapshot must not inject input: %d clicks", clicks)
 			}
 		})
+	}
+}
+
+func TestComposeGenerationCheckPerContributorBudget(t *testing.T) {
+	s, uiaFake, cdpFake, _, input := startComposeServer(t)
+	installComposeProfile(t, s, []string{"uia", "cdp"})
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+		composeObserveBody("task-gen-budget", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+
+	// The first contributor intentionally consumes most of a shared 2s budget;
+	// the second contributor must still get its own bounded check.
+	uiaFake.setGenerationDelay(1500 * time.Millisecond)
+	cdpFake.setFrameTreeDelay(1000 * time.Millisecond)
+
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token,
+		actBody(newUUID(), "task-gen-budget", "task-gen-budget:click", snapshotID, version), nil)
+	if status != 200 || receipt["ok"] != true {
+		t.Fatalf("act with slow first contributor = %d %+v", status, receipt)
+	}
+	if _, generation := uiaFake.counts(); generation != 1 {
+		t.Fatalf("UIA generation checks = %d", generation)
+	}
+	if _, _, ws := cdpFake.counts(); ws < 2 {
+		t.Fatalf("CDP generation check should have run after a slow UIA check: ws=%d", ws)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 1 {
+		t.Fatalf("clicks = %d", clicks)
 	}
 }
 
@@ -483,7 +564,7 @@ func TestComposeReobserveAfterGenerationChange(t *testing.T) {
 }
 
 func TestComposeNegativeProvidersAreNeverCalled(t *testing.T) {
-	run := func(t *testing.T, mutate func(*Config), desktopExe, appExe string, options map[string]any, profileObserve []string) (*fakeServiceUIA, *fakeServiceCDP) {
+	run := func(t *testing.T, mutate func(*Config), desktopExe, appExe string, options map[string]any, profileObserve []string) (*testServer, string, map[string]any, *fakeServiceUIA, *fakeServiceCDP) {
 		t.Helper()
 		uiaFake := newFakeServiceUIA()
 		cdpFake := newFakeServiceCDP(t)
@@ -516,62 +597,80 @@ func TestComposeNegativeProvidersAreNeverCalled(t *testing.T) {
 		if options != nil {
 			body["options"] = options
 		}
-		token := s.token(t, auth.ScopeObserve)
+		token := s.token(t)
 		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
 		if status != 200 {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
-		return uiaFake, cdpFake
+		return s, token, payload, uiaFake, cdpFake
+	}
+	act := func(t *testing.T, s *testServer, token, name string, observed map[string]any) {
+		t.Helper()
+		snapshotID := observed["snapshot_id"].(string)
+		version := int64(observed["snapshot_version"].(float64))
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token,
+			actBody(newUUID(), "task-negative-"+name, "task-negative:"+name, snapshotID, version), nil)
+		if status != 200 || receipt["ok"] != true {
+			t.Fatalf("act %s = %d %+v", name, status, receipt)
+		}
+	}
+	assertZero := func(t *testing.T, label string, uiaFake *fakeServiceUIA, cdpFake *fakeServiceCDP) {
+		t.Helper()
+		if observe, generation := uiaFake.counts(); observe != 0 || generation != 0 {
+			t.Fatalf("%s touched UIA: observe=%d generation=%d", label, observe, generation)
+		}
+		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
+			t.Fatalf("%s touched CDP: version=%d list=%d ws=%d", label, version, list, ws)
+		}
 	}
 
 	t.Run("default", func(t *testing.T) {
-		uiaFake, cdpFake := run(t, nil, `C:\Apps\Unknown.exe`, "Unknown.exe", nil, nil)
-		if observe, generation := uiaFake.counts(); observe != 0 || generation != 0 {
-			t.Fatalf("default profile touched UIA: observe=%d generation=%d", observe, generation)
-		}
-		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
-			t.Fatalf("default profile touched CDP: version=%d list=%d ws=%d", version, list, ws)
-		}
+		s, token, observed, uiaFake, cdpFake := run(t, nil, `C:\Apps\Unknown.exe`, "Unknown.exe", nil, nil)
+		assertZero(t, "default observe", uiaFake, cdpFake)
+		act(t, s, token, "default", observed)
+		assertZero(t, "default act", uiaFake, cdpFake)
 	})
 
 	t.Run("wechat", func(t *testing.T) {
-		uiaFake, cdpFake := run(t, nil, `C:\Apps\WeChat.exe`, "WeChat.exe", nil, []string{"pixel"})
-		if observe, generation := uiaFake.counts(); observe != 0 || generation != 0 {
-			t.Fatalf("WeChat profile touched UIA: observe=%d generation=%d", observe, generation)
-		}
-		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
-			t.Fatalf("WeChat profile touched CDP: version=%d list=%d ws=%d", version, list, ws)
-		}
+		s, token, observed, uiaFake, cdpFake := run(t, nil, `C:\Apps\WeChat.exe`, "WeChat.exe", nil, []string{"pixel"})
+		assertZero(t, "WeChat observe", uiaFake, cdpFake)
+		act(t, s, token, "wechat", observed)
+		assertZero(t, "WeChat act", uiaFake, cdpFake)
 	})
 
 	t.Run("semantic-none", func(t *testing.T) {
-		uiaFake, cdpFake := run(t, nil, `C:\Apps\chrome.exe`, "chrome.exe",
+		s, token, observed, uiaFake, cdpFake := run(t, nil, `C:\Apps\chrome.exe`, "chrome.exe",
 			map[string]any{"frame": "none", "semantic": "none"}, []string{"cdp", "uia"})
-		if observe, generation := uiaFake.counts(); observe != 0 || generation != 0 {
-			t.Fatalf("semantic=none touched UIA: observe=%d generation=%d", observe, generation)
-		}
-		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
-			t.Fatalf("semantic=none touched CDP: version=%d list=%d ws=%d", version, list, ws)
-		}
+		assertZero(t, "semantic=none observe", uiaFake, cdpFake)
+		act(t, s, token, "semantic-none", observed)
+		assertZero(t, "semantic=none act", uiaFake, cdpFake)
 	})
 
 	t.Run("only-declared-provider-runs", func(t *testing.T) {
-		uiaFake, cdpFake := run(t, nil, `C:\Apps\chrome.exe`, "chrome.exe", nil, []string{"cdp"})
+		s, token, observed, uiaFake, cdpFake := run(t, nil, `C:\Apps\chrome.exe`, "chrome.exe", nil, []string{"cdp"})
 		if observe, generation := uiaFake.counts(); observe != 0 || generation != 0 {
 			t.Fatalf("CDP-only profile touched UIA: observe=%d generation=%d", observe, generation)
 		}
 		if _, list, _ := cdpFake.counts(); list == 0 {
 			t.Fatal("the declared CDP provider should run")
 		}
+		act(t, s, token, "cdp-only", observed)
+		if observe, generation := uiaFake.counts(); observe != 0 || generation != 0 {
+			t.Fatalf("CDP-only act touched UIA: observe=%d generation=%d", observe, generation)
+		}
 	})
 
 	t.Run("only-uia-declared", func(t *testing.T) {
-		uiaFake, cdpFake := run(t, nil, `C:\Apps\chrome.exe`, "chrome.exe", nil, []string{"uia"})
+		s, token, observed, uiaFake, cdpFake := run(t, nil, `C:\Apps\chrome.exe`, "chrome.exe", nil, []string{"uia"})
 		if observe, _ := uiaFake.counts(); observe == 0 {
 			t.Fatal("the declared UIA provider should run")
 		}
 		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
 			t.Fatalf("UIA-only profile touched CDP: version=%d list=%d ws=%d", version, list, ws)
+		}
+		act(t, s, token, "uia-only", observed)
+		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
+			t.Fatalf("UIA-only act touched CDP: version=%d list=%d ws=%d", version, list, ws)
 		}
 	})
 }
@@ -641,6 +740,180 @@ func TestComposeRefAttributionAndCrossSnapshotStale(t *testing.T) {
 	}
 }
 
+func TestComposeRefBackendAttribution(t *testing.T) {
+	observe := func(t *testing.T, s *testServer, token, task string) (string, int64) {
+		t.Helper()
+		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+			composeObserveBody(task, map[string]any{"frame": "none", "semantic": "auto"}), nil)
+		if status != 200 {
+			t.Fatalf("observe = %d %+v", status, payload)
+		}
+		return payload["snapshot_id"].(string), int64(payload["snapshot_version"].(float64))
+	}
+
+	t.Run("cdp-set-value", func(t *testing.T) {
+		s, _, _, _, input := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_input"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-backend-cdp-set")
+		body := actBody(newUUID(), "task-ref-backend-cdp-set", "task-ref-backend-cdp-set:set", snapshotID, version)
+		action := body["action"].(map[string]any)
+		action["type"] = "set_value"
+		action["text"] = "hello"
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":cdp:e1"}
+		delete(action, "expectation")
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "cdp" {
+			t.Fatalf("cdp ref attribution = %+v", details)
+		}
+		input.mu.Lock()
+		clicks := input.clicks
+		input.mu.Unlock()
+		if clicks != 0 {
+			t.Fatalf("ref attribution failure must not inject input: %d", clicks)
+		}
+
+		// invoke uses the same uia_pattern requirement; attribution must still
+		// follow the CDP ref, not the action type.
+		body = actBody(newUUID(), "task-ref-backend-cdp-set", "task-ref-backend-cdp-set:invoke", snapshotID, version)
+		action = body["action"].(map[string]any)
+		action["type"] = "invoke"
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":cdp:e1"}
+		delete(action, "expectation")
+		status, receipt, _ = s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("invoke act = %d %+v", status, receipt)
+		}
+		errorPayload, _ = receipt["error"].(map[string]any)
+		details, _ = errorPayload["details"].(map[string]any)
+		if details["provider"] != "cdp" {
+			t.Fatalf("cdp invoke ref attribution = %+v", details)
+		}
+	})
+
+	t.Run("cdp-click-without-desk-input", func(t *testing.T) {
+		s, _, _, _, _ := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_macro"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-backend-cdp-click")
+		body := actBody(newUUID(), "task-ref-backend-cdp-click", "task-ref-backend-cdp-click:click", snapshotID, version)
+		action := body["action"].(map[string]any)
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":cdp:e1"}
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "cdp" {
+			t.Fatalf("cdp ref attribution without desk_input = %+v", details)
+		}
+	})
+
+	t.Run("uia-set-value", func(t *testing.T) {
+		s, _, _, _, _ := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_input"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-backend-uia-set")
+		body := actBody(newUUID(), "task-ref-backend-uia-set", "task-ref-backend-uia-set:set", snapshotID, version)
+		action := body["action"].(map[string]any)
+		action["type"] = "set_value"
+		action["text"] = "hello"
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":uia:e1"}
+		delete(action, "expectation")
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "uia" {
+			t.Fatalf("uia ref attribution = %+v", details)
+		}
+	})
+
+	t.Run("uia-click-without-desk-input", func(t *testing.T) {
+		s, _, _, _, _ := startComposeServer(t)
+		installComposeProfileWithAct(t, s, []string{"cdp", "uia"}, []string{"desk_macro"})
+		token := s.token(t)
+		snapshotID, version := observe(t, s, token, "task-ref-backend-uia-click")
+		body := actBody(newUUID(), "task-ref-backend-uia-click", "task-ref-backend-uia-click:click", snapshotID, version)
+		action := body["action"].(map[string]any)
+		action["target"] = map[string]any{"kind": "ref", "ref": snapshotID + ":uia:e1"}
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("act = %d %+v", status, receipt)
+		}
+		errorPayload, _ := receipt["error"].(map[string]any)
+		details, _ := errorPayload["details"].(map[string]any)
+		if details["provider"] != "uia" {
+			t.Fatalf("uia ref attribution without desk_input = %+v", details)
+		}
+	})
+}
+
+func TestComposeRefGeometryAndReanchorBehavior(t *testing.T) {
+	s, _, _, desktop, input := startComposeServer(t)
+	installComposeProfile(t, s, []string{"cdp", "uia"})
+	token := s.token(t)
+	status, first, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+		composeObserveBody("task-ref-geometry", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, first)
+	}
+	firstID := first["snapshot_id"].(string)
+	firstVersion := int64(first["snapshot_version"].(float64))
+
+	desktop.mu.Lock()
+	desktop.window.Bounds.X++
+	desktop.mu.Unlock()
+	body := actBody(newUUID(), "task-ref-geometry", "task-ref-geometry:ref", firstID, firstVersion)
+	action := body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": firstID + ":cdp:e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	// A ref action is rejected by the unimplemented semantic backend before the
+	// geometry gate, so this is a 400 rather than a 410; no input is injected.
+	if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+		t.Fatalf("ref act after geometry change = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if details["provider"] != "cdp" {
+		t.Fatalf("ref attribution after geometry change = %+v", details)
+	}
+
+	status, second, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token,
+		composeObserveBody("task-ref-geometry", map[string]any{"frame": "none", "semantic": "auto"}), nil)
+	if status != 200 {
+		t.Fatalf("re-observe = %d %+v", status, second)
+	}
+	secondID := second["snapshot_id"].(string)
+	secondVersion := int64(second["snapshot_version"].(float64))
+	body = actBody(newUUID(), "task-ref-geometry", "task-ref-geometry:stale", secondID, secondVersion)
+	action = body["action"].(map[string]any)
+	action["target"] = map[string]any{"kind": "ref", "ref": firstID + ":cdp:e1"}
+	status, receipt, _ = s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("old ref on a new snapshot = %d %+v", status, receipt)
+	}
+	errorPayload, _ = receipt["error"].(map[string]any)
+	details, _ = errorPayload["details"].(map[string]any)
+	if details["reason"] != "stale_ref" {
+		t.Fatalf("old ref reason = %+v", details)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("ref-only actions must not inject input: %d", clicks)
+	}
+}
+
 func TestComposeSnapshotStoreEnforcesSemanticBudget(t *testing.T) {
 	fixed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	store := newSnapshotStore(func() time.Time { return fixed }, 3000)
@@ -669,6 +942,70 @@ func TestComposeSnapshotStoreEnforcesSemanticBudget(t *testing.T) {
 	}
 	if _, ok := store.get("snap-budget-f"); !ok {
 		t.Fatal("the newest composed snapshot must be retained")
+	}
+}
+
+func TestComposeResponseBudgetFullDrop(t *testing.T) {
+	uiaSnapshot := &uia.Snapshot{
+		Provider: "uia", SnapshotID: "snap-drop", Complete: true, NodesObserved: 1,
+		Root: &uia.RootNode{Ref: "snap-drop:uia:e0", Role: "window", Name: "Demo"},
+	}
+	cdpSnapshot := &cdp.Snapshot{
+		Provider: "cdp", SnapshotID: "snap-drop", Complete: true, NodesObserved: 1,
+		Root: &cdp.RootNode{Ref: "snap-drop:cdp:e0", Role: "document", Name: "Demo"},
+	}
+	semantic := newComposedSemantic([]semanticPart{
+		{Provider: "uia", RefPrefix: "snap-drop:uia:", UIA: uiaSnapshot},
+		{Provider: "cdp", RefPrefix: "snap-drop:cdp:", CDP: cdpSnapshot},
+	}, nil, nil)
+	record := &snapshotRecord{
+		Observers: []string{"pixel", "uia", "cdp"},
+		Semantic:  semantic,
+		Generations: []semanticGeneration{
+			{Provider: "uia", UIA: uiaSnapshot.Handle},
+			{Provider: "cdp", CDP: cdpSnapshot.Handle},
+		},
+	}
+	payload := map[string]any{
+		"ok":        true,
+		"observers": record.Observers,
+		"semantic":  semanticWire(record.Semantic),
+	}
+	base, err := json.Marshal(map[string]any{"ok": true, "observers": record.Observers, "semantic": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := len(base) + 16
+	body, ok := boundObservePayload(payload, record, limit)
+	if !ok {
+		t.Fatalf("base response should fit the %d-byte limit", limit)
+	}
+	if len(body) > limit {
+		t.Fatalf("response = %d bytes, limit %d", len(body), limit)
+	}
+	decoded := map[string]any{}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["semantic"] != nil {
+		t.Fatalf("semantic should be dropped when it cannot fit: %+v", decoded["semantic"])
+	}
+	observers, _ := decoded["observers"].([]any)
+	if len(observers) != 1 || observers[0] != "pixel" {
+		t.Fatalf("observers = %+v", observers)
+	}
+	if record.Semantic != nil || record.Generations != nil {
+		t.Fatalf("semantic/generations must be cleared after a full drop: %+v %+v", record.Semantic, record.Generations)
+	}
+}
+
+func TestComposeSnapshotStoreDefaultBudget(t *testing.T) {
+	store := newSnapshotStore(func() time.Time { return time.Now() }, 0)
+	if store.semanticBudget != defaultSemanticMemoryBudget {
+		t.Fatalf("default semantic budget = %d, want %d", store.semanticBudget, defaultSemanticMemoryBudget)
+	}
+	if defaultSemanticMemoryBudget != 64<<20 {
+		t.Fatalf("default semantic budget = %d, want 64 MiB", defaultSemanticMemoryBudget)
 	}
 }
 
@@ -716,8 +1053,8 @@ func TestComposeResponseBudgetTrimsMergedSemantic(t *testing.T) {
 	if semantic == nil || semantic["truncated"] != true {
 		t.Fatalf("composed semantic must be trimmed and marked truncated: %+v", semantic)
 	}
-	if semantic["provider"] != "composed" {
-		t.Fatalf("semantic provider = %+v", semantic["provider"])
+	if semantic["provider"] != "uia" || semantic["composed"] != true {
+		t.Fatalf("semantic provider/composed = %+v", semantic["provider"])
 	}
 	elements, _ := semantic["elements"].([]any)
 	if len(elements) >= 122 {

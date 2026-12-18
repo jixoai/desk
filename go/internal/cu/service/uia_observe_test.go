@@ -30,6 +30,7 @@ type fakeServiceUIA struct {
 	err             error
 	generation      string
 	generationErr   error
+	generationDelay time.Duration
 	observeCalls    int
 	generationCalls int
 	lastRequest     uia.Request
@@ -56,7 +57,19 @@ func (f *fakeServiceUIA) Observe(_ context.Context, req uia.Request) (*uia.Tree,
 	return f.tree, nil
 }
 
-func (f *fakeServiceUIA) Generation(_ context.Context, _ uia.Handle) (string, error) {
+func (f *fakeServiceUIA) Generation(ctx context.Context, _ uia.Handle) (string, error) {
+	f.mu.Lock()
+	delay := f.generationDelay
+	f.mu.Unlock()
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.generationCalls++
@@ -87,6 +100,12 @@ func (f *fakeServiceUIA) setGeneration(generation string) {
 func (f *fakeServiceUIA) setGenerationErr(err error) {
 	f.mu.Lock()
 	f.generationErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceUIA) setGenerationDelay(delay time.Duration) {
+	f.mu.Lock()
+	f.generationDelay = delay
 	f.mu.Unlock()
 }
 
@@ -814,8 +833,11 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
-		if semantic["provider"] != "composed" {
-			t.Fatalf("semantic provider = %+v", semantic)
+		if semantic["provider"] != "uia" || semantic["composed"] != true {
+			t.Fatalf("semantic provider/composed = %+v", semantic)
+		}
+		if semantic["generation"] != "uia_g1" {
+			t.Fatalf("v1 generation must keep the first contributor generation: %+v", semantic["generation"])
 		}
 		providers, _ := semantic["providers"].([]any)
 		if len(providers) != 2 || providers[0] != "uia" || providers[1] != "cdp" {
@@ -850,6 +872,47 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 		tabs, _ := semantic["tabs"].([]any)
 		if len(tabs) != 1 {
 			t.Fatalf("tabs = %+v", tabs)
+		}
+		root, _ := semantic["root"].(map[string]any)
+		if root["source"] != "uia" {
+			t.Fatalf("root attribution = %+v", root)
+		}
+		focus, _ := semantic["focus"].(map[string]any)
+		if focus["source"] != "uia" {
+			t.Fatalf("focus attribution = %+v", focus)
+		}
+		focuses, _ := semantic["focuses"].([]any)
+		if len(focuses) != 2 {
+			t.Fatalf("focuses = %+v", focuses)
+		}
+		frames, _ := semantic["frames"].([]any)
+		if len(frames) != 2 {
+			t.Fatalf("frames = %+v", frames)
+		}
+		if semantic["scroll"] == nil {
+			t.Fatal("composed semantic must preserve the CDP scroll metrics")
+		}
+		limitations, _ := semantic["limitations"].([]any)
+		hasFileDialog := false
+		hasSecureDesktop := false
+		for _, raw := range limitations {
+			switch raw {
+			case "file_dialog":
+				hasFileDialog = true
+			case "secure_desktop":
+				hasSecureDesktop = true
+			}
+		}
+		if !hasFileDialog || !hasSecureDesktop {
+			t.Fatalf("merged limitations = %+v", limitations)
+		}
+		providerLimitations, _ := semantic["provider_limitations"].(map[string]any)
+		if providerLimitations["cdp"] == nil || providerLimitations["uia"] == nil {
+			t.Fatalf("provider_limitations = %+v", providerLimitations)
+		}
+		generations, _ := semantic["generations"].(map[string]any)
+		if generations["cdp"] == nil || generations["uia"] == nil {
+			t.Fatalf("generations = %+v", generations)
 		}
 		observers, _ := payload["observers"].([]any)
 		if len(observers) != 3 || observers[0] != "pixel" || observers[1] != "uia" || observers[2] != "cdp" {
@@ -893,8 +956,11 @@ func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
-		if semantic["provider"] != "composed" {
-			t.Fatalf("semantic provider = %+v", semantic)
+		if semantic["provider"] != "cdp" || semantic["composed"] != true {
+			t.Fatalf("semantic provider/composed = %+v", semantic)
+		}
+		if generation, _ := semantic["generation"].(string); generation == "" {
+			t.Fatalf("v1 generation must be the first contributor generation: %+v", semantic["generation"])
 		}
 		providers, _ := semantic["providers"].([]any)
 		if len(providers) != 2 || providers[0] != "cdp" || providers[1] != "uia" {

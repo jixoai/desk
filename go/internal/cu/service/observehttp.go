@@ -564,9 +564,6 @@ func appMatchesWindow(app observeApp, window desktop.Window) bool {
 	return true
 }
 
-// firstSemanticObserver was replaced by full observe-chain composition in
-// declared order (see observeSemanticProviders).
-
 func clipRect(rect, bounds desktop.Rect) desktop.Rect {
 	x1 := rect.X
 	if bounds.X > x1 {

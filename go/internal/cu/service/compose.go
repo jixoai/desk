@@ -70,17 +70,15 @@ func (r semanticObservation) snapshot() *semanticPart {
 	switch {
 	case r.cdp != nil:
 		return &semanticPart{
-			Provider:   profile.ObserveCDP,
-			RefPrefix:  r.cdp.RefPrefix,
-			Generation: r.cdp.Generation,
-			CDP:        r.cdp,
+			Provider:  profile.ObserveCDP,
+			RefPrefix: r.cdp.RefPrefix,
+			CDP:       r.cdp,
 		}
 	case r.uia != nil:
 		return &semanticPart{
-			Provider:   profile.ObserveUIA,
-			RefPrefix:  r.uia.RefPrefix,
-			Generation: r.uia.Generation,
-			UIA:        r.uia,
+			Provider:  profile.ObserveUIA,
+			RefPrefix: r.uia.RefPrefix,
+			UIA:       r.uia,
 		}
 	default:
 		return nil
