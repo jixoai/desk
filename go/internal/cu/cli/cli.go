@@ -37,6 +37,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runIdempotency(args[1:], stdout, stderr)
 	case "profile":
 		return runProfile(args[1:], stdout, stderr)
+	case "exec":
+		return runExec(args[1:], stdin, stdout, stderr)
+	case "grant":
+		return runGrant(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintln(stdout, DefaultVersion)
 		return 0
@@ -61,6 +65,8 @@ usage:
   desk-cu status [--json]
   desk-cu stop
   desk-cu resume
+  desk-cu exec -            (computer-adapter/0.1: one command object on stdin)
+  desk-cu grant show|requests|apps --json
   desk-cu pair [--for NAME] [--scopes a,b] [--ttl SECONDS] [--json]
   desk-cu token list|rotate [ID]|revoke ID [--json]
   desk-cu idempotency reset [--json]
