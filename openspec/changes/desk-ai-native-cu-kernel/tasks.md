@@ -12,14 +12,14 @@
 
 - [x] 1.1 定义 Profile schema（match、observe、act、constraints、fallback、version）与匹配优先级；default 不含 UIA；Owner: agent；Files: `packages/shared/src`、Profile 模块；验收：schema/匹配单测（含 default 与具体 Profile 非法 UIA 链被拒、default 不探测 UIA 负向用例）；证据：PR #6（squash `4fabb03`），`pnpm --filter @fde2e/desk-shared test` 54 passed；P2 见 jixoai/desk#7
 - [x] 1.2 实现 Profile 读取/写入/版本/乐观并发/回滚与热更新；任务启动时 pin 版本、新任务用新版本；运行中不切版本；验收：单测覆盖运行中更新不影响旧任务、新任务取新版本（含 remove→re-add version 单调/tombstone、reload changedIds 内容比较）；证据：PR #6（squash `4fabb03`），54 passed；P2 见 jixoai/desk#7
-- [ ] 1.3 提供用户与 AI 可修改的 Profile API/入口；带审计与校验；首期内置微信/浏览器/标准 UIA/无 AX 示例；验收：CRUD/热更新/校验/审计测试
-- [ ] 1.4 存储位置与首期 UI/配置入口定稿并实现（本地配置/数据库）；验收：重启恢复/版本保留
+- [x] 1.3 提供用户与 AI 可修改的 Profile API/入口；带审计与校验；首期内置微信/浏览器/标准 UIA/无 AX 示例；验收：CRUD/热更新/校验/审计测试；证据：PR #9（squash `ce42836`，head `d875833`），`desk-cu` Go Profile API/校验/4 示例/CLI 管理入口、Go 单测通过；P2 见 jixoai/desk#10
+- [x] 1.4 存储位置与首期 UI/配置入口定稿并实现（本地配置/数据库）；验收：重启恢复/版本保留；证据：PR #9，`<stateDir>/cu/` 原子 JSON 存储/版本/history/tombstone/重启恢复；首期配置入口为 CLI（Web UI 未做，列为后续）；P2 见 jixoai/desk#10
 
 ## 2. 本地 CU 服务与 AI-native API
 
-- [ ] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）
-- [ ] 2.1a 本地 API 配对鉴权：首次生成/配对码、用户级安全存储、只绑回环、轮换/撤销/权限范围、Keel 同机获取流程；验收：鉴权缺失/重放/轮换/跨进程冒用负向测试
-- [ ] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果
+- [ ] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）；进展：PR #9 已落地 Go 宿主/回环/endpoint/health/stdin EOF 回收/文档统一并测试；仍缺 Node agent 自动拉起/守护/打包接线
+- [x] 2.1a 本地 API 配对鉴权：首次生成/配对码、用户级安全存储、只绑回环、轮换/撤销/权限范围、Keel 同机获取流程；验收：鉴权缺失/重放/轮换/跨进程冒用负向测试；证据：PR #9（squash `ce42836`，head `d875833`），Crockford 一次性码/TTL/限速/SHA-256 摘要/scope/rotate/revoke/SSE 关闭与 Go 测试通过；P2 见 jixoai/desk#10
+- [ ] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果；进展：PR #9 已落地 events SSE（hello/profile_changed/stop/error）与 Profile 读写；observe/act/snapshots/frames/窗口事件待实现
 - [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试
 - [ ] 2.3 AI 直接调用本地 API，不经过 WebRTC viewer/浏览器解码回路；远程 viewer 行为不变；验收：回归测试证明 viewer 不受影响
 - [ ] 2.4 Keel/上层调用路径：Desk observe 提供帧/元数据；Keel 调 Provider 返回归一化 bbox/动作；Desk act 执行并验证；验收：共享 contract 测试
