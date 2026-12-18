@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import { TunnelClient } from '../dist/tunnel.js';
@@ -57,7 +58,7 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   chmodSync(fakeCli, 0o755);
   const cliUrl = new URL('../dist/cli.js', import.meta.url);
   const children = Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliUrl.pathname, 'up', '-d', '--port', '19080'], {
+    const child = spawn(process.execPath, [fileURLToPath(cliUrl), 'up', '-d', '--port', '19080'], {
       env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), SCREEN_RELAY_BIN: fakeCli },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
