@@ -213,16 +213,16 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Normalize semantics against the same rectangle the pixel provider
-	// captures. Capture clips to the virtual desktop, so an offscreen or
-	// partially offscreen window must be clipped here first; otherwise UIA
-	// bounds would use a different basis than the returned frame (the PR #18
-	// follow-up). The post-capture guard below re-checks the invariant.
+	// captures. Capture clips to the virtual desktop, so a partially offscreen
+	// window must be clipped here first; otherwise UIA bounds would use a
+	// different basis than the returned frame (the PR #18 follow-up). A fully
+	// offscreen target keeps its original bounds (frame=none keeps the previous
+	// behavior; a frame request still fails in capture like before). The
+	// post-capture guard below re-checks the invariant.
 	if virtual := s.desktop.VirtualBounds(); !virtual.Empty() {
-		captureBounds = clipRect(captureBounds, virtual)
-	}
-	if captureBounds.Empty() {
-		writeAPIError(w, requestIDValue, targetNotFound("the target window is outside the virtual desktop"))
-		return
+		if clipped := clipRect(captureBounds, virtual); !clipped.Empty() {
+			captureBounds = clipped
+		}
 	}
 
 	monitors, err := s.desktop.Monitors()

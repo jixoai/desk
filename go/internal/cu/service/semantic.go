@@ -70,10 +70,14 @@ func (s *semanticSnapshot) size() int64 {
 // refs prevent a ref from another observe call from resolving.
 func (s *semanticSnapshot) acceptsRef(ref string) bool {
 	if s == nil {
+		// No semantic payload: resolveTarget reports unsupported_capability.
+		// There is no snapshot-scoped namespace to validate.
 		return true
 	}
 	if s.RefPrefix == "" {
-		return true
+		// A semantic payload without a snapshot prefix cannot prove which
+		// observe call minted the ref. Fail closed.
+		return false
 	}
 	return len(ref) >= len(s.RefPrefix) && ref[:len(s.RefPrefix)] == s.RefPrefix
 }

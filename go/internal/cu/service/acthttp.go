@@ -192,6 +192,12 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(failure)
 		return
 	}
+	// Validate the ref namespace before backend routing: an unimplemented
+	// backend must not turn a stale cross-snapshot ref into a generic 400.
+	if failure := semanticRefFailure(record, request.Action); failure != nil {
+		abort(failure)
+		return
+	}
 	if !s.desktop.Available() {
 		abort(backendUnavailable("pixel", "the desktop provider is not available", errors.New("unsupported")))
 		return
@@ -715,6 +721,16 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 	default:
 		return nil, nil, invalidArgument("target.kind must be box, bbox or point")
 	}
+}
+
+func semanticRefFailure(record *snapshotRecord, action *actAction) *apiError {
+	if record == nil || record.Semantic == nil || action == nil || action.Target == nil || action.Target.Kind != "ref" {
+		return nil
+	}
+	if !record.Semantic.acceptsRef(action.Target.Ref) {
+		return staleSnapshot("stale_ref")
+	}
+	return nil
 }
 
 func resolvePoint(record *snapshotRecord, point *actPoint) (desktop.Point, *apiError) {

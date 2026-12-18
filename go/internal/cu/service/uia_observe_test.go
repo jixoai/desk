@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/uia"
@@ -668,4 +669,170 @@ func TestSnapshotStoreEnforcesUIASemanticBudget(t *testing.T) {
 	if _, ok := store.get("snap-11"); !ok {
 		t.Fatal("newest UIA snapshot must be retained")
 	}
+}
+
+func TestActStaleRefPrecedesUnimplementedUIABackend(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, input := startUIAServer(t, fake, nil)
+	registry := s.server.Registry()
+	if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
+		ID:      "notepad-uia-pattern",
+		Match:   profile.Match{Exe: []string{"notepad.exe"}},
+		Observe: []string{"uia"},
+		Act:     []string{"uia_pattern"},
+	}, registry.CurrentRevision(), "test", "", false); err != nil {
+		t.Fatal(err)
+	}
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-order"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	body := actBody("8c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-uia-order", "task-uia-order:step-1:set", snapshotID, version)
+	action := body["action"].(map[string]any)
+	action["type"] = "set_value"
+	action["text"] = "hello"
+	action["target"] = map[string]any{"kind": "ref", "ref": "snap_other:e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	details, _ := errorPayload["details"].(map[string]any)
+	if errorPayload["code"] != "stale_snapshot" || details["reason"] != "stale_ref" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+	input.mu.Lock()
+	clicks := input.clicks
+	input.mu.Unlock()
+	if clicks != 0 {
+		t.Fatalf("stale ref must not inject input: %d clicks", clicks)
+	}
+}
+
+func TestSemanticSnapshotAcceptsRefFailsClosedWithoutPrefix(t *testing.T) {
+	snapshot := &semanticSnapshot{Provider: "uia"}
+	if snapshot.acceptsRef("e1") {
+		t.Fatal("an empty ref prefix must not accept refs")
+	}
+	if snapshot.acceptsRef("snap_test:e1") {
+		t.Fatal("an empty ref prefix must not accept any ref")
+	}
+	if !(*semanticSnapshot)(nil).acceptsRef("e1") {
+		t.Fatal("a nil semantic payload is handled as unsupported by resolveTarget")
+	}
+}
+
+func TestObserveFullyOffscreenTargetKeepsPriorBehavior(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, windowDesktop, _ := startUIAServer(t, fake, nil)
+	windowDesktop.mu.Lock()
+	windowDesktop.window.Exe = `C:\Apps\Random.exe`
+	windowDesktop.window.Title = "Offscreen"
+	windowDesktop.window.Bounds = desktop.Rect{X: 3000, Y: 3000, W: 400, H: 300}
+	windowDesktop.mu.Unlock()
+	token := s.token(t, auth.ScopeObserve)
+
+	body := observeUIABody("task-offscreen-none")
+	body["app"] = map[string]any{"exe": "Random.exe"}
+	body["options"] = map[string]any{"frame": "none", "semantic": "none"}
+	status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != 200 {
+		t.Fatalf("frame=none observe = %d %+v", status, payload)
+	}
+	capture, _ := payload["capture_bounds"].(map[string]any)
+	if capture["x"] != float64(3000) || capture["y"] != float64(3000) ||
+		capture["w"] != float64(400) || capture["h"] != float64(300) {
+		t.Fatalf("fully offscreen frame=none capture_bounds = %+v", capture)
+	}
+
+	body = observeUIABody("task-offscreen-file")
+	body["app"] = map[string]any{"exe": "Random.exe"}
+	status, payload, _ = s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+	if status != http.StatusServiceUnavailable || errorCode(payload) != "backend_unavailable" {
+		t.Fatalf("fully offscreen frame capture = %d %+v", status, payload)
+	}
+}
+
+func TestObserveMixedSemanticChainUsesOnlyFirstDeclared(t *testing.T) {
+	t.Run("uia-first", func(t *testing.T) {
+		uiaFake := newFakeServiceUIA()
+		cdpFake := newFakeServiceCDP(t)
+		windowDesktop := newFakeDesktop()
+		windowDesktop.window.Exe = `C:\Apps\notepad.exe`
+		input := newFakeInput(windowDesktop)
+		s := startTestServer(t, func(config *Config) {
+			config.Desktop = windowDesktop
+			config.Input = input
+			config.UIA = uia.Config{Source: uiaFake}
+			config.CDP = cdp.Config{Endpoint: cdpFake.endpoint()}
+		})
+		registry := s.server.Registry()
+		if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
+			ID:      "mixed-uia-first",
+			Match:   profile.Match{Exe: []string{"notepad.exe"}},
+			Observe: []string{"uia", "cdp"},
+			Act:     []string{"desk_input"},
+		}, registry.CurrentRevision(), "test", "", false); err != nil {
+			t.Fatal(err)
+		}
+		token := s.token(t, auth.ScopeObserve)
+		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-mixed-uia"), nil)
+		if status != 200 {
+			t.Fatalf("observe = %d %+v", status, payload)
+		}
+		semantic, _ := payload["semantic"].(map[string]any)
+		if semantic["provider"] != "uia" {
+			t.Fatalf("semantic provider = %+v", semantic)
+		}
+		if observe, _ := uiaFake.counts(); observe != 1 {
+			t.Fatalf("UIA calls = %d", observe)
+		}
+		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
+			t.Fatalf("CDP must not be probed after uia: version=%d list=%d ws=%d", version, list, ws)
+		}
+	})
+
+	t.Run("cdp-first", func(t *testing.T) {
+		uiaFake := newFakeServiceUIA()
+		cdpFake := newFakeServiceCDP(t)
+		windowDesktop := newFakeDesktop()
+		windowDesktop.window.Exe = `C:\Apps\chrome.exe`
+		windowDesktop.window.Title = "Example App - Chrome"
+		input := newFakeInput(windowDesktop)
+		s := startTestServer(t, func(config *Config) {
+			config.Desktop = windowDesktop
+			config.Input = input
+			config.UIA = uia.Config{Source: uiaFake}
+			config.CDP = cdp.Config{Endpoint: cdpFake.endpoint()}
+		})
+		registry := s.server.Registry()
+		if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
+			ID:      "mixed-cdp-first",
+			Match:   profile.Match{Exe: []string{"chrome.exe"}},
+			Observe: []string{"cdp", "uia"},
+			Act:     []string{"desk_input"},
+		}, registry.CurrentRevision(), "test", "", false); err != nil {
+			t.Fatal(err)
+		}
+		token := s.token(t, auth.ScopeObserve)
+		body := observeUIABody("task-mixed-cdp")
+		body["app"] = map[string]any{"exe": "chrome.exe"}
+		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
+		if status != 200 {
+			t.Fatalf("observe = %d %+v", status, payload)
+		}
+		semantic, _ := payload["semantic"].(map[string]any)
+		if semantic["provider"] != "cdp" {
+			t.Fatalf("semantic provider = %+v", semantic)
+		}
+		if observe, _ := uiaFake.counts(); observe != 0 {
+			t.Fatalf("UIA must not run after cdp: calls=%d", observe)
+		}
+		if _, list, _ := cdpFake.counts(); list == 0 {
+			t.Fatal("CDP should have been used")
+		}
+	})
 }

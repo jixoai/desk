@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"runtime"
@@ -64,21 +65,13 @@ func (*windowsSource) Observe(ctx context.Context, req Request) (*Tree, error) {
 	}
 	defer walker.release()
 
-	cache, err := automation.createCacheRequest()
+	cache, err := buildCache(automation)
 	if err != nil {
 		return nil, err
 	}
 	defer cache.release()
-	for _, property := range cachedProperties {
-		if err := cache.addProperty(property); err != nil {
-			return nil, err
-		}
-	}
-	if err := cache.setFullMode(); err != nil {
-		return nil, err
-	}
 
-	generation, err := generationOf(ctx, root, walker)
+	generation, err := generationOf(ctx, root, walker, &cache)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +120,32 @@ func (*windowsSource) Generation(ctx context.Context, handle Handle) (string, er
 		return "", err
 	}
 	defer walker.release()
-	return generationOf(ctx, root, walker)
+	cache, err := buildCache(automation)
+	if err != nil {
+		return "", err
+	}
+	defer cache.release()
+	return generationOf(ctx, root, walker, &cache)
+}
+
+// buildCache creates the read-only property cache used for element and
+// generation reads.
+func buildCache(automation automation) (cacheRequest, error) {
+	cache, err := automation.createCacheRequest()
+	if err != nil {
+		return cacheRequest{}, err
+	}
+	for _, property := range cachedProperties {
+		if err := cache.addProperty(property); err != nil {
+			cache.release()
+			return cacheRequest{}, err
+		}
+	}
+	if err := cache.setFullMode(); err != nil {
+		cache.release()
+		return cacheRequest{}, err
+	}
+	return cache, nil
 }
 
 // cachedProperties are read through one cache request per element so the
@@ -135,6 +153,7 @@ func (*windowsSource) Generation(ctx context.Context, handle Handle) (string, er
 // deliberately not cached: sensitive/password values are read only after the
 // password flag is known to be false, and never for password fields.
 var cachedProperties = []int32{
+	propBoundingRectangle,
 	propControlType,
 	propName,
 	propHasKeyboardFocus,
@@ -168,10 +187,24 @@ func readNode(e element, cached bool) Node {
 	node.Name = e.stringProperty(propName, cached)
 	node.AutomationID = e.stringProperty(propAutomationID, cached)
 	node.ClassName = e.stringProperty(propClassName, cached)
-	node.Bounds = e.boundingRect()
+	if cached {
+		node.Bounds = e.cachedBounds()
+	} else {
+		node.Bounds = e.boundingRect()
+	}
 	node.Sensitive = e.boolProperty(propIsPassword, cached)
 
-	readOnly := e.boolProperty(propIsReadOnly, cached)
+	valueAvailable := e.boolProperty(propIsValuePatternAvailable, cached)
+	// ValueIsReadOnly has a default of TRUE even when no Value pattern exists, so
+	// it is only meaningful when the pattern is available.
+	readOnly := valueAvailable && e.boolProperty(propIsReadOnly, cached)
+	selectionAvailable := e.boolProperty(propIsSelectionItemAvailable, cached)
+	toggleAvailable := e.boolProperty(propIsTogglePatternAvailable, cached)
+	expandAvailable := e.boolProperty(propIsExpandCollapseAvailable, cached)
+	scrollAvailable := e.boolProperty(propIsScrollPatternAvailable, cached)
+	scrollItemAvailable := e.boolProperty(propIsScrollItemAvailable, cached)
+	invokeAvailable := e.boolProperty(propIsInvokePatternAvailable, cached)
+
 	if e.boolProperty(propIsEnabled, cached) {
 		node.States = append(node.States, "enabled")
 	} else {
@@ -183,27 +216,31 @@ func readNode(e element, cached bool) Node {
 	if e.boolProperty(propHasKeyboardFocus, cached) {
 		node.States = append(node.States, "focused")
 	}
-	if e.boolProperty(propSelectionItemIsSelected, cached) {
+	if selectionAvailable && e.boolProperty(propSelectionItemIsSelected, cached) {
 		node.States = append(node.States, "selected")
 	}
-	if state, ok := e.intProperty(propToggleState, cached); ok {
-		switch state {
-		case 0:
-			node.States = append(node.States, "unchecked")
-		case 1:
-			node.States = append(node.States, "checked")
-		case 2:
-			node.States = append(node.States, "mixed")
+	if toggleAvailable {
+		if state, ok := e.intProperty(propToggleState, cached); ok {
+			switch state {
+			case 0:
+				node.States = append(node.States, "unchecked")
+			case 1:
+				node.States = append(node.States, "checked")
+			case 2:
+				node.States = append(node.States, "mixed")
+			}
 		}
 	}
-	if state, ok := e.intProperty(propExpandCollapseState, cached); ok {
-		switch state {
-		case 0:
-			node.States = append(node.States, "collapsed")
-		case 1:
-			node.States = append(node.States, "expanded")
-		case 2:
-			node.States = append(node.States, "partially_expanded")
+	if expandAvailable {
+		if state, ok := e.intProperty(propExpandCollapseState, cached); ok {
+			switch state {
+			case 0:
+				node.States = append(node.States, "collapsed")
+			case 1:
+				node.States = append(node.States, "expanded")
+			case 2:
+				node.States = append(node.States, "partially_expanded")
+			}
 		}
 	}
 	if readOnly {
@@ -217,29 +254,31 @@ func readNode(e element, cached bool) Node {
 	}
 	if node.Sensitive {
 		node.States = append(node.States, "sensitive")
-	} else if value := e.stringProperty(propValueValue, false); value != "" {
-		node.Value = &value
+	} else if valueAvailable {
+		if value := e.stringProperty(propValueValue, false); value != "" {
+			node.Value = &value
+		}
 	}
 
-	if e.boolProperty(propIsInvokePatternAvailable, cached) {
+	if invokeAvailable {
 		node.Actions = append(node.Actions, "invoke")
 	}
-	if e.boolProperty(propIsValuePatternAvailable, cached) && !readOnly {
+	if valueAvailable && !readOnly {
 		node.Actions = append(node.Actions, "set_value")
 	}
-	if e.boolProperty(propIsSelectionItemAvailable, cached) {
+	if selectionAvailable {
 		node.Actions = append(node.Actions, "select")
 	}
-	if e.boolProperty(propIsTogglePatternAvailable, cached) {
+	if toggleAvailable {
 		node.Actions = append(node.Actions, "toggle")
 	}
-	if e.boolProperty(propIsExpandCollapseAvailable, cached) {
+	if expandAvailable {
 		node.Actions = append(node.Actions, "expand_collapse")
 	}
-	if e.boolProperty(propIsScrollPatternAvailable, cached) {
+	if scrollAvailable {
 		node.Actions = append(node.Actions, "scroll")
 	}
-	if e.boolProperty(propIsScrollItemAvailable, cached) {
+	if scrollItemAvailable {
 		node.Actions = append(node.Actions, "scroll_into_view")
 	}
 	return node
@@ -259,6 +298,13 @@ func collectNodes(ctx context.Context, walker treeWalker, cache cacheRequest, ro
 		}
 		child, err := walker.firstChild(parent, &cache)
 		if err != nil {
+			if errors.Is(err, ErrNoTarget) {
+				// An element became unavailable between the parent read and the
+				// child walk; skip that subtree instead of failing the whole
+				// observation.
+				errorCount++
+				return nil
+			}
 			return err
 		}
 		for child.valid() {
@@ -291,6 +337,11 @@ func collectNodes(ctx context.Context, walker treeWalker, cache cacheRequest, ro
 			next, nextErr := walker.nextSibling(child, &cache)
 			child.release()
 			if nextErr != nil {
+				if errors.Is(nextErr, ErrNoTarget) {
+					// The sibling chain disappeared; keep what was observed.
+					errorCount++
+					break
+				}
 				return nextErr
 			}
 			child = next
@@ -304,11 +355,16 @@ func collectNodes(ctx context.Context, walker treeWalker, cache cacheRequest, ro
 // generationOf builds a bounded root signature: the root properties plus up to
 // maxGenerationChildren direct children. A root/window replacement or a
 // first-level tree change alters the signature without walking the whole tree.
-func generationOf(ctx context.Context, root element, walker treeWalker) (string, error) {
+func generationOf(ctx context.Context, root element, walker treeWalker, cache *cacheRequest) (string, error) {
 	digest := sha256.New()
-	writeSignature(digest, root)
-	child, err := walker.firstChild(root, nil)
+	writeSignature(digest, root, false)
+	child, err := walker.firstChild(root, cache)
 	if err != nil {
+		if errors.Is(err, ErrNoTarget) {
+			// A vanished child makes the signature less precise but does not make
+			// the whole observation unusable.
+			return "uia_" + hex.EncodeToString(digest.Sum(nil))[:24], nil
+		}
 		return "", err
 	}
 	count := 0
@@ -317,10 +373,13 @@ func generationOf(ctx context.Context, root element, walker treeWalker) (string,
 			child.release()
 			return "", err
 		}
-		writeSignature(digest, child)
-		next, nextErr := walker.nextSibling(child, nil)
+		writeSignature(digest, child, true)
+		next, nextErr := walker.nextSibling(child, cache)
 		child.release()
 		if nextErr != nil {
+			if errors.Is(nextErr, ErrNoTarget) {
+				break
+			}
 			return "", nextErr
 		}
 		child = next
@@ -332,13 +391,13 @@ func generationOf(ctx context.Context, root element, walker treeWalker) (string,
 	return "uia_" + hex.EncodeToString(digest.Sum(nil))[:24], nil
 }
 
-func writeSignature(digest hash.Hash, e element) {
-	controlType, _ := e.intProperty(propControlType, false)
+func writeSignature(digest hash.Hash, e element, cached bool) {
+	controlType, _ := e.intProperty(propControlType, cached)
 	_, _ = fmt.Fprintf(digest, "%d\x00%s\x00%s\x00%s\x00%s\x00",
 		controlType,
-		e.stringProperty(propName, false),
-		e.stringProperty(propAutomationID, false),
-		e.stringProperty(propClassName, false),
+		e.stringProperty(propName, cached),
+		e.stringProperty(propAutomationID, cached),
+		e.stringProperty(propClassName, cached),
 		e.runtimeID(),
 	)
 }

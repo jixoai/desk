@@ -44,8 +44,8 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 
 ## 4. 只读遍历与"actions"的来源
 
-- 使用 **Control View TreeWalker** 做有界深度优先遍历（最多 `max_nodes-1` 个元素、深度 ≤64），每个元素用一次 `IUIAutomationCacheRequest` 读取标量属性。
-- 只读属性：ControlType、Name、AutomationId、ClassName、IsEnabled、IsKeyboardFocusable、HasKeyboardFocus、IsPassword、IsOffscreen、IsRequiredForForm、SelectionItem.IsSelected、Value.IsReadOnly、ToggleState、ExpandCollapseState，以及各 Pattern 的 `Is...PatternAvailable`。
+- 使用 **Control View TreeWalker** 做有界深度优先遍历（最多 `max_nodes-1` 个元素、深度 ≤64），每个元素用一次 `IUIAutomationCacheRequest` 读取标量与 `BoundingRectangle` 缓存属性；只在 `IsValuePatternAvailable` 为真且非密码字段时读取一次 `ValueValue`。
+- 只读属性：ControlType、Name、AutomationId、ClassName、BoundingRectangle、IsEnabled、IsKeyboardFocusable、HasKeyboardFocus、IsPassword、IsOffscreen、IsRequiredForForm、SelectionItem.IsSelected、Value.IsReadOnly、ToggleState、ExpandCollapseState，以及各 Pattern 的 `Is...PatternAvailable`。`ValueIsReadOnly` 只在 Value Pattern 可用时采信；ToggleState/ExpandCollapseState/SelectionItem.IsSelected 只在对应 Pattern 可用时采信，避免默认值被误报为 `readonly`/`mixed`/`selected`。
 - **不调用任何 Pattern**（无 `Invoke`/`SetValue`/`SetFocus`/`Toggle`/`ExpandCollapse`/`Scroll`），**不订阅 UIA 事件**（无 StructureChanged/FocusChanged/PropertyChanged），**不调用 `SetFocus`**。
 - `actions[]` 仅由 Pattern 可用性推导，是**能力描述**，不是本期可执行动作：`invoke`、`set_value`、`select`、`toggle`、`expand_collapse`、`scroll`、`scroll_into_view`。引用 `ref` 的 `act` 在本期仍返回 `400 unsupported_capability`（`details.provider="uia"`）；Pattern 执行属于任务 4.3。
 - ControlType 映射为稳定小写 role（`window`/`pane`/`document`/`edit`/`button`/`checkbox`/`combobox`/`list`/`list_item`/`tab`/`tab_item`/`tree`/`tree_item`/`table`/`data_item`/`menu`/`menu_item`/`text`/`hyperlink`/`image`/`slider`/`spinner`/`progress_bar`/`scroll_bar`/`tooltip`/`separator`/`title_bar`/`status_bar`/`tool_bar`/`header`/`header_item`/`calendar`/`split_button`/`thumb`/`app_bar`/`semantic_zoom`/`custom` 等）；未知类型为 `custom`。
@@ -84,12 +84,12 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 
 - `ref` 是不透明字符串，当前带快照前缀（`<snapshot_id>:e3`）；跨快照使用返回 `410 stale_snapshot`（`details.reason="stale_ref"`）。同一快照的 `GET /snapshots/{id}` 返回相同 ref。
 - `bounds` 统一为相对 `capture_bounds` 的 `normalized_0_1`。UIA 的 `CurrentBoundingRectangle` 是物理像素；Provider 用与帧完全相同的捕获矩形换算，不引入第二套坐标基准。
-- **捕获基准一致性**：`observe` 在语义观测前先把目标窗口矩形与虚拟桌面求交（与像素 Provider 的裁剪逻辑一致）。窗口部分/全部移出屏幕时，`capture_bounds`、像素帧和语义 bounds 使用同一个裁剪后的矩形；若像素 Provider 返回的矩形与语义基准不一致，服务丢弃语义而不是发布错误坐标（PR #18 follow-up）。
+- **捕获基准一致性**：`observe` 在语义观测前先把目标窗口矩形与虚拟桌面求交（与像素 Provider 的裁剪逻辑一致）。部分移出屏幕时，`capture_bounds`、像素帧和语义 bounds 使用同一个裁剪后的矩形；若像素 Provider 返回的矩形与语义基准不一致，服务丢弃语义而不是发布错误坐标（PR #18 follow-up）。完全移出屏幕时保留原窗口矩形（保持既有 `frame=none` 行为；请求帧时像素采集仍按原逻辑返回 `backend_unavailable`），不做 404 改写。
 - DPI：`desk-cu serve` 启动时已启用 PerMonitorV2；UIA 在该进程内返回物理像素。若宿主未启用 DPI awareness，Windows 可能返回虚拟化坐标，因此宿主必须先调用现有 `desktop.SetDPIAwareness()`（`desk-cu serve` 已这样做）。
 - `states[]` 由只读属性推导：`enabled`/`disabled`、`focusable`、`focused`、`selected`、`checked`/`unchecked`/`mixed`、`expanded`/`collapsed`/`partially_expanded`、`readonly`、`required`、`offscreen`、`sensitive`。
 - **密码/敏感字段**：`IUIAutomationElement::IsPassword` 为真时，Provider **不读取** `ValueValue`，输出的 `value` 恒为 `null`，`states` 含 `sensitive`。即使注入的 tree source 误带 value，Provider 也会剥离。`name`/`automation_id` 保留可访问名称/标识，不包含输入的值。
 - `offscreen`：UIA `IsOffscreen` 为真、矩形为空/哨兵值（最小化窗口常见）或元素与 `capture_bounds` 无交集时，`bounds` 为 `null` 并标记 `offscreen`；不做坐标猜测。与 `capture_bounds` 部分相交时，bounds 裁剪到可见部分。
-- `complete=false` / `truncated=true` 表示节点/深度/载荷预算被截断，或部分元素属性读取失败；已观察部分仍可用，不伪造未观察节点。
+- `complete=false` 表示语义不完整：预算截断、元素属性读取失败或部分子树不可用；`truncated=true` 只表示达到节点/深度/载荷预算。两者可同时为真。已观察部分仍可用，不伪造未观察节点。
 - `focus` 取第一个带 `focused` state 的元素；没有时若根元素聚焦则指向根 ref。
 - UIA 没有 CDP 的 frame/tab 概念：本期 `semantic` 不返回 `frames`/`tabs`/`scroll`，也不承诺滚动位置；需要滚动时重新 `observe`。
 - `limitations` 固定说明 UIA 看不到/不做的能力（见第 8 节）。
@@ -101,7 +101,8 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 - `act` 引用 UIA 快照时，服务会只读重查一次根签名：
   - generation 变化 → `410 stale_snapshot`（`details.reason = "semantic_generation_changed"`），不注入输入；
   - 重查失败（窗口关闭、提权拒绝、COM/UIA 不可用、超时）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`），同样不注入输入；无法确认未变化时 fail closed。
-- generation 复查不遍历整棵树、不读取值、不调用 Pattern。
+- generation 复查不遍历整棵树、不读取值、不调用 Pattern；根与一级子元素的属性通过缓存请求读取。
+- ref 命名空间在 backend 路由之前校验：跨快照/无快照前缀的 ref 先返回 `410 stale_ref`，不会被“UIA 动作后端未实现”的 `400` 掩盖。语义快照存在但 `RefPrefix` 为空时 fail closed（拒绝任何 ref）。
 
 ## 7. 有界负载、超时与错误映射
 
@@ -112,6 +113,8 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 - 语义总内存：snapshot store 默认最多保留 64 MiB 语义载荷（CDP/UIA 共用），超出时按最旧快照逐出。
 - 超时：Provider 默认 5s，服务侧再包 6s；超时返回内部 `ErrTimeout`，`observe` 仍以像素路径成功。
 - 错误为类型化 error，服务只记录日志并降级：`ErrUnavailable`（COM/UIA 不可用）、`ErrAccessDenied`（UIPI/安全桌面）、`ErrNoTarget`（窗口/元素不可用）、`ErrTimeout`、`ErrProtocol`、`ErrNotSupported`。不把错误细节或窗口内容写入面向调用方的 payload。
+- 单个元素/子树在遍历中途不可用（`UIA_E_ELEMENTNOTAVAILABLE`）时跳过该子树或该兄弟链并计入 `complete=false`，不因一个虚拟化节点失败丢弃整棵树。
+- `GetRuntimeId` 返回的 SAFEARRAY 由 Provider 在读取后 `SafeArrayDestroy` 释放；缓存属性与 `ValueValue` 的 VARIANT 都按 `VariantClear` 释放。
 - 不发送任何输入、不截图、不做 OCR、不探测 CDP、不访问非目标窗口。
 
 ## 8. 不支持的能力与限制（严重）
@@ -128,6 +131,7 @@ UIA 不是"看到一切"：
 
 ## 9. 验证与后续
 
-- 单测/集成测试使用可注入的 fake UIA tree（不触碰真实桌面），覆盖：notepad-uia Profile 返回 role/name/refs/bounds/states/actions；密码 value 缺失且 payload 不含密文；节点/文本/载荷裁剪；超时与错误映射；default/微信/未匹配/`semantic=none` 零 UIA 调用；UIA 不可用/Provider 错误时 `semantic:null` 且像素帧仍在；跨快照 ref 返回 410；generation 变化/不可用返回 410 且不注入输入；语义总内存预算；离屏窗口的 capture_bounds 裁剪与语义基准一致性；meta 广告 `uia` 但不探测。
+- 单测/集成测试使用可注入的 fake UIA tree（不触碰真实桌面），覆盖：notepad-uia Profile 返回 role/name/refs/bounds/states/actions；密码 value 缺失且 payload 不含密文（含仅有 `sensitive` state 的防御路径）；节点/文本/载荷裁剪；属性读取失败时 `complete=false` 且 `truncated=false`；超时与错误映射；default/微信/未匹配/`semantic=none` 零 UIA 调用；UIA 不可用/Provider 错误时 `semantic:null` 且像素帧仍在；跨快照 ref 返回 410（包括 `uia_pattern` backend 之前的顺序）；generation 变化/不可用返回 410 且不注入输入；语义总内存预算；部分离屏窗口的 capture_bounds 裁剪、完全离屏保持既有行为；`IsOffscreen` + 相交矩形仍返回 `bounds:null`；混合 `["uia","cdp"]`/`["cdp","uia"]` 只调用第一个；meta 广告 `uia` 但不探测。
+- Windows COM 层有独立断言测试固定 vtable slot（AddProperty=3、FirstChild/NextSibling 的 cached/non-cached slot 等）、全部 `UIA_*PropertyId` 常量和 `comCall` 的 vtable 索引；这些测试不依赖 fake TreeSource。
 - Windows COM 实现按 `windows` build tag 编译，非 Windows 返回 `ErrNotSupported`/不可用。
 - 共享契约 `docs/cu-contract.md` 未修改；本文件的 UIA 补充字段与行为属于实现细节，消费方应忽略未知字段。

@@ -147,8 +147,15 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 		bounds, intersects := normalizeBounds(node.Bounds, req)
 		states := dedupeStates(node.States)
 		sensitive := node.Sensitive || contains(states, "sensitive")
-		if !intersects && !contains(states, "offscreen") {
-			states = append(states, "offscreen")
+		offscreen := contains(states, "offscreen") || !intersects
+		if offscreen {
+			// UIA may report a rectangle for an offscreen/virtualized element.
+			// The contract promises null bounds for offscreen elements, so never
+			// publish coordinates that may point at a different place.
+			bounds = nil
+			if !contains(states, "offscreen") {
+				states = append(states, "offscreen")
+			}
 		}
 		value := node.Value
 		if sensitive {

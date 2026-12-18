@@ -249,6 +249,83 @@ func TestObserveEnforcesNodeAndTextBudgets(t *testing.T) {
 	}
 }
 
+func TestOffscreenStateClearsIntersectingBounds(t *testing.T) {
+	source := &fakeSource{available: true, tree: &Tree{
+		Root: Node{Role: "window", Name: "Virtualized"},
+		Nodes: []Node{{
+			Role: "list_item", Name: "Offscreen row",
+			Bounds: &Rect{X: 200, Y: 150, W: 400, H: 100},
+			States: []string{"enabled", "offscreen"},
+			Depth:  1,
+		}},
+		Generation: "uia_virtual",
+	}}
+	provider := newFakeProvider(t, source)
+	snapshot, err := provider.Observe(context.Background(), sampleRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Elements) != 1 {
+		t.Fatalf("elements = %+v", snapshot.Elements)
+	}
+	element := snapshot.Elements[0]
+	if element.Bounds != nil {
+		t.Fatalf("offscreen element must not publish bounds: %+v", element.Bounds)
+	}
+	if !contains(element.States, "offscreen") {
+		t.Fatalf("states = %+v", element.States)
+	}
+}
+
+func TestElementReadErrorsSetCompleteWithoutTruncation(t *testing.T) {
+	source := &fakeSource{available: true, tree: &Tree{
+		Root: Node{Role: "window", Name: "Partial"},
+		Nodes: []Node{{
+			Role: "custom", Name: "Unreadable",
+			Bounds: &Rect{X: 200, Y: 150, W: 10, H: 10}, Depth: 1,
+		}},
+		Generation: "uia_partial",
+		Errors:     1,
+	}}
+	provider := newFakeProvider(t, source)
+	snapshot, err := provider.Observe(context.Background(), sampleRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Complete {
+		t.Fatal("property read errors must mark the snapshot incomplete")
+	}
+	if snapshot.Truncated {
+		t.Fatal("property read errors are not a node/depth/payload truncation")
+	}
+}
+
+func TestSensitiveStateWithoutFlagMasksValue(t *testing.T) {
+	value := "state-secret"
+	source := &fakeSource{available: true, tree: &Tree{
+		Root: Node{Role: "window", Name: "Login"},
+		Nodes: []Node{{
+			Role: "edit", Name: "Password", Value: &value,
+			Bounds: &Rect{X: 100, Y: 50, W: 200, H: 40},
+			States: []string{"enabled", "sensitive"},
+			Depth:  1,
+		}},
+		Generation: "uia_login",
+	}}
+	provider := newFakeProvider(t, source)
+	snapshot, err := provider.Observe(context.Background(), sampleRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Elements[0].Value != nil {
+		t.Fatalf("state-sensitive value leaked: %+v", *snapshot.Elements[0].Value)
+	}
+	raw, _ := json.Marshal(snapshot)
+	if strings.Contains(string(raw), "state-secret") {
+		t.Fatal("state-sensitive secret leaked into the payload")
+	}
+}
+
 func TestObserveTimeoutIsTyped(t *testing.T) {
 	source := &fakeSource{available: true, blockUntilCtx: true}
 	provider, err := New(Config{Source: source, ObserveTimeout: 30 * time.Millisecond})

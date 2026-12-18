@@ -18,12 +18,49 @@ var (
 
 	procCoCreateInstance = ole32.NewProc("CoCreateInstance")
 	procVariantClear     = oleaut32.NewProc("VariantClear")
+	procSafeArrayDestroy = oleaut32.NewProc("SafeArrayDestroy")
+)
+
+// COM vtable slots. They are explicit constants (not magic numbers) so the
+// layout is testable without a real Windows UIA provider. The order matches
+// Windows.Win32.UI.Accessibility metadata: IUnknown is slots 0..2.
+const (
+	comReleaseSlot = 2
+
+	// IUIAutomation
+	automationElementFromHandleSlot  = 6
+	automationControlViewWalkerSlot  = 14
+	automationCreateCacheRequestSlot = 20
+
+	// IUIAutomationCacheRequest: 3 AddProperty, 4 AddPattern, 5 Clone,
+	// 6/7 TreeScope, 8/9 TreeFilter, 10/11 AutomationElementMode.
+	cacheAddPropertySlot              = 3
+	cacheSetAutomationElementModeSlot = 11
+
+	// IUIAutomationElement: 4 GetRuntimeId, 10 GetCurrentPropertyValue,
+	// 12 GetCachedPropertyValue, 43 get_CurrentBoundingRectangle.
+	elementGetRuntimeIDSlot            = 4
+	elementGetCurrentPropertyValueSlot = 10
+	elementGetCachedPropertyValueSlot  = 12
+	elementCurrentBoundingRectSlot     = 43
+
+	// IUIAutomationTreeWalker: 3 GetParentElement, 4 GetFirstChildElement,
+	// 5 GetLastChildElement, 6 GetNextSiblingElement, 7 GetPreviousSibling,
+	// 8 NormalizeElement, 9 ParentBuildCache, 10 FirstChildBuildCache,
+	// 11 LastChildBuildCache, 12 NextSiblingBuildCache,
+	// 13 PreviousSiblingBuildCache, 14 NormalizeBuildCache, 15 Condition.
+	treeWalkerFirstChildSlot       = 4
+	treeWalkerNextSiblingSlot      = 6
+	treeWalkerFirstChildBuildSlot  = 10
+	treeWalkerNextSiblingBuildSlot = 12
 )
 
 const (
 	clsctxInprocServer = 0x1
 
-	// UI Automation property ids used by the read-only observer.
+	// UI Automation property ids used by the read-only observer. Values come
+	// from Windows.Win32.UI.Accessibility (UIA_*PropertyId).
+	propBoundingRectangle         = 30001
 	propControlType               = 30003
 	propName                      = 30005
 	propHasKeyboardFocus          = 30008
@@ -34,18 +71,18 @@ const (
 	propIsPassword                = 30019
 	propIsOffscreen               = 30022
 	propIsRequiredForForm         = 30025
+	propIsExpandCollapseAvailable = 30028
 	propIsInvokePatternAvailable  = 30031
-	propIsExpandCollapseAvailable = 30035
+	propIsScrollPatternAvailable  = 30034
+	propIsScrollItemAvailable     = 30035
+	propIsSelectionItemAvailable  = 30036
+	propIsTogglePatternAvailable  = 30041
 	propIsValuePatternAvailable   = 30043
-	propIsReadOnly                = 30046
-	propIsScrollPatternAvailable  = 30053
-	propIsScrollItemAvailable     = 30055
-	propIsSelectionItemAvailable  = 30061
-	propIsTogglePatternAvailable  = 30075
-	propSelectionItemIsSelected   = 30079
-	propExpandCollapseState       = 30070
-	propToggleState               = 30086
 	propValueValue                = 30045
+	propIsReadOnly                = 30046
+	propExpandCollapseState       = 30070
+	propSelectionItemIsSelected   = 30079
+	propToggleState               = 30086
 
 	// AutomationElementMode_Full keeps pattern/property access available; the
 	// read-only observer only reads properties and never invokes a pattern.
@@ -97,11 +134,12 @@ type variant struct {
 }
 
 const (
-	vtEmpty = 0
-	vtI4    = 3
-	vtR8    = 5
-	vtBSTR  = 8
-	vtBool  = 11
+	vtEmpty   = 0
+	vtI4      = 3
+	vtR8      = 5
+	vtBSTR    = 8
+	vtBool    = 11
+	vtR8Array = 0x2005 // VT_ARRAY | VT_R8 (UIA_BoundingRectanglePropertyId)
 )
 
 type safeArrayBound struct {
@@ -159,7 +197,7 @@ func comRelease(obj unsafe.Pointer) {
 	if obj == nil {
 		return
 	}
-	comCall(obj, 2)
+	comCall(obj, comReleaseSlot)
 }
 
 func comCall(obj unsafe.Pointer, index int, args ...uintptr) uintptr {
@@ -233,7 +271,7 @@ func createAutomation() (automation, error) {
 // element is never requested, so observation cannot scan other applications.
 func (a automation) elementFromHandle(hwnd uintptr) (element, error) {
 	var out unsafe.Pointer
-	ret := comCall(a.p, 6, hwnd, uintptr(unsafe.Pointer(&out)))
+	ret := comCall(a.p, automationElementFromHandleSlot, hwnd, uintptr(unsafe.Pointer(&out)))
 	if failed(ret) || out == nil {
 		return element{}, mapHRESULT(hresult(ret))
 	}
@@ -242,7 +280,7 @@ func (a automation) elementFromHandle(hwnd uintptr) (element, error) {
 
 func (a automation) controlViewWalker() (treeWalker, error) {
 	var out unsafe.Pointer
-	ret := comCall(a.p, 14, uintptr(unsafe.Pointer(&out)))
+	ret := comCall(a.p, automationControlViewWalkerSlot, uintptr(unsafe.Pointer(&out)))
 	if failed(ret) || out == nil {
 		return treeWalker{}, mapHRESULT(hresult(ret))
 	}
@@ -251,7 +289,7 @@ func (a automation) controlViewWalker() (treeWalker, error) {
 
 func (a automation) createCacheRequest() (cacheRequest, error) {
 	var out unsafe.Pointer
-	ret := comCall(a.p, 20, uintptr(unsafe.Pointer(&out)))
+	ret := comCall(a.p, automationCreateCacheRequestSlot, uintptr(unsafe.Pointer(&out)))
 	if failed(ret) || out == nil {
 		return cacheRequest{}, mapHRESULT(hresult(ret))
 	}
@@ -259,7 +297,7 @@ func (a automation) createCacheRequest() (cacheRequest, error) {
 }
 
 func (c cacheRequest) addProperty(id int32) error {
-	ret := comCall(c.p, 4, uintptr(id))
+	ret := comCall(c.p, cacheAddPropertySlot, uintptr(id))
 	if failed(ret) {
 		return mapHRESULT(hresult(ret))
 	}
@@ -267,7 +305,7 @@ func (c cacheRequest) addProperty(id int32) error {
 }
 
 func (c cacheRequest) setFullMode() error {
-	ret := comCall(c.p, 11, automationElementModeFull)
+	ret := comCall(c.p, cacheSetAutomationElementModeSlot, automationElementModeFull)
 	if failed(ret) {
 		return mapHRESULT(hresult(ret))
 	}
@@ -278,9 +316,9 @@ func (w treeWalker) firstChild(parent element, cache *cacheRequest) (element, er
 	var out unsafe.Pointer
 	var ret uintptr
 	if cache != nil {
-		ret = comCall(w.p, 11, uintptr(parent.p), uintptr(cache.p), uintptr(unsafe.Pointer(&out)))
+		ret = comCall(w.p, treeWalkerFirstChildBuildSlot, uintptr(parent.p), uintptr(cache.p), uintptr(unsafe.Pointer(&out)))
 	} else {
-		ret = comCall(w.p, 5, uintptr(parent.p), uintptr(unsafe.Pointer(&out)))
+		ret = comCall(w.p, treeWalkerFirstChildSlot, uintptr(parent.p), uintptr(unsafe.Pointer(&out)))
 	}
 	if failed(ret) {
 		return element{}, mapHRESULT(hresult(ret))
@@ -292,9 +330,9 @@ func (w treeWalker) nextSibling(current element, cache *cacheRequest) (element, 
 	var out unsafe.Pointer
 	var ret uintptr
 	if cache != nil {
-		ret = comCall(w.p, 13, uintptr(current.p), uintptr(cache.p), uintptr(unsafe.Pointer(&out)))
+		ret = comCall(w.p, treeWalkerNextSiblingBuildSlot, uintptr(current.p), uintptr(cache.p), uintptr(unsafe.Pointer(&out)))
 	} else {
-		ret = comCall(w.p, 7, uintptr(current.p), uintptr(unsafe.Pointer(&out)))
+		ret = comCall(w.p, treeWalkerNextSiblingSlot, uintptr(current.p), uintptr(unsafe.Pointer(&out)))
 	}
 	if failed(ret) {
 		return element{}, mapHRESULT(hresult(ret))
@@ -311,9 +349,9 @@ func clearVariant(v *variant) {
 
 func (e element) property(id int32, cached bool) (variant, bool) {
 	var v variant
-	index := 10 // GetCurrentPropertyValue
+	index := elementGetCurrentPropertyValueSlot
 	if cached {
-		index = 12 // GetCachedPropertyValue
+		index = elementGetCachedPropertyValueSlot
 	}
 	ret := comCall(e.p, index, uintptr(id), uintptr(unsafe.Pointer(&v)))
 	if failed(ret) {
@@ -365,35 +403,56 @@ func (e element) stringProperty(id int32, cached bool) string {
 }
 
 // boundingRect reads the physical-pixel rectangle directly (the cached
-// variant form is a SAFEARRAY, which the observer does not need).
+// variant form is a SAFEARRAY; cachedBounds below handles that path).
 func (e element) boundingRect() *Rect {
 	var r rect32
-	ret := comCall(e.p, 43, uintptr(unsafe.Pointer(&r)))
+	ret := comCall(e.p, elementCurrentBoundingRectSlot, uintptr(unsafe.Pointer(&r)))
 	if failed(ret) {
 		return nil
 	}
-	width := int(r.Right - r.Left)
-	height := int(r.Bottom - r.Top)
-	if width <= 0 || height <= 0 {
-		return nil
-	}
+	return rectFromBounds(float64(r.Left), float64(r.Top), float64(r.Right-r.Left), float64(r.Bottom-r.Top))
+}
+
+func rectFromBounds(left, top, width, height float64) *Rect {
 	// Minimized/offscreen providers often report sentinel rectangles far outside
 	// the virtual desktop. Treat those as "no bounds" instead of normalizing
 	// values that cannot point at anything visible.
-	if r.Left <= -30000 || r.Top <= -30000 || r.Right >= 30000 || r.Bottom >= 30000 {
+	if width <= 0 || height <= 0 || left <= -30000 || top <= -30000 || left+width >= 30000 || top+height >= 30000 {
 		return nil
 	}
-	return &Rect{X: int(r.Left), Y: int(r.Top), W: width, H: height}
+	return &Rect{X: int(left), Y: int(top), W: int(width), H: int(height)}
+}
+
+// cachedBounds reads UIA_BoundingRectanglePropertyId from the cache. The value
+// is a SAFEARRAY of four doubles (left, top, width, height), which avoids one
+// cross-process getter call per element.
+func (e element) cachedBounds() *Rect {
+	v, ok := e.property(propBoundingRectangle, true)
+	if !ok {
+		return nil
+	}
+	defer clearVariant(&v)
+	if v.VT != vtR8Array || v.Val == 0 {
+		return nil
+	}
+	array := (*safeArray)(*(*unsafe.Pointer)(unsafe.Pointer(&v.Val)))
+	if array == nil || array.Dims != 1 || array.Elements != 4 || array.Data == nil {
+		return nil
+	}
+	values := unsafe.Slice((*float64)(array.Data), 4)
+	return rectFromBounds(values[0], values[1], values[2], values[3])
 }
 
 // runtimeID returns a bounded textual runtime id used only for the internal
 // generation signature. It is never serialized.
 func (e element) runtimeID() string {
 	var raw unsafe.Pointer
-	ret := comCall(e.p, 4, uintptr(unsafe.Pointer(&raw)))
+	ret := comCall(e.p, elementGetRuntimeIDSlot, uintptr(unsafe.Pointer(&raw)))
 	if failed(ret) || raw == nil {
 		return ""
 	}
+	// GetRuntimeId returns a caller-owned SAFEARRAY.
+	defer func() { _, _, _ = procSafeArrayDestroy.Call(uintptr(raw)) }()
 	array := (*safeArray)(raw)
 	if array.Dims != 1 || array.Elements == 0 || array.Elements > 64 || array.Data == nil {
 		return ""
