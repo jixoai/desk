@@ -85,13 +85,14 @@ apps:
 
 ### D4. 执行后端与优先级
 
-按 Profile 的 `act` 链执行；默认推荐：
+按 Profile 的 `act` 链执行；用户口径是尽量模拟人类操作：
 
-1. **Desk 键鼠/宏**：优先用于像素观测应用、无 AX 应用与需要“像人”的操作；键鼠做不好的动作使用参数化宏；
-2. **UIA Pattern**：用于 Profile 启用且控件树稳定的标准桌面应用；
-3. **CDP 动作**：浏览器可选；浏览器首期配置 CDP 观测 + Desk 键鼠执行，CDP 动作按需启用。
+1. **Desk 键鼠**：像素观测应用、无 AX 应用与需要“像人”的操作优先；高层动作/策略由 AI/模型判断，底层键鼠机制由 Desk 确定性处理；
+2. **Desk 宏**：鼠标键盘做不好的动作使用参数化宏；
+3. **UIA Pattern**：键鼠/宏做不好且 Profile 允许 UIA 时回退；多数标准应用（如 Office）的 Profile 可直接配置 UIA 观测 + UIA 执行；
+4. **CDP 动作**：浏览器 Profile 首期配置 CDP 观测 + Desk 键鼠执行（安全性优先），CDP 动作按需启用。
 
-不设计全局固定“鼠标→宏→UIA”优先级；由应用能力 Profile 决定，失败时按 Profile 声明的错误分类回退。
+默认像素应用的 `act` 顺序为 Desk 键鼠 → Desk 宏 → UIA（若 Profile 允许）；App Profile 可按应用覆盖该顺序，失败时按 Profile 声明的错误分类回退。
 
 ### D5. 动作不是 fire-and-forget
 

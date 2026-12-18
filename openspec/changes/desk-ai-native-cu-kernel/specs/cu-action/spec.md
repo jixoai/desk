@@ -4,7 +4,7 @@
 
 ### Requirement: 动作后端按 Profile 路由
 
-Desk MUST 按 App Profile 的 `act` 链路由高层动作到可配置后端：Desk 键鼠/宏、UIA Pattern、CDP 动作。Desk 键鼠后端 MUST 支持点击、双击、右键、拖拽、滚动、文本输入、快捷键与参数化宏；执行前 MUST 校验目标窗口/焦点与屏幕边界，执行后 MUST 释放按住的键鼠状态。不得将全局固定顺序硬编码为唯一策略。
+Desk MUST 按 App Profile 的 `act` 链路由高层动作到可配置后端：Desk 键鼠/宏、UIA Pattern、CDP 动作。Desk 键鼠后端 MUST 支持点击、双击、右键、拖拽、滚动、文本输入、快捷键与参数化宏；执行前 MUST 校验目标窗口/焦点与屏幕边界，执行后 MUST 释放按住的键鼠状态。像素应用默认 `act` 顺序 MUST 为 Desk 键鼠 → Desk 宏 → UIA（若 Profile 允许），但 App Profile MAY 按应用覆盖该顺序；不得把单一顺序硬编码为所有应用唯一策略。
 
 #### Scenario: 像素应用走 Desk 键鼠
 
