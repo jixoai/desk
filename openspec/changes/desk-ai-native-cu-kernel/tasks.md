@@ -28,7 +28,7 @@
 ## 3. 观测 Provider
 
 - [x] 3.1 Pixel Provider：返回帧/区域 + 窗口/显示器/DPI/缩放元数据；不调用模型 Provider；接受上层传入的归一化 bbox/动作并做换算/边界校验；不引入 OCR；验收：单测/负向边界用例；证据：PR #11（squash `997b3a2`），GDI 采集 + PerMonitorV2 物理坐标、帧套餐/尺寸/上限/越界拒绝、无模型/无 OCR/GDI 冒烟测试通过
-- [ ] 3.2 CDP Provider：浏览器 DOM 语义快照（标签页/框架/滚动信息）；仅浏览器 Profile 启用；明确 Chrome/Edge 调试端口、用户 profile、文件弹窗限制；验收：单测 + Chrome/Edge 实机
+- [ ] 3.2 CDP Provider：浏览器 DOM 语义快照（标签页/框架/滚动信息）；仅浏览器 Profile 启用；明确 Chrome/Edge 调试端口、用户 profile、文件弹窗限制；验收：单测 + Chrome/Edge 实机；进展：PR #18（squash `df37706`，head `0791ea2`）落地只读 `go/internal/cu/cdp` 与 observe 集成（回环 endpoint 发现、family/exe/title/active-tab 目标选择与 fail-closed、tabs/frames/scroll/focused nodes、snapshot-scoped refs、generation stale 校验、64 MiB 语义聚合预算 + 8 MiB observe 响应上限、仅 Profile 显式 `cdp` 启用）；假 CDP/Node DOM 脚本测试、聚焦 Go 测试/vet/gofmt/openspec 与三平台 CI 通过，独立复核 `MERGE`（P0=0/P1=0）；P2 见 jixoai/desk#19；Chrome/Edge 实机验收留 5.1，完成后勾选
 - [ ] 3.3 UIA Provider：元素引用/role/name/bounds/states/actions；仅 Profile 显式启用；禁止全局自动探测；密码字段遮蔽；COM 线程模型约束写入文档；验收：单测 + 标准 UIA 应用实机
 - [ ] 3.4 Provider 组合与快照失效/重锚定；验证未启用 Provider 不被调用（负向断言 default / 微信 Profile）
 
