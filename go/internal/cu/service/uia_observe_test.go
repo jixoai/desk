@@ -740,7 +740,7 @@ func TestActProfileMismatchPrecedesStaleUIARef(t *testing.T) {
 }
 
 func TestSemanticSnapshotAcceptsRefFailsClosedWithoutPrefix(t *testing.T) {
-	snapshot := &semanticSnapshot{Provider: "uia"}
+	snapshot := semanticFromUIA(&uia.Snapshot{Provider: "uia"})
 	if snapshot.acceptsRef("e1") {
 		t.Fatal("an empty ref prefix must not accept refs")
 	}
@@ -783,12 +783,13 @@ func TestObserveFullyOffscreenTargetKeepsPriorBehavior(t *testing.T) {
 	}
 }
 
-func TestObserveMixedSemanticChainUsesOnlyFirstDeclared(t *testing.T) {
+func TestObserveMixedSemanticChainComposesProviders(t *testing.T) {
 	t.Run("uia-first", func(t *testing.T) {
 		uiaFake := newFakeServiceUIA()
 		cdpFake := newFakeServiceCDP(t)
 		windowDesktop := newFakeDesktop()
-		windowDesktop.window.Exe = `C:\Apps\notepad.exe`
+		windowDesktop.window.Exe = `C:\Apps\chrome.exe`
+		windowDesktop.window.Title = "Example App - Chrome"
 		input := newFakeInput(windowDesktop)
 		s := startTestServer(t, func(config *Config) {
 			config.Desktop = windowDesktop
@@ -799,26 +800,66 @@ func TestObserveMixedSemanticChainUsesOnlyFirstDeclared(t *testing.T) {
 		registry := s.server.Registry()
 		if _, _, _, err := registry.UpsertApp(profile.AppProfileDraft{
 			ID:      "mixed-uia-first",
-			Match:   profile.Match{Exe: []string{"notepad.exe"}},
+			Match:   profile.Match{Exe: []string{"chrome.exe"}},
 			Observe: []string{"uia", "cdp"},
 			Act:     []string{"desk_input"},
 		}, registry.CurrentRevision(), "test", "", false); err != nil {
 			t.Fatal(err)
 		}
 		token := s.token(t, auth.ScopeObserve)
-		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-mixed-uia"), nil)
+		body := observeBody("task-mixed-uia")
+		body["app"] = map[string]any{"exe": "chrome.exe"}
+		status, payload, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, body, nil)
 		if status != 200 {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
-		if semantic["provider"] != "uia" {
+		if semantic["provider"] != "composed" {
 			t.Fatalf("semantic provider = %+v", semantic)
+		}
+		providers, _ := semantic["providers"].([]any)
+		if len(providers) != 2 || providers[0] != "uia" || providers[1] != "cdp" {
+			t.Fatalf("providers = %+v", providers)
+		}
+		if semantic["unavailable_providers"] != nil {
+			t.Fatalf("unavailable providers = %+v", semantic["unavailable_providers"])
+		}
+		snapshotID := payload["snapshot_id"].(string)
+		elements, _ := semantic["elements"].([]any)
+		if len(elements) != 5 {
+			t.Fatalf("merged elements = %+v", elements)
+		}
+		first, _ := elements[0].(map[string]any)
+		if first["ref"] != snapshotID+":uia:e1" || first["source"] != "uia" {
+			t.Fatalf("element[0] = %+v", first)
+		}
+		foundCDP := false
+		for _, raw := range elements {
+			element, _ := raw.(map[string]any)
+			if element["source"] == "cdp" && element["ref"] == snapshotID+":cdp:e1" {
+				foundCDP = true
+			}
+		}
+		if !foundCDP {
+			t.Fatalf("merged elements lost the CDP provider attribution: %+v", elements)
+		}
+		roots, _ := semantic["roots"].([]any)
+		if len(roots) != 2 {
+			t.Fatalf("roots = %+v", roots)
+		}
+		tabs, _ := semantic["tabs"].([]any)
+		if len(tabs) != 1 {
+			t.Fatalf("tabs = %+v", tabs)
+		}
+		observers, _ := payload["observers"].([]any)
+		if len(observers) != 3 || observers[0] != "pixel" || observers[1] != "uia" || observers[2] != "cdp" {
+			t.Fatalf("observers = %+v", observers)
 		}
 		if observe, _ := uiaFake.counts(); observe != 1 {
 			t.Fatalf("UIA calls = %d", observe)
 		}
-		if version, list, ws := cdpFake.counts(); version != 0 || list != 0 || ws != 0 {
-			t.Fatalf("CDP must not be probed after uia: version=%d list=%d ws=%d", version, list, ws)
+		if _, list, ws := cdpFake.counts(); list == 0 || ws == 0 {
+			t.Fatalf("CDP must contribute: list=%d ws=%d", list, ws)
 		}
 	})
 
@@ -852,11 +893,24 @@ func TestObserveMixedSemanticChainUsesOnlyFirstDeclared(t *testing.T) {
 			t.Fatalf("observe = %d %+v", status, payload)
 		}
 		semantic, _ := payload["semantic"].(map[string]any)
-		if semantic["provider"] != "cdp" {
+		if semantic["provider"] != "composed" {
 			t.Fatalf("semantic provider = %+v", semantic)
 		}
-		if observe, _ := uiaFake.counts(); observe != 0 {
-			t.Fatalf("UIA must not run after cdp: calls=%d", observe)
+		providers, _ := semantic["providers"].([]any)
+		if len(providers) != 2 || providers[0] != "cdp" || providers[1] != "uia" {
+			t.Fatalf("providers = %+v", providers)
+		}
+		snapshotID := payload["snapshot_id"].(string)
+		elements, _ := semantic["elements"].([]any)
+		if len(elements) != 5 {
+			t.Fatalf("merged elements = %+v", elements)
+		}
+		first, _ := elements[0].(map[string]any)
+		if first["ref"] != snapshotID+":cdp:e1" || first["source"] != "cdp" {
+			t.Fatalf("element[0] = %+v", first)
+		}
+		if observe, _ := uiaFake.counts(); observe != 1 {
+			t.Fatalf("UIA calls = %d", observe)
 		}
 		if _, list, _ := cdpFake.counts(); list == 0 {
 			t.Fatal("CDP should have been used")

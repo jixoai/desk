@@ -55,11 +55,16 @@ type Config struct {
 // Empty hints are valid; the provider then selects the first page target.
 type Request struct {
 	SnapshotID string
-	Exe        string
-	Title      string
-	URL        string
-	Domain     string
-	MaxNodes   int
+	// RefNamespace overrides the snapshot-scoped ref prefix. The service sets
+	// it when several semantic providers contribute to one snapshot so refs
+	// from different providers cannot collide. When empty the ref prefix is
+	// derived from SnapshotID (the single-provider behavior).
+	RefNamespace string
+	Exe          string
+	Title        string
+	URL          string
+	Domain       string
+	MaxNodes     int
 	// CaptureX/Y/W/H is the physical capture rectangle used to normalize
 	// element bounds. A zero rectangle disables element bounds (they are
 	// omitted) but keeps the rest of the semantic snapshot.

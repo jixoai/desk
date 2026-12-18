@@ -64,6 +64,11 @@ type Config struct {
 // normalize element bounds. A zero capture rectangle disables bounds.
 type Request struct {
 	SnapshotID string
+	// RefNamespace overrides the snapshot-scoped ref prefix. The service sets
+	// it when several semantic providers contribute to one snapshot so refs
+	// from different providers cannot collide. When empty the ref prefix is
+	// derived from SnapshotID (the single-provider behavior).
+	RefNamespace string
 	// WindowID is the target top-level HWND. UIA is attached to this handle
 	// only; the provider never asks for the desktop root element.
 	WindowID uint64

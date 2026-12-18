@@ -359,46 +359,56 @@ func assignActID(receipt map[string]any, id string) {
 }
 
 // checkSnapshotGeneration invalidates a semantic snapshot after navigation
-// (CDP frame-tree change) or a UIA root/tree replacement. A provider that can
-// no longer confirm the generation fails closed: the action is not injected and
-// the caller must observe again. A profile without a semantic provider is
-// unaffected.
+// (CDP frame-tree change) or a UIA root/tree replacement. Every contributing
+// provider is re-checked in declaration order; a provider that can no longer
+// confirm the generation fails closed, so a composed snapshot is never used to
+// inject input when any of its providers changed or became unavailable. A
+// profile without a semantic provider is unaffected.
 func (s *Server) checkSnapshotGeneration(ctx context.Context, record *snapshotRecord) *apiError {
-	if record == nil || record.Generation == nil {
+	if record == nil || len(record.Generations) == 0 {
 		return nil
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var (
-		generation string
-		expected   string
-		err        error
-	)
-	switch record.Generation.Provider {
-	case profile.ObserveCDP:
-		if s.cdp == nil || record.Generation.CDP == nil {
-			return nil
+	for _, generationRef := range record.Generations {
+		provider := generationRef.Provider
+		var (
+			generation string
+			expected   string
+			err        error
+		)
+		switch provider {
+		case profile.ObserveCDP:
+			if s.cdp == nil || generationRef.CDP == nil {
+				return staleSemanticGeneration("semantic_generation_unavailable", provider)
+			}
+			expected = generationRef.CDP.Generation
+			generation, err = s.cdp.Generation(checkCtx, *generationRef.CDP)
+		case profile.ObserveUIA:
+			if s.uia == nil || generationRef.UIA == nil {
+				return staleSemanticGeneration("semantic_generation_unavailable", provider)
+			}
+			expected = generationRef.UIA.Generation
+			generation, err = s.uia.Generation(checkCtx, *generationRef.UIA)
+		default:
+			continue
 		}
-		expected = record.Generation.CDP.Generation
-		generation, err = s.cdp.Generation(checkCtx, *record.Generation.CDP)
-	case profile.ObserveUIA:
-		if s.uia == nil || record.Generation.UIA == nil {
-			return nil
+		if err != nil {
+			s.logger.Warn("semantic snapshot generation check failed",
+				"provider", provider, "err", err)
+			return staleSemanticGeneration("semantic_generation_unavailable", provider)
 		}
-		expected = record.Generation.UIA.Generation
-		generation, err = s.uia.Generation(checkCtx, *record.Generation.UIA)
-	default:
-		return nil
-	}
-	if err != nil {
-		s.logger.Warn("semantic snapshot generation check failed",
-			"provider", record.Generation.Provider, "err", err)
-		return staleSnapshot("semantic_generation_unavailable")
-	}
-	if generation != expected {
-		return staleSnapshot("semantic_generation_changed")
+		if generation != expected {
+			return staleSemanticGeneration("semantic_generation_changed", provider)
+		}
 	}
 	return nil
+}
+
+func staleSemanticGeneration(reason, provider string) *apiError {
+	failure := staleSnapshot(reason)
+	failure.Details["provider"] = provider
+	return failure
 }
 
 func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (profile.PinnedProfile, *apiError) {
@@ -716,8 +726,10 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 			return nil, nil, staleSnapshot("stale_ref")
 		}
 		provider := "uia"
-		if record.Semantic != nil && record.Semantic.Provider != "" {
-			provider = record.Semantic.Provider
+		if record.Semantic != nil {
+			if attributed := record.Semantic.providerForRef(target.Ref); attributed != "" {
+				provider = attributed
+			}
 		}
 		return nil, nil, unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", provider)
 	default:

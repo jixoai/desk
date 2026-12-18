@@ -173,9 +173,13 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 	if frameBudgetExceeded {
 		frames = frames[:defaultMaxFrames]
 	}
+	refNamespace := req.RefNamespace
+	if refNamespace == "" {
+		refNamespace = req.SnapshotID
+	}
 	refPrefix := ""
-	if req.SnapshotID != "" {
-		refPrefix = req.SnapshotID + ":"
+	if refNamespace != "" {
+		refPrefix = refNamespace + ":"
 	}
 	snapshot := &Snapshot{
 		Provider:      "cdp",
