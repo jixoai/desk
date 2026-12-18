@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import { TunnelClient } from '../dist/tunnel.js';
@@ -57,7 +58,7 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   chmodSync(fakeCli, 0o755);
   const cliUrl = new URL('../dist/cli.js', import.meta.url);
   const children = Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliUrl.pathname, 'up', '-d', '--port', '19080'], {
+    const child = spawn(process.execPath, [fileURLToPath(cliUrl), 'up', '-d', '--port', '19080'], {
       env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), SCREEN_RELAY_BIN: fakeCli },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
@@ -69,8 +70,12 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   const results = await Promise.all(children);
   assert.equal(results.filter(result => result.code === 0).length, 1, JSON.stringify(results));
   assert.equal(results.filter(result => result.code === 1).length, 7, JSON.stringify(results));
-  await wait(1500);
-  assert.equal(existsSync(join(isolated, 'state', 'fde2e-desk', 'agent.pid')), false);
+  // Windows startup cleanup can include an ACL repair round-trip before the
+  // failed engine exits; await the daemon's eventual PID cleanup instead of a
+  // fixed 1.5s window.
+  const pidFile = join(isolated, 'state', 'fde2e-desk', 'agent.pid');
+  for (let attempt = 0; attempt < 300 && existsSync(pidFile); attempt++) await wait(50);
+  assert.equal(existsSync(pidFile), false);
 });
 
 test('down with a stale PID does not stop an engine owned outside this agent', async () => {

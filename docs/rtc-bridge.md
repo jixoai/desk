@@ -22,6 +22,17 @@
 - 桥只监听回环，由 agent 在引擎就绪后拉起、随 agent 退出回收。
 - viewer ticket 验证成功后默认进入 `/__rtc/viewer`；`/` 保留为 screen-relay 标准串流回退。
 
+## 与 CU 服务（desk-cu）的关系
+
+`desk-rtc` 继续作为媒体传输层（architecture-v2 的 ADR-8：保留，不是已退役组件）。
+CU 服务是另一个独立二进制：
+
+- `desk-cu serve` 绑定自己的回环动态端口，写 `<stateDir>/cu/endpoint.json`，用 stdin EOF
+  看门狗随 agent 退出；它与 `desk-rtc` 的端口、token、生命周期状态互不复用。
+- CU 的 observe/act 不经过 viewer、relay 或本桥的 WebRTC 解码回路；远程 viewer 行为不变。
+- 两者都由登录用户会话内的 agent 拉起并守护；都不安装 session 0 Windows 服务。
+- 状态描述以 `docs/architecture-v2.md` 的「CU 服务（desk-cu）宿主与生命周期」为准。
+
 ## 桥的 HTTP 契约
 
 | 方法与路径 | 作用 |

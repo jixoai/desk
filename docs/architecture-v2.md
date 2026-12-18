@@ -162,10 +162,10 @@ agent 启动引擎时默认请求硬件 HEVC：
   以及 codec 选择权（HEVC/AV1）握在自己手里。
 - **何时重议**：上游把 RTC 依赖改成可分发（brew 可用），且我们不再需要给引擎打补丁。
 
-## 3. RTC 桥（核心组件，已退役）
+## 3. RTC 桥（核心组件，保留）
 
-> 2026-12-08：本桥将被删除，WebRTC 改由上游引擎内置传输提供。原因与替代方案见 ADR-8。
-> 以下内容保留，仅用于理解历史实现与迁移对照。
+> 2026-12-08 修订：ADR-8 的构建实测推翻了“删除 desk-rtc、改用引擎内置 WebRTC”的原结论。
+> 本节描述现行实现；本桥保留为媒体传输层，不是待删除的历史组件。
 
 **数据面**：engine `/stream` WS → 解析 NSL1 type 1（H.264 Annex-B access unit）→ 手动 RTP 打包
 （`pion/rtp` `H264Payloader` + `TrackLocalStaticRTP`）→ viewer。**不转码**，只重打包。
@@ -178,15 +178,45 @@ agent 启动引擎时默认请求硬件 HEVC：
 
 **可靠性**：pion 默认拦截器启用 NACK，轻丢包不花屏；严重丢包才触发 PLI 重建关键帧。
 
+## 3.1 CU 服务（desk-cu）宿主与生命周期
+
+`desk-cu` 是独立的 Go 二进制（`go/cmd/desk-cu`，实现包 `go/internal/cu/...`），
+服务 Desk↔Keel CU contract v1 的本地 API；它与 RTC 桥、engine、relay 互不依赖。
+
+- **只绑回环**：`serve` 绑定 `127.0.0.1:0`（测试/受限环境用 `DESK_CU_PORT` 固定端口），
+  不绑 `0.0.0.0`、局域网或公网。Host 必须是 `127.0.0.1:<port>` / `localhost:<port>` /
+  `[::1]:<port>`，否则拒绝（防 DNS rebinding）。
+- **发现文件**：启动后原子写入 `<stateDir>/cu/endpoint.json`（`stateDir` 即
+  `~/.local/state/fde2e-desk`，受 `XDG_STATE_HOME` 影响），内容为 contract version、
+  base URL、pid、started_at；正常退出删除。目录 `0700`、文件 `0600`（Windows 用
+  仅当前用户的 ACL）。
+- **父进程回收**：与 `desk-rtc` 相同的 stdin 管道看门狗。agent 以管道打开 stdin 拉起
+  `desk-cu serve`；agent 退出（包括被强杀）导致 EOF，服务优雅关闭并删除发现文件。
+- **自启动策略**：不安装 Windows session 0 服务（session 0 无法采集桌面或注入输入）。
+  v1 由登录用户的 agent（或用户级登录启动项/计划任务）在交互式会话内拉起并守护；
+  崩溃由 agent 重启，重启时覆盖发现文件。本切片只提供宿主与生命周期，agent 侧的
+  拉起/守护接线属于后续任务。
+- **状态位置**：CU 可变状态在 `<stateDir>/cu/`（profiles、idempotency、frames、control），
+  鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即 `~/.config/fde2e-desk`）。
+  `control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机用户可写。
+- **与 engine 解耦**：服务启动顺序不依赖 engine；engine/bridge 不可用时 `health` 仍然
+  可用，后续像素 Provider 返回 `backend_unavailable`。CU 不经过 viewer/WebRTC 解码回路。
+- **当前切片边界**：已实现 health/meta、配对与 token、Profile API/存储/热更新/审计、
+  任务 pin 查询与释放、事件流（`profile_changed`、`stop`）与本地 stop/resume；
+  `observe` / `act` / frames / snapshots 返回 `unsupported_capability`，不伪造能力。
+
 ## 4. 仓库结构（Go 重写）
 
 ```
 cmd/desk/            agent CLI：up / down / status / doctor / enroll / app / lan / upgrade
 cmd/desk-relay/      relay 服务端
+cmd/desk-rtc/        WebRTC 桥二进制（当前实现）
+cmd/desk-cu/         CU 本地 API 宿主与 CLI（serve/status/stop/resume/pair/token/profile）
 internal/tunnel/     隧道协议编解码、流复用、背压
 internal/nsli/       NSL1 报文解析与构造（20 字节头 + 各类型）
 internal/rtc/        pion 桥、信令、PLI/ACK 映射
 internal/engine/     引擎定位/下载/校验/守护/参数
+internal/cu/         CU 宿主、配对鉴权、Profile 存储/版本、幂等存储（contract v1）
 internal/app/        macOS .app 生成与签名；launchd；systemd；Windows 服务
 internal/viewer/     go:embed 的前端产物
 web/                 viewer 源码（无框架、原生 JS）
