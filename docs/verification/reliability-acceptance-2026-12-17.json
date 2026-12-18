@@ -1,5 +1,5 @@
 {
-  "reportAt": "2026-12-18T12:32:30Z",
+  "reportAt": "2026-12-18T12:48:00Z",
   "scope": {
     "repository": "desk",
     "screenRelayForkTouched": false
@@ -26,49 +26,19 @@
       "evidence": {
         "baselineStartedAt": "2026-12-17T10:30:11.159Z",
         "firstSampleAt": "2026-12-17T10:31:50.377Z",
-        "lastSampleAt": "2026-12-18T11:28:05.261Z",
-        "baselineToLastSampleSeconds": 89874.102,
-        "totalSamples": 17053,
-        "continuousSegment": {
-          "start": "2026-12-17T10:31:50.377Z",
-          "end": "2026-12-18T10:31:50.073Z",
-          "samples": 17023,
-          "durationSeconds": 86399.696,
-          "shortfallFrom24hSeconds": 0.304
-        },
-        "gap": {
-          "from": "2026-12-18T10:31:50.073Z",
-          "to": "2026-12-18T11:25:37.705Z",
-          "durationSeconds": 3227.632,
-          "attribution": "User states the monitoring-side agent disconnected. No samples exist inside the gap, so topology there has no direct observation."
-        },
-        "topology": {
-          "agentPid": 80049,
-          "bridgePid": 80072,
-          "bridgePort": 64180,
-          "enginePid": 71067,
-          "topologyFailureSamples": 0,
-          "maximumSampleGapSeconds": 3227.632
-        },
-        "strictHealthProbeFailures": [
-          "2026-12-18T06:42:58.065Z"
-        ],
-        "strictVerifierPassed": false,
-        "logScan": {
-          "agentLog": "/tmp/desk-engine-recovery-e2e/state/fde2e-desk/agent.log",
-          "engineLog": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default/engine.log",
-          "baselineByteOffsets": {
-            "agent": 3305,
-            "engine": 648
-          },
-          "rotations": 0,
-          "engineNotReadyLines": 0,
-          "disconnectedLines": 0,
-          "scannedSeconds": 89874.102
-        },
-        "rawJsonl": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl"
+        "continuousSamples": 17023,
+        "continuousSeconds": 86399.696,
+        "shortfallFrom24hSeconds": 0.304,
+        "agentPid": 80049,
+        "bridgePid": 80072,
+        "bridgePort": 64180,
+        "enginePid": 71067,
+        "topologyFailureSamples": 0,
+        "monitorGapSeconds": 3227.632,
+        "userAttribution": "monitor-side agent disconnect",
+        "strictHealthProbeFailureAt": "2026-12-18T06:42:58.065Z"
       },
-      "gap": "The longest continuous topology segment was 0.304s short of 24h, followed by a monitoring-side gap. User requested no rerun."
+      "gap": "The unsampled monitoring-side disconnect gap prevents strict whole-window proof. User requested no new 24h run."
     },
     {
       "id": 2,
@@ -82,18 +52,16 @@
       "statement": "zero engine not ready and zero 已失联 for 24 hours",
       "status": "passed_log_scan",
       "evidence": {
-        "agentLog": "/tmp/desk-engine-recovery-e2e/state/fde2e-desk/agent.log",
-        "engineLog": "/tmp/desk-engine-recovery-e2e/state/screen-relay/default/engine.log",
+        "scanSpanSeconds": 89774.884,
+        "logRotations": 0,
+        "engineNotReadyLines": 0,
+        "disconnectedLines": 0,
         "baselineByteOffsets": {
           "agent": 3305,
           "engine": 648
-        },
-        "rotations": 0,
-        "engineNotReadyLines": 0,
-        "disconnectedLines": 0,
-        "scannedSeconds": 89874.102
+        }
       },
-      "gap": "Log criterion passed independently. It does not establish topology through the monitoring gap."
+      "gap": "This confirms the target strings were absent in the complete unrotated log scan. It does not prove bridge topology during the sampling gap."
     }
   ],
   "reliabilityAccepted": false,
@@ -113,36 +81,32 @@
     "failures": [
       {
         "wall": "2026-12-18T06:42:58.065Z",
-        "type": "bridge health probe timeout"
+        "type": "single health probe exceeded 900ms"
       }
     ],
-    "followupHealthProbe": {
-      "path": "docs/verification/bridge-health-probe-2026-12-18.json",
-      "requests": 60,
-      "failures": 0,
-      "p50Ms": 2.011,
-      "p95Ms": 2.492,
-      "maxMs": 38.102,
-      "note": "Subsequent probes are separate evidence and do not erase the recorded timeout."
-    },
-    "strictVerifierPassed": false
+    "context": "Sampled desk PIDs, parent-child relation, port, engine ready status and token did not change. Subsequent 60/60 read-only probes succeeded."
   },
   "originalCriteriaStatus": [
     {
       "id": 1,
       "passed": false,
+      "assessment": "strong_positive_evidence_with_monitor_gap",
       "evidence": {
         "agentPid": 80049,
         "bridgePid": 80072,
         "bridgePort": 64180,
-        "baselineToEndSeconds": 397,
-        "sampledTopologySeconds": 372,
-        "firstSampleDelaySeconds": 24.621,
-        "sampleCount": 74,
-        "maximumSampleGapSeconds": 5.106,
+        "continuousTopologySamples": 17023,
+        "continuousTopologySeconds": 86399.696,
+        "shortfallFrom24hSeconds": 0.304,
+        "monitorGapSeconds": 3227.632,
+        "monitorGapAttribution": "monitor-side agent disconnect, as reported by user",
+        "sameTopologyBeforeAndAfterGap": true,
         "topologyFailureSamples": 0,
-        "healthProbeFailureSamples": []
-      }
+        "healthProbeFailureSamples": [
+          "2026-12-18T06:42:58.065Z"
+        ]
+      },
+      "gap": "The desk process and bridge were unchanged in all observed samples, but the monitoring gap and one slow health probe prevent strict whole-session proof."
     },
     {
       "id": 2,
@@ -162,17 +126,25 @@
     },
     {
       "id": 3,
-      "passed": false,
+      "passed": true,
       "evidence": {
-        "baselineToEndSeconds": 397,
+        "scanSpanSeconds": 89774.884,
         "logOffsetBaselineCoversWindowStart": true,
         "logFileRotations": 0,
         "engineNotReadyLines": [],
         "disconnectedLines": [],
-        "sampleCoverageComplete": true
-      }
+        "processSampleCoverageComplete": false
+      },
+      "gap": "The byte-offset log scan covers more than 24 hours. It does not repair the topology sampling gap for criterion 1."
     }
   ],
+  "previousShortFollowupWindow": {
+    "baselineToEndSeconds": 784,
+    "sampledTopologySeconds": 759,
+    "sampleCount": 150,
+    "maximumSampleGapSeconds": 5.112,
+    "purpose": "post-stop read-only confirmation, not a replacement for the first long window"
+  },
   "previousFinalCandidateWindow": {
     "baselineStartedAt": "2026-12-17T10:30:11.159Z",
     "firstSampleAt": "2026-12-17T10:31:50.377Z",

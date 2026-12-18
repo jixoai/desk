@@ -91,9 +91,10 @@
       "sampleIntervalSeconds": 5,
       "output": "/tmp/desk-engine-recovery-e2e/5553d82-clean-24h-20261218.jsonl",
       "baseline": "/tmp/desk-engine-recovery-e2e/soak-baseline-5553d82-clean24.json",
-      "expectedFullSampleWindowAt": "2026-12-19T11:30:17.301Z",
+      "plannedFullSampleWindowAt": "2026-12-19T11:30:17.301Z",
+      "expectedFullSampleWindowAt": null,
       "currentSummary": "verification/soak-5553d82-package-current.json",
-      "status": "stopped by user after 759 seconds",
+      "status": "stopped by user after 759 seconds. The prior long window is retained with its monitoring gap disclosed.",
       "stopRequestedAt": "2026-12-18T11:37:58Z"
     }
   },
