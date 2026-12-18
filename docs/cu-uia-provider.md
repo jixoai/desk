@@ -44,7 +44,7 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 
 ## 4. 只读遍历与"actions"的来源
 
-- 使用 **Control View TreeWalker** 做有界深度优先遍历（最多 `max_nodes-1` 个元素、深度 ≤64），每个元素用一次 `IUIAutomationCacheRequest` 读取标量与 `BoundingRectangle` 缓存属性；只在 `IsValuePatternAvailable` 为真且非密码字段时读取一次 `ValueValue`。
+- 使用 **Control View TreeWalker** 做有界深度优先遍历（最多 `max_nodes-1` 个元素、深度 ≤64），每个元素用一次 `IUIAutomationCacheRequest` 读取标量与 `BoundingRectangle` 缓存属性；缓存未命中时回退一次 `CurrentBoundingRectangle`，避免把所有元素误标 `offscreen`；只在 `IsValuePatternAvailable` 为真且非密码字段时读取一次 `ValueValue`。边界矩形按最近整数像素四舍五入。
 - 只读属性：ControlType、Name、AutomationId、ClassName、BoundingRectangle、IsEnabled、IsKeyboardFocusable、HasKeyboardFocus、IsPassword、IsOffscreen、IsRequiredForForm、SelectionItem.IsSelected、Value.IsReadOnly、ToggleState、ExpandCollapseState，以及各 Pattern 的 `Is...PatternAvailable`。`ValueIsReadOnly` 只在 Value Pattern 可用时采信；ToggleState/ExpandCollapseState/SelectionItem.IsSelected 只在对应 Pattern 可用时采信，避免默认值被误报为 `readonly`/`mixed`/`selected`。
 - **不调用任何 Pattern**（无 `Invoke`/`SetValue`/`SetFocus`/`Toggle`/`ExpandCollapse`/`Scroll`），**不订阅 UIA 事件**（无 StructureChanged/FocusChanged/PropertyChanged），**不调用 `SetFocus`**。
 - `actions[]` 仅由 Pattern 可用性推导，是**能力描述**，不是本期可执行动作：`invoke`、`set_value`、`select`、`toggle`、`expand_collapse`、`scroll`、`scroll_into_view`。引用 `ref` 的 `act` 在本期仍返回 `400 unsupported_capability`（`details.provider="uia"`）；Pattern 执行属于任务 4.3。
@@ -102,7 +102,8 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
   - generation 变化 → `410 stale_snapshot`（`details.reason = "semantic_generation_changed"`），不注入输入；
   - 重查失败（窗口关闭、提权拒绝、COM/UIA 不可用、超时）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`），同样不注入输入；无法确认未变化时 fail closed。
 - generation 复查不遍历整棵树、不读取值、不调用 Pattern；根与一级子元素的属性通过缓存请求读取。
-- ref 命名空间在 backend 路由之前校验：跨快照/无快照前缀的 ref 先返回 `410 stale_ref`，不会被“UIA 动作后端未实现”的 `400` 掩盖。语义快照存在但 `RefPrefix` 为空时 fail closed（拒绝任何 ref）。
+- ref 命名空间在 backend 路由之前校验：跨快照/无快照前缀的 ref 先返回 `410 stale_ref`，不会被“UIA 动作后端未实现”的 `400` 掩盖。该校验位于 profile pin 与动作参数校验之后，保持既有 `400 invalid_argument` / `409 profile_mismatch` 优先级。语义快照存在但 `RefPrefix` 为空时 fail closed（拒绝任何 ref）。
+- 一级子元素遍历使用统一的“获取-访问-释放”控制流：`GetNextSiblingElement` 返回 `UIA_E_ELEMENTNOTAVAILABLE` 时当前元素已释放，随后不得再次释放；实现会在错误分支清空元素指针，保证每条路径只 `Release` 一次（Observe 与 act 的 generation 复查共用）。
 
 ## 7. 有界负载、超时与错误映射
 
@@ -113,8 +114,8 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 - 语义总内存：snapshot store 默认最多保留 64 MiB 语义载荷（CDP/UIA 共用），超出时按最旧快照逐出。
 - 超时：Provider 默认 5s，服务侧再包 6s；超时返回内部 `ErrTimeout`，`observe` 仍以像素路径成功。
 - 错误为类型化 error，服务只记录日志并降级：`ErrUnavailable`（COM/UIA 不可用）、`ErrAccessDenied`（UIPI/安全桌面）、`ErrNoTarget`（窗口/元素不可用）、`ErrTimeout`、`ErrProtocol`、`ErrNotSupported`。不把错误细节或窗口内容写入面向调用方的 payload。
-- 单个元素/子树在遍历中途不可用（`UIA_E_ELEMENTNOTAVAILABLE`）时跳过该子树或该兄弟链并计入 `complete=false`，不因一个虚拟化节点失败丢弃整棵树。
-- `GetRuntimeId` 返回的 SAFEARRAY 由 Provider 在读取后 `SafeArrayDestroy` 释放；缓存属性与 `ValueValue` 的 VARIANT 都按 `VariantClear` 释放。
+- 子元素/子树在遍历中途不可用（`UIA_E_ELEMENTNOTAVAILABLE`）时跳过该子树或该兄弟链并计入 `complete=false`，不因一个虚拟化节点失败丢弃整棵树。**根元素**在一级遍历时不可用（窗口关闭/根替换）是致命错误：Provider 返回错误，服务输出 `semantic:null`，不发布 root 骨架 + 空 elements。
+- `GetRuntimeId` 返回的 SAFEARRAY 在成功、失败且指针非空、解析失败等所有路径都由 `SafeArrayDestroy` 释放；缓存属性与 `ValueValue` 的 VARIANT 都按 `VariantClear` 释放。
 - 不发送任何输入、不截图、不做 OCR、不探测 CDP、不访问非目标窗口。
 
 ## 8. 不支持的能力与限制（严重）
@@ -132,6 +133,6 @@ UIA 不是"看到一切"：
 ## 9. 验证与后续
 
 - 单测/集成测试使用可注入的 fake UIA tree（不触碰真实桌面），覆盖：notepad-uia Profile 返回 role/name/refs/bounds/states/actions；密码 value 缺失且 payload 不含密文（含仅有 `sensitive` state 的防御路径）；节点/文本/载荷裁剪；属性读取失败时 `complete=false` 且 `truncated=false`；超时与错误映射；default/微信/未匹配/`semantic=none` 零 UIA 调用；UIA 不可用/Provider 错误时 `semantic:null` 且像素帧仍在；跨快照 ref 返回 410（包括 `uia_pattern` backend 之前的顺序）；generation 变化/不可用返回 410 且不注入输入；语义总内存预算；部分离屏窗口的 capture_bounds 裁剪、完全离屏保持既有行为；`IsOffscreen` + 相交矩形仍返回 `bounds:null`；混合 `["uia","cdp"]`/`["cdp","uia"]` 只调用第一个；meta 广告 `uia` 但不探测。
-- Windows COM 层有独立断言测试固定 vtable slot（AddProperty=3、FirstChild/NextSibling 的 cached/non-cached slot 等）、全部 `UIA_*PropertyId` 常量和 `comCall` 的 vtable 索引；这些测试不依赖 fake TreeSource。
+- Windows COM 层有独立断言测试固定 vtable slot（AddProperty=3、FirstChild/NextSibling 的 cached/non-cached slot 等）、全部 `UIA_*PropertyId` 常量和 `comCall` 的 vtable 索引；这些测试不依赖 fake TreeSource。另有 `walkFirstLevel` 单测覆盖 `GetNextSiblingElement` 返回 `UIA_E_ELEMENTNOTAVAILABLE` 时每个元素只释放一次（不会二次 `Release`）、context 取消释放一次、根级错误向上返回，以及 `rectFromBounds` 四舍五入；service 测试覆盖 `profile_mismatch` 先于 stale ref。
 - Windows COM 实现按 `windows` build tag 编译，非 Windows 返回 `ErrNotSupported`/不可用。
 - 共享契约 `docs/cu-contract.md` 未修改；本文件的 UIA 补充字段与行为属于实现细节，消费方应忽略未知字段。

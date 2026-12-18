@@ -5,6 +5,7 @@ package uia
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -420,7 +421,26 @@ func rectFromBounds(left, top, width, height float64) *Rect {
 	if width <= 0 || height <= 0 || left <= -30000 || top <= -30000 || left+width >= 30000 || top+height >= 30000 {
 		return nil
 	}
-	return &Rect{X: int(left), Y: int(top), W: int(width), H: int(height)}
+	roundedX := int(math.Round(left))
+	roundedY := int(math.Round(top))
+	roundedW := int(math.Round(width))
+	roundedH := int(math.Round(height))
+	if roundedW <= 0 || roundedH <= 0 {
+		return nil
+	}
+	return &Rect{X: roundedX, Y: roundedY, W: roundedW, H: roundedH}
+}
+
+// readBounds prefers the cached BoundingRectangle and falls back to the
+// current getter when the cache has no value (some providers return VT_EMPTY
+// for a cache miss). Falling back avoids labeling every element offscreen.
+func readBounds(e element, cached bool) *Rect {
+	if cached {
+		if bounds := e.cachedBounds(); bounds != nil {
+			return bounds
+		}
+	}
+	return e.boundingRect()
 }
 
 // cachedBounds reads UIA_BoundingRectanglePropertyId from the cache. The value
@@ -448,11 +468,16 @@ func (e element) cachedBounds() *Rect {
 func (e element) runtimeID() string {
 	var raw unsafe.Pointer
 	ret := comCall(e.p, elementGetRuntimeIDSlot, uintptr(unsafe.Pointer(&raw)))
+	// GetRuntimeId returns a caller-owned SAFEARRAY even when the overall call
+	// reports an error; destroy any non-nil result on every path.
+	if raw != nil {
+		defer func(pointer unsafe.Pointer) {
+			_, _, _ = procSafeArrayDestroy.Call(uintptr(pointer))
+		}(raw)
+	}
 	if failed(ret) || raw == nil {
 		return ""
 	}
-	// GetRuntimeId returns a caller-owned SAFEARRAY.
-	defer func() { _, _, _ = procSafeArrayDestroy.Call(uintptr(raw)) }()
 	array := (*safeArray)(raw)
 	if array.Dims != 1 || array.Elements == 0 || array.Elements > 64 || array.Data == nil {
 		return ""

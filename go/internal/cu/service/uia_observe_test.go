@@ -712,6 +712,33 @@ func TestActStaleRefPrecedesUnimplementedUIABackend(t *testing.T) {
 	}
 }
 
+func TestActProfileMismatchPrecedesStaleUIARef(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, _ := startUIAServer(t, fake, nil)
+	installNotepadProfile(t, s)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeUIABody("task-uia-priority"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	snapshotID := observed["snapshot_id"].(string)
+	version := int64(observed["snapshot_version"].(float64))
+	body := actBody("9c1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7d", "task-uia-priority", "task-uia-priority:step-1:set", snapshotID, version)
+	body["profile_id"] = "some-other-profile"
+	action := body["action"].(map[string]any)
+	action["type"] = "set_value"
+	action["text"] = "hello"
+	action["target"] = map[string]any{"kind": "ref", "ref": "snap_other:e1"}
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	errorPayload, _ := receipt["error"].(map[string]any)
+	if errorPayload["code"] != "profile_mismatch" {
+		t.Fatalf("error = %+v", errorPayload)
+	}
+}
+
 func TestSemanticSnapshotAcceptsRefFailsClosedWithoutPrefix(t *testing.T) {
 	snapshot := &semanticSnapshot{Provider: "uia"}
 	if snapshot.acceptsRef("e1") {

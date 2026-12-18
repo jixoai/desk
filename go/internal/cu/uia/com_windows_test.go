@@ -3,6 +3,8 @@
 package uia
 
 import (
+	"context"
+	"errors"
 	"runtime"
 	"syscall"
 	"testing"
@@ -94,5 +96,79 @@ func TestComCallIndexesVtable(t *testing.T) {
 		if got := int(comCall(obj, index)); got != index {
 			t.Fatalf("comCall slot %d returned %d", index, got)
 		}
+	}
+}
+
+func testElement() element {
+	return element{p: unsafe.Pointer(new(byte))}
+}
+
+// TestWalkFirstLevelReleasesOnceOnSiblingUnavailable covers the path that
+// previously double-released the current element when GetNextSiblingElement
+// returned UIA_E_ELEMENTNOTAVAILABLE.
+func TestWalkFirstLevelReleasesOnceOnSiblingUnavailable(t *testing.T) {
+	releases, visits := 0, 0
+	ops := elementOps{
+		first: func() (element, error) { return testElement(), nil },
+		next: func(element) (element, error) {
+			return element{}, ErrNoTarget
+		},
+		release: func(element) { releases++ },
+		visit:   func(element) { visits++ },
+	}
+	if err := walkFirstLevel(context.Background(), ops, 10); err != nil {
+		t.Fatalf("walk = %v", err)
+	}
+	if releases != 1 {
+		t.Fatalf("releases = %d, want 1", releases)
+	}
+	if visits != 1 {
+		t.Fatalf("visits = %d, want 1", visits)
+	}
+}
+
+func TestWalkFirstLevelReleasesOnceOnContextCancel(t *testing.T) {
+	releases := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ops := elementOps{
+		first:   func() (element, error) { return testElement(), nil },
+		next:    func(element) (element, error) { return element{}, nil },
+		release: func(element) { releases++ },
+		visit:   func(element) { t.Fatal("cancelled walk must not visit") },
+	}
+	if err := walkFirstLevel(ctx, ops, 10); err == nil {
+		t.Fatal("cancelled walk must return an error")
+	}
+	if releases != 1 {
+		t.Fatalf("releases = %d, want 1", releases)
+	}
+}
+
+func TestWalkFirstLevelPropagatesFirstError(t *testing.T) {
+	ops := elementOps{
+		first:   func() (element, error) { return element{}, ErrNoTarget },
+		next:    func(element) (element, error) { return element{}, nil },
+		release: func(element) { t.Fatal("nothing to release") },
+		visit:   func(element) { t.Fatal("nothing to visit") },
+	}
+	if err := walkFirstLevel(context.Background(), ops, 10); !errors.Is(err, ErrNoTarget) {
+		t.Fatalf("walk err = %v", err)
+	}
+}
+
+func TestRectFromBoundsRoundsToNearestPixel(t *testing.T) {
+	rect := rectFromBounds(10.6, 20.4, 30.5, 40.5)
+	if rect == nil {
+		t.Fatal("expected a rectangle")
+	}
+	if rect.X != 11 || rect.Y != 20 || rect.W != 31 || rect.H != 41 {
+		t.Fatalf("rect = %+v", rect)
+	}
+	if got := rectFromBounds(0, 0, 0.4, 10); got != nil {
+		t.Fatalf("sub-pixel width must round to empty: %+v", got)
+	}
+	if got := rectFromBounds(-32000, 0, 10, 10); got != nil {
+		t.Fatalf("sentinel rectangle must be dropped: %+v", got)
 	}
 }

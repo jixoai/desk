@@ -188,7 +188,7 @@ func readNode(e element, cached bool) Node {
 	node.AutomationID = e.stringProperty(propAutomationID, cached)
 	node.ClassName = e.stringProperty(propClassName, cached)
 	if cached {
-		node.Bounds = e.cachedBounds()
+		node.Bounds = readBounds(e, true)
 	} else {
 		node.Bounds = e.boundingRect()
 	}
@@ -299,6 +299,12 @@ func collectNodes(ctx context.Context, walker treeWalker, cache cacheRequest, ro
 		child, err := walker.firstChild(parent, &cache)
 		if err != nil {
 			if errors.Is(err, ErrNoTarget) {
+				if depth <= 1 {
+					// The root itself vanished (for example the window closed).
+					// Do not publish a root-only semantic skeleton; fail closed so
+					// the service returns semantic:null.
+					return err
+				}
 				// An element became unavailable between the parent read and the
 				// child walk; skip that subtree instead of failing the whole
 				// observation.
@@ -358,37 +364,63 @@ func collectNodes(ctx context.Context, walker treeWalker, cache cacheRequest, ro
 func generationOf(ctx context.Context, root element, walker treeWalker, cache *cacheRequest) (string, error) {
 	digest := sha256.New()
 	writeSignature(digest, root, false)
-	child, err := walker.firstChild(root, cache)
+	err := walkFirstLevel(ctx, elementOps{
+		first: func() (element, error) { return walker.firstChild(root, cache) },
+		next: func(current element) (element, error) {
+			return walker.nextSibling(current, cache)
+		},
+		release: func(current element) { current.release() },
+		visit:   func(current element) { writeSignature(digest, current, true) },
+	}, maxGenerationChildren)
 	if err != nil {
-		if errors.Is(err, ErrNoTarget) {
-			// A vanished child makes the signature less precise but does not make
-			// the whole observation unusable.
-			return "uia_" + hex.EncodeToString(digest.Sum(nil))[:24], nil
-		}
 		return "", err
 	}
+	return "uia_" + hex.EncodeToString(digest.Sum(nil))[:24], nil
+}
+
+// elementOps abstracts the first-level walk so the release/error control flow
+// can be tested without a real UIA provider.
+type elementOps struct {
+	first   func() (element, error)
+	next    func(element) (element, error)
+	release func(element)
+	visit   func(element)
+}
+
+// walkFirstLevel visits at most limit first-level siblings. Every acquired
+// element is released exactly once on every path, including a next-sibling
+// error (UIA_E_ELEMENTNOTAVAILABLE), where the current element has already been
+// released and must not be released again.
+func walkFirstLevel(ctx context.Context, ops elementOps, limit int) error {
+	child, err := ops.first()
+	if err != nil {
+		return err
+	}
 	count := 0
-	for child.valid() && count < maxGenerationChildren {
+	for child.valid() && count < limit {
 		if err := ctx.Err(); err != nil {
-			child.release()
-			return "", err
+			ops.release(child)
+			return err
 		}
-		writeSignature(digest, child, true)
-		next, nextErr := walker.nextSibling(child, cache)
-		child.release()
+		ops.visit(child)
+		next, nextErr := ops.next(child)
+		ops.release(child)
+		// Clear the released pointer before handling nextErr: the tail release
+		// below must not free it a second time when nextErr is ErrNoTarget.
+		child = element{}
 		if nextErr != nil {
 			if errors.Is(nextErr, ErrNoTarget) {
 				break
 			}
-			return "", nextErr
+			return nextErr
 		}
 		child = next
 		count++
 	}
 	if child.valid() {
-		child.release()
+		ops.release(child)
 	}
-	return "uia_" + hex.EncodeToString(digest.Sum(nil))[:24], nil
+	return nil
 }
 
 func writeSignature(digest hash.Hash, e element, cached bool) {

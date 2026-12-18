@@ -192,12 +192,6 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(failure)
 		return
 	}
-	// Validate the ref namespace before backend routing: an unimplemented
-	// backend must not turn a stale cross-snapshot ref into a generic 400.
-	if failure := semanticRefFailure(record, request.Action); failure != nil {
-		abort(failure)
-		return
-	}
 	if !s.desktop.Available() {
 		abort(backendUnavailable("pixel", "the desktop provider is not available", errors.New("unsupported")))
 		return
@@ -205,6 +199,14 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 
 	pinned, failure := s.actProfile(request.TaskID, request.ProfileID, record)
 	if failure != nil {
+		abort(failure)
+		return
+	}
+	// Validate the ref namespace before backend routing: an unimplemented
+	// backend must not turn a stale cross-snapshot ref into a generic 400.
+	// This stays after profile pinning so the pre-existing 400/409 priorities
+	// (invalid action, profile mismatch) are unchanged.
+	if failure := semanticRefFailure(record, request.Action); failure != nil {
 		abort(failure)
 		return
 	}
