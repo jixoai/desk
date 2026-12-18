@@ -1,0 +1,56 @@
+# Tasks
+
+## 0. 记录与定稿
+
+- [x] 0.1 在 `jixoai/desk#5` 记录 Owner 2026-12-18 决策、证据与范围；与 `jixoai/keel#483` 互链
+- [x] 0.2 建立 OpenSpec change `desk-ai-native-cu-kernel`（proposal/design/specs/tasks）并通过 `validate --strict`
+- [x] 0.3 独立子代理复核 change 文档；修复 P0/P1 后再次独立复核（PASS）
+- [x] 0.4 Owner 2026-12-18 在 issue #5 确认定稿（按会话回复执行）；`await-owner` 已摘除，可进入实现拆分
+- [ ] 0.5 与 Keel 冻结共享 CU contract（端点、JSON schema、配对 token、错误码、事件、版本、幂等键、截图传输）；Depends on 0.4；验收：双方文档/契约测试通过
+
+## 1. App Capability Profile
+
+- [x] 1.1 定义 Profile schema（match、observe、act、constraints、fallback、version）与匹配优先级；default 不含 UIA；Owner: agent；Files: `packages/shared/src`、Profile 模块；验收：schema/匹配单测（含 default 与具体 Profile 非法 UIA 链被拒、default 不探测 UIA 负向用例）；证据：PR #6（squash `4fabb03`），`pnpm --filter @fde2e/desk-shared test` 54 passed；P2 见 jixoai/desk#7
+- [x] 1.2 实现 Profile 读取/写入/版本/乐观并发/回滚与热更新；任务启动时 pin 版本、新任务用新版本；运行中不切版本；验收：单测覆盖运行中更新不影响旧任务、新任务取新版本（含 remove→re-add version 单调/tombstone、reload changedIds 内容比较）；证据：PR #6（squash `4fabb03`），54 passed；P2 见 jixoai/desk#7
+- [ ] 1.3 提供用户与 AI 可修改的 Profile API/入口；带审计与校验；首期内置微信/浏览器/标准 UIA/无 AX 示例；验收：CRUD/热更新/校验/审计测试
+- [ ] 1.4 存储位置与首期 UI/配置入口定稿并实现（本地配置/数据库）；验收：重启恢复/版本保留
+
+## 2. 本地 CU 服务与 AI-native API
+
+- [ ] 2.1 定义宿主（Go 侧）与生命周期：端口、启动顺序、随 agent 退出回收、Windows 服务/自启动策略；验收：启动/退出/崩溃回收测试；文档状态统一（`docs/architecture-v2.md`、`docs/rtc-bridge.md`）
+- [ ] 2.1a 本地 API 配对鉴权：首次生成/配对码、用户级安全存储、只绑回环、轮换/撤销/权限范围、Keel 同机获取流程；验收：鉴权缺失/重放/轮换/跨进程冒用负向测试
+- [ ] 2.2 新增本地 API：`observe` / `act` / `events` / Profile 读写；事件含窗口/焦点/用户接管/停止（本地 SSE；WinEventHook 为主 + 前台/焦点轮询兜底）；`observe` 返回帧/区域、窗口与显示器元数据、DPI/缩放、snapshot_id/version、可选语义节点；`act` 返回结构化结果
+- [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试
+- [ ] 2.3 AI 直接调用本地 API，不经过 WebRTC viewer/浏览器解码回路；远程 viewer 行为不变；验收：回归测试证明 viewer 不受影响
+- [ ] 2.4 Keel/上层调用路径：Desk observe 提供帧/元数据；Keel 调 Provider 返回归一化 bbox/动作；Desk act 执行并验证；验收：共享 contract 测试
+- [ ] 2.5 实现 `computer-adapter/0.1` CLI 适配器（内部调用本地 CU API）：支持 `exec -`/`status --json`/`grant show|requests|apps --json`、ActionReply 原样透传、截图只留路径；用现有 `keel.computer-use` sidecar 做回归；验收：适配器/ sidecar 回归测试
+
+## 3. 观测 Provider
+
+- [ ] 3.1 Pixel Provider：返回帧/区域 + 窗口/显示器/DPI/缩放元数据；不调用模型 Provider；接受上层传入的归一化 bbox/动作并做换算/边界校验；不引入 OCR；验收：单测/负向边界用例
+- [ ] 3.2 CDP Provider：浏览器 DOM 语义快照（标签页/框架/滚动信息）；仅浏览器 Profile 启用；明确 Chrome/Edge 调试端口、用户 profile、文件弹窗限制；验收：单测 + Chrome/Edge 实机
+- [ ] 3.3 UIA Provider：元素引用/role/name/bounds/states/actions；仅 Profile 显式启用；禁止全局自动探测；密码字段遮蔽；COM 线程模型约束写入文档；验收：单测 + 标准 UIA 应用实机
+- [ ] 3.4 Provider 组合与快照失效/重锚定；验证未启用 Provider 不被调用（负向断言 default / 微信 Profile）
+
+## 4. 动作后端与验证
+
+- [ ] 4.1 Desk 键鼠/文本/快捷键/滚动/拖拽后端：多屏/混合 DPI/缩放坐标、焦点与目标窗口、输入所有权、释放全部按键；验收：单测 + Windows 11 实机
+- [ ] 4.2 参数化宏引擎（本次新建）：参数 schema、前置条件、步骤、后置验证、版本/存储；禁止盲坐标记录作为生产宏；验收：宏单测/失败负向用例
+- [ ] 4.3 UIA 动作后端（Pattern）与 CDP 动作后端（可选）；错误分类与 Profile 声明的回退；验收：单测 + 实机
+- [ ] 4.4 动作结果、before/after 快照、验证与超时/重试；用户接管、停止与幂等保护；破坏性动作 retryability/幂等键；验收：单测覆盖幂等/停止/接管
+- [ ] 4.5 对监听 UIA 的应用/Profile，完全不触发 UIA；验收：像素+Desk 路径实机负向断言
+
+## 5. Windows 11 验收
+
+- [ ] 5.1 Chrome/Edge：CDP 观测 + Desk 键鼠执行（多标签、iframe、文件弹窗回退、滚动/缩放/DPI）
+- [ ] 5.2 微信：像素观测 + Desk 键鼠/宏（聊天输入、发送、滚动、高 DPI）
+- [ ] 5.3 标准 UIA 应用（记事本/Office）：UIA 观测 + UIA 执行与失败回退
+- [ ] 5.4 无 AX 纯绘制应用：像素观测 + Desk 键鼠/宏；验证 UIA 完全不探测、坐标/DPI、停止/接管
+- [ ] 5.5 脚本生成 E2E 报告/截图（绑定 commit，覆盖率/负向断言）；含 `computer-adapter/0.1` 适配器与 Keel 联合验收；回收进程/端口；文档更新（`docs/rtc-bridge.md`、`docs/architecture-v2.md` 等）
+
+## 6. 审查门禁
+
+- [ ] 6.1 A 安全红队（独立子代理）：本地 API 鉴权/配对 token 轮换撤销/重放、token/截图/日志脱敏、输入所有权、进程边界
+- [ ] 6.2 B 功能与链路红队（独立子代理）：Profile、Provider 路由（含 default 不 UIA）、动作结果/验证、宏引擎、回归远程 viewer/relay、Keel 联合 E2E
+- [ ] 6.3 C 视觉与设备红队（独立子代理）：多屏/混合 DPI、坐标映射、Windows 11 四类应用实机走查与证据绑定
+- [ ] 6.4 独立复核 P0/P1 清零并归档；P2 登记 follow-up issue；主仓/相关指针同步
