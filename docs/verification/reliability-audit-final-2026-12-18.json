@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T12:32:30Z",
+  "updatedAt": "2026-12-18T12:34:47.774Z",
   "scope": {
     "repository": "desk only",
     "screenRelayForkTouched": false
@@ -12,36 +12,29 @@
   "overall": {
     "strictReliabilityAcceptance": false,
     "userRequestedNoFurther24hMonitoring": true,
-    "assessment": "Strong sampled evidence indicates stable local runtime. The first uninterrupted topology segment is 0.304 seconds short of 24 hours and a monitoring-side gap follows. User attributed the gap to the monitor agent disconnect and requested no rerun. Criterion 1 is therefore not strictly proven. Do not claim all original reliability criteria passed."
+    "assessment": "Strong sampled evidence indicates stable local runtime. The first uninterrupted topology segment is 0.304 seconds short of 24 hours and a monitoring-side gap follows. User attributed the gap to the monitor agent disconnect and requested no rerun. Criterion 1 is therefore not strictly proven. Do not characterize all original reliability criteria as passed."
   },
   "firstWindow": {
     "baselineStartedAt": "2026-12-17T10:30:11.159Z",
     "firstSampleAt": "2026-12-17T10:31:50.377Z",
+    "firstSegmentEnd": "2026-12-18T10:31:50.073Z",
     "lastSampleAt": "2026-12-18T11:28:05.261Z",
-    "baselineToLastSampleSeconds": 89874.102,
-    "totalSamples": 17053,
-    "continuousSegment": {
-      "start": "2026-12-17T10:31:50.377Z",
-      "end": "2026-12-18T10:31:50.073Z",
-      "samples": 17023,
-      "durationSeconds": 86399.696,
-      "shortfallFrom24hSeconds": 0.304
-    },
-    "gap": {
-      "from": "2026-12-18T10:31:50.073Z",
-      "to": "2026-12-18T11:25:37.705Z",
-      "durationSeconds": 3227.632,
-      "attribution": "User states the monitoring-side agent disconnected. No samples exist inside the gap, so topology there has no direct observation."
-    },
-    "topology": {
-      "agentPid": 80049,
-      "bridgePid": 80072,
-      "bridgePort": 64180,
-      "enginePid": 71067,
-      "topologyFailureSamples": 0,
-      "maximumSampleGapSeconds": 3227.632
-    },
-    "strictHealthProbeFailures": [
+    "baselineToLastSampleSeconds": 89774.884,
+    "continuousTopologySamples": 17023,
+    "continuousTopologySeconds": 86399.696,
+    "shortfallFrom24hSeconds": 0.304,
+    "monitorGapSeconds": 3227.632,
+    "monitorGapStart": "2026-12-18T10:31:50.073Z",
+    "monitorGapEnd": "2026-12-18T11:25:37.705Z",
+    "monitorGapAttribution": "User attributes the gap to the monitoring-side agent disconnect. No samples exist inside the gap.",
+    "sampleCount": 17053,
+    "maximumGapSeconds": 3227.632,
+    "agentPid": 80049,
+    "bridgePid": 80072,
+    "bridgePort": 64180,
+    "enginePid": 71067,
+    "topologyFailureSamples": 0,
+    "healthProbeFailures": [
       "2026-12-18T06:42:58.065Z"
     ],
     "strictVerifierPassed": false,
@@ -55,7 +48,12 @@
       "rotations": 0,
       "engineNotReadyLines": 0,
       "disconnectedLines": 0,
-      "scannedSeconds": 89874.102
+      "scanSpanSeconds": 89774.884
+    },
+    "interpretation": {
+      "criterion1": "strong positive evidence across sampled interval, strict 24h continuity not established",
+      "criterion2": "passed locally",
+      "criterion3": "passed from byte-offset scan of unrotated logs"
     },
     "rawJsonl": "/tmp/desk-engine-recovery-e2e/5553d82-runtime-soak-20261217.jsonl"
   },
@@ -73,11 +71,10 @@
     "healthFailures": 0,
     "topologyIssues": 0,
     "logRotations": 0,
-    "targetLogCounts": {
-      "engineNotReady": 0,
-      "disconnected": 0
-    },
-    "userRequestedStop": true
+    "engineNotReadyLines": 0,
+    "disconnectedLines": 0,
+    "userRequestedStop": true,
+    "meets24h": false
   },
   "browserEvidence": {
     "packageSha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
@@ -99,18 +96,17 @@
   "followupHealthProbe": {
     "path": "docs/verification/bridge-health-probe-2026-12-18.json",
     "requests": 60,
-    "failures": 0,
-    "p50Ms": 2.011,
+    "successes": 60,
     "p95Ms": 2.492,
     "maxMs": 38.102,
-    "note": "Subsequent probes are separate evidence and do not erase the recorded timeout."
+    "note": "Subsequent probes do not erase recorded timeout"
   },
   "remainingEvidenceGaps": [
     "public relay and NAT/TURN browser WebRTC",
     "Safari automation",
     "Windows Chrome without hardware decode",
     "M6 hardware AV1 encoding",
-    "real screen-relay 4K HEVC/AV1 chain"
+    "real screen-relay 4K HEVC/AV1 control chain"
   ],
-  "decision": "Per user request, no further 24h run was performed. Overall strict reliability acceptance remains not passed."
+  "decision": "No further monitoring performed after user requested stopping. Overall strict reliability acceptance remains not passed."
 }
