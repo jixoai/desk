@@ -202,6 +202,14 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(failure)
 		return
 	}
+	// Validate the ref namespace before backend routing: an unimplemented
+	// backend must not turn a stale cross-snapshot ref into a generic 400.
+	// This stays after profile pinning so the pre-existing 400/409 priorities
+	// (invalid action, profile mismatch) are unchanged.
+	if failure := semanticRefFailure(record, request.Action); failure != nil {
+		abort(failure)
+		return
+	}
 	backend, failure := chooseBackend(pinned, request.Backend, request.Action)
 	if failure != nil {
 		abort(failure)
@@ -350,22 +358,44 @@ func assignActID(receipt map[string]any, id string) {
 	receipt["action_id"] = id
 }
 
-// checkSnapshotGeneration invalidates a CDP-backed snapshot after navigation or
-// a frame-tree change. A transient CDP failure is not treated as staleness:
-// the 30s snapshot TTL and window geometry checks still apply, and a flaky
-// optional observer must not block the pixel/desk-input path.
+// checkSnapshotGeneration invalidates a semantic snapshot after navigation
+// (CDP frame-tree change) or a UIA root/tree replacement. A provider that can
+// no longer confirm the generation fails closed: the action is not injected and
+// the caller must observe again. A profile without a semantic provider is
+// unaffected.
 func (s *Server) checkSnapshotGeneration(ctx context.Context, record *snapshotRecord) *apiError {
-	if record == nil || record.CDPHandle == nil || s.cdp == nil {
+	if record == nil || record.Generation == nil {
 		return nil
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	generation, err := s.cdp.Generation(checkCtx, *record.CDPHandle)
+	var (
+		generation string
+		expected   string
+		err        error
+	)
+	switch record.Generation.Provider {
+	case profile.ObserveCDP:
+		if s.cdp == nil || record.Generation.CDP == nil {
+			return nil
+		}
+		expected = record.Generation.CDP.Generation
+		generation, err = s.cdp.Generation(checkCtx, *record.Generation.CDP)
+	case profile.ObserveUIA:
+		if s.uia == nil || record.Generation.UIA == nil {
+			return nil
+		}
+		expected = record.Generation.UIA.Generation
+		generation, err = s.uia.Generation(checkCtx, *record.Generation.UIA)
+	default:
+		return nil
+	}
 	if err != nil {
-		s.logger.Warn("CDP snapshot generation check failed", "err", err)
+		s.logger.Warn("semantic snapshot generation check failed",
+			"provider", record.Generation.Provider, "err", err)
 		return staleSnapshot("semantic_generation_unavailable")
 	}
-	if generation != record.CDPHandle.Generation {
+	if generation != expected {
 		return staleSnapshot("semantic_generation_changed")
 	}
 	return nil
@@ -682,18 +712,27 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 		rect := desktop.Rect{X: point.X, Y: point.Y, W: 1, H: 1}
 		return &rect, nil, nil
 	case "ref":
-		if record.Semantic != nil && record.Semantic.RefPrefix != "" &&
-			!strings.HasPrefix(target.Ref, record.Semantic.RefPrefix) {
+		if !record.Semantic.acceptsRef(target.Ref) {
 			return nil, nil, staleSnapshot("stale_ref")
 		}
 		provider := "uia"
-		if record.Semantic != nil && record.Semantic.Provider == "cdp" {
-			provider = "cdp"
+		if record.Semantic != nil && record.Semantic.Provider != "" {
+			provider = record.Semantic.Provider
 		}
 		return nil, nil, unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", provider)
 	default:
 		return nil, nil, invalidArgument("target.kind must be box, bbox or point")
 	}
+}
+
+func semanticRefFailure(record *snapshotRecord, action *actAction) *apiError {
+	if record == nil || record.Semantic == nil || action == nil || action.Target == nil || action.Target.Kind != "ref" {
+		return nil
+	}
+	if !record.Semantic.acceptsRef(action.Target.Ref) {
+		return staleSnapshot("stale_ref")
+	}
+	return nil
 }
 
 func resolvePoint(record *snapshotRecord, point *actPoint) (desktop.Point, *apiError) {

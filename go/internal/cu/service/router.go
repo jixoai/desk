@@ -281,6 +281,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		// never probes a Profile that has not enabled cdp.
 		observers = append(observers, "cdp")
 	}
+	if s.uia != nil && s.uia.Available() {
+		// Static capability advertisement only: this never initializes COM and
+		// never probes a Profile that has not enabled uia.
+		observers = append(observers, "uia")
+	}
 	if s.input.Available() {
 		backends = append(backends, "desk_input")
 	}
