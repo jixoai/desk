@@ -127,7 +127,7 @@ func (h *Hub) Subscribe(tokenID string, lastEventID int64) (*Subscriber, []Event
 	resume := false
 	gap := false
 
-	if lastEventID > 0 {
+	if lastEventID >= 0 {
 		if len(h.ring) == 0 {
 			if lastEventID >= h.next {
 				resume = true
@@ -207,9 +207,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, token auth
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	var lastID int64
+	lastID := int64(-1)
 	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
 			lastID = parsed
 		}
 	}

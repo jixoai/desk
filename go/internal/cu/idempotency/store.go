@@ -85,6 +85,7 @@ type Store struct {
 
 	mu          sync.Mutex
 	unavailable bool
+	initialized bool
 }
 
 // Open loads the cache, converting leftover in-flight markers to uncertain.
@@ -100,6 +101,7 @@ func Open(path string, now func() time.Time) *Store {
 	if err := store.recoverLocked(); err != nil {
 		store.unavailable = true
 	}
+	store.initialized = true
 	return store
 }
 
@@ -251,6 +253,51 @@ func (s *Store) ResetToken(tokenID string) error {
 	if err != nil {
 		return ErrUnavailable
 	}
+	return s.resetTokenLocked(state, tokenID)
+}
+
+// InvalidateProfileEverywhere drops cached receipts that touched any of
+// profileIDs for every token. It is used after a profile revision written by
+// another process (CLI or hot reload) makes cached ensure/act receipts stale.
+func (s *Store) InvalidateProfileEverywhere(profileIDs ...string) error {
+	if len(profileIDs) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	state, err := s.loadLocked()
+	if err != nil {
+		return ErrUnavailable
+	}
+	wanted := make(map[string]bool, len(profileIDs))
+	for _, id := range profileIDs {
+		wanted[id] = true
+	}
+	kept := state.Entries[:0]
+	removed := false
+	for _, entry := range state.Entries {
+		touched := false
+		for _, id := range entry.ProfileIDs {
+			if wanted[id] {
+				touched = true
+				break
+			}
+		}
+		if touched {
+			removed = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !removed {
+		return nil
+	}
+	state.Entries = kept
+	return s.persistLocked(state)
+}
+
+func (s *Store) resetTokenLocked(state fileState, tokenID string) error {
 	kept := state.Entries[:0]
 	removed := false
 	for _, entry := range state.Entries {
@@ -267,6 +314,33 @@ func (s *Store) ResetToken(tokenID string) error {
 	return s.persistLocked(state)
 }
 
+// ResetTokenFile removes tokenID's entries without running crash recovery.
+// The CLI uses this after rotating/revoking a token so other tokens' in-flight
+// markers are left untouched.
+func ResetTokenFile(path, tokenID string) error {
+	state, exists, err := readState(path)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	kept := state.Entries[:0]
+	removed := false
+	for _, entry := range state.Entries {
+		if entry.TokenID == tokenID {
+			removed = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !removed {
+		return nil
+	}
+	state.Entries = kept
+	return writeState(path, state)
+}
+
 // Reset replaces the store with an empty healthy file and clears the
 // unavailable flag. It is used by `desk-cu idempotency reset`.
 func (s *Store) Reset() error {
@@ -276,6 +350,7 @@ func (s *Store) Reset() error {
 		return err
 	}
 	s.unavailable = false
+	s.initialized = true
 	return nil
 }
 
@@ -317,10 +392,17 @@ func (s *Store) loadLocked() (fileState, error) {
 		s.unavailable = true
 		return fileState{}, err
 	}
-	s.unavailable = false
 	if !exists {
+		if s.initialized {
+			// The file existed when the store opened and disappeared at runtime.
+			// Silently starting from an empty cache would let a replayed action
+			// inject twice; fail closed until a local reset.
+			s.unavailable = true
+			return fileState{}, fmt.Errorf("%w: the idempotency file was removed at runtime", ErrUnavailable)
+		}
 		return fileState{SchemaVersion: SchemaVersion, Entries: []Entry{}}, nil
 	}
+	s.unavailable = false
 	return state, nil
 }
 

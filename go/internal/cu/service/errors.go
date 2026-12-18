@@ -56,6 +56,62 @@ func internalError(message string) *apiError {
 	return newAPIError(http.StatusInternalServerError, "internal", message)
 }
 
+func targetNotFound(message string) *apiError {
+	return newAPIError(http.StatusNotFound, "target_not_found", message)
+}
+
+func staleSnapshot(reason string) *apiError {
+	failure := newAPIError(http.StatusGone, "stale_snapshot", "the snapshot is expired or no longer matches the target; observe again")
+	failure.Details["reason"] = reason
+	return failure
+}
+
+func backendUnavailable(provider string, message string, cause error) *apiError {
+	failure := newAPIError(http.StatusServiceUnavailable, "backend_unavailable", message)
+	failure.Retryable = true
+	failure.Details["provider"] = provider
+	if cause != nil {
+		failure.Details["reason"] = cause.Error()
+	}
+	return failure
+}
+
+func captureFailure(err error) *apiError {
+	return backendUnavailable("pixel", "screen capture failed", err)
+}
+
+func inputDeniedOwnership(owner string) *apiError {
+	failure := newAPIError(http.StatusConflict, "input_denied", "input ownership is held by another actor")
+	failure.Details["ownership"] = owner
+	return failure
+}
+
+func inputDeniedForeground(message string) *apiError {
+	failure := newAPIError(http.StatusConflict, "input_denied", message)
+	failure.Details["reason"] = "foreground_required"
+	return failure
+}
+
+func stoppedError() *apiError {
+	failure := newAPIError(http.StatusConflict, "stopped", "the local user has stopped AI control")
+	failure.Details["reason"] = "stop_gate"
+	return failure
+}
+
+func userTakeoverError() *apiError {
+	failure := newAPIError(http.StatusConflict, "user_takeover", "the local user has taken over input")
+	failure.Details["reason"] = "user_input"
+	return failure
+}
+
+func unsupportedCapability(message string, provider string) *apiError {
+	failure := newAPIError(http.StatusBadRequest, "unsupported_capability", message)
+	if provider != "" {
+		failure.Details["provider"] = provider
+	}
+	return failure
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {

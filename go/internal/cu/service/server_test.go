@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func startTestServer(t *testing.T, mutate func(*Config)) *testServer {
 	t.Helper()
 	stateDir := t.TempDir()
 	configDir := t.TempDir()
-	config := Config{StateDir: stateDir, ConfigDir: configDir}
+	config := Config{StateDir: stateDir, ConfigDir: configDir, DisableInputMonitor: true}
 	if mutate != nil {
 		mutate(&config)
 	}
@@ -684,7 +685,7 @@ func TestSSEHelloAndRevocationClosesStream(t *testing.T) {
 	}
 }
 
-func TestMetaHasNoFakeCapabilities(t *testing.T) {
+func TestMetaReportsOnlyImplementedCapabilities(t *testing.T) {
 	s := startTestServer(t, nil)
 	token := s.token(t)
 	status, payload, _ := s.request(t, http.MethodGet, "/cu/v1/meta", token, nil, nil)
@@ -692,10 +693,27 @@ func TestMetaHasNoFakeCapabilities(t *testing.T) {
 		t.Fatalf("meta = %d %+v", status, payload)
 	}
 	capabilities, _ := payload["capabilities"].(map[string]any)
-	for _, key := range []string{"observers", "backends", "frame_formats"} {
+	allowed := map[string]map[string]bool{
+		"observers":     {"pixel": true},
+		"backends":      {"desk_input": true},
+		"frame_formats": {"jpeg": true, "png": true},
+	}
+	for key, permitted := range allowed {
 		values, ok := capabilities[key].([]any)
-		if !ok || len(values) != 0 {
-			t.Fatalf("capabilities.%s = %+v (must be an empty array, not absent/fake)", key, capabilities[key])
+		if !ok {
+			t.Fatalf("capabilities.%s must be an array, got %+v", key, capabilities[key])
+		}
+		for _, value := range values {
+			name, _ := value.(string)
+			if !permitted[name] {
+				t.Fatalf("capabilities.%s reported unimplemented value %q", key, name)
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		observers, _ := capabilities["observers"].([]any)
+		if len(observers) != 1 || observers[0] != "pixel" {
+			t.Fatalf("windows observers = %+v", capabilities["observers"])
 		}
 	}
 	tokenPayload, _ := payload["token"].(map[string]any)

@@ -46,15 +46,21 @@ func (s *Server) handlePairClaim(w http.ResponseWriter, r *http.Request) {
 
 	var scopes []string
 	if raw, exists := body.Fields["scopes"]; exists {
+		if strings.TrimSpace(string(raw)) == "null" {
+			writeAPIError(w, requestIDValue, invalidArgument("scopes must contain at least one scope"))
+			return
+		}
 		if err := json.Unmarshal(raw, &scopes); err != nil {
 			writeAPIError(w, requestIDValue, invalidArgument("scopes must be an array of scope strings"))
 			return
 		}
-		if len(scopes) > 0 {
-			if _, err := auth.NormalizeScopes(scopes); err != nil {
-				writeAPIError(w, requestIDValue, invalidArgument("scopes must be known CU scopes"))
-				return
-			}
+		if len(scopes) == 0 {
+			writeAPIError(w, requestIDValue, invalidArgument("scopes must contain at least one scope"))
+			return
+		}
+		if _, err := auth.NormalizeScopes(scopes); err != nil {
+			writeAPIError(w, requestIDValue, invalidArgument("scopes must be known CU scopes"))
+			return
 		}
 	}
 

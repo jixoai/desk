@@ -139,6 +139,7 @@ type Control struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	Stopped       bool   `json:"stopped"`
 	Epoch         int    `json:"epoch"`
+	ResumeEpoch   int    `json:"resumeEpoch,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 	PID           int    `json:"pid,omitempty"`
 }
@@ -158,6 +159,9 @@ func ReadControl(path string) Control {
 	}
 	if control.Epoch < 0 {
 		control.Epoch = 0
+	}
+	if control.ResumeEpoch < 0 {
+		control.ResumeEpoch = 0
 	}
 	return control
 }
@@ -205,9 +209,12 @@ func RequestStop(path string) (Control, error) {
 	})
 }
 
-// RequestResume clears the gate without replaying anything.
+// RequestResume clears the gate without replaying anything. The resume epoch is
+// monotonic so a running service can distinguish a new local resume from the
+// state it already applied (and clear the user-takeover latch).
 func RequestResume(path string) (Control, error) {
 	return mutateControl(path, func(control *Control) {
 		control.Stopped = false
+		control.ResumeEpoch++
 	})
 }

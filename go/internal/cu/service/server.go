@@ -17,6 +17,7 @@ import (
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
+	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/idempotency"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/secure"
@@ -32,6 +33,14 @@ type Config struct {
 	Now          func() time.Time
 	ParentPipe   io.Reader
 	AllowOrigins string
+
+	// Desktop and Input default to the platform implementation. Tests inject
+	// fakes so observe/act never touch a real desktop.
+	Desktop      desktop.Provider
+	Input        desktop.InputBackend
+	InputMonitor desktop.InputMonitor
+	// DisableInputMonitor is used by tests and headless hosts.
+	DisableInputMonitor bool
 }
 
 // Server is the desk-cu loopback service.
@@ -50,6 +59,15 @@ type Server struct {
 	limiter      *auth.Limiter
 	allowOrigins map[string]bool
 
+	desktop      desktop.Provider
+	input        desktop.InputBackend
+	inputMonitor desktop.InputMonitor
+	snapshots    *snapshotStore
+	frames       *frameStore
+	ownership    *ownershipState
+	actions      *actionRegistry
+	unsubscribe  func()
+
 	endpointPath string
 	controlPath  string
 
@@ -66,9 +84,12 @@ type Server struct {
 	served  chan error
 	once    sync.Once
 
-	stateMu   sync.RWMutex
-	stopped   bool
-	stopEpoch int
+	stateMu       sync.RWMutex
+	stopped       bool
+	stopEpoch     int
+	resumeEpoch   int
+	lastWindow    desktop.Window
+	hasLastWindow bool
 }
 
 // New prepares directories, stores and the HTTP handler. It does not bind.
@@ -136,6 +157,13 @@ func New(cfg Config) (*Server, error) {
 		events:       NewHub(now),
 		limiter:      auth.NewLimiter(),
 		allowOrigins: allowOrigins,
+		desktop:      cfg.Desktop,
+		input:        cfg.Input,
+		inputMonitor: cfg.InputMonitor,
+		snapshots:    newSnapshotStore(now),
+		frames:       newFrameStore(cudirs.FramesDir(stateDir), now),
+		ownership:    newOwnershipState(),
+		actions:      newActionRegistry(now),
 		endpointPath: cudirs.EndpointPath(stateDir),
 		controlPath:  cudirs.ControlPath(stateDir),
 		parent:       cfg.ParentPipe,
@@ -143,10 +171,20 @@ func New(cfg Config) (*Server, error) {
 		done:         make(chan struct{}),
 		served:       make(chan error, 1),
 	}
+	if server.desktop == nil {
+		server.desktop = desktop.NewProvider()
+	}
+	if server.input == nil {
+		server.input = desktop.NewInput()
+	}
+	if server.inputMonitor == nil && !cfg.DisableInputMonitor {
+		server.inputMonitor = desktop.NewInputMonitor()
+	}
 
 	control := ReadControl(server.controlPath)
 	server.stopped = control.Stopped
 	server.stopEpoch = control.Epoch
+	server.resumeEpoch = control.ResumeEpoch
 	if server.idem.Unavailable() {
 		logger.Warn("idempotency store is unavailable; mutation requests will fail closed",
 			"path", server.idem.Path())
@@ -159,6 +197,7 @@ func New(cfg Config) (*Server, error) {
 	server.http = &http.Server{
 		Handler:           server,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	return server, nil
@@ -233,6 +272,14 @@ func (s *Server) Start() error {
 	}
 
 	s.started = true
+	if s.inputMonitor != nil {
+		unsubscribe, err := s.inputMonitor.Subscribe(s.handleUserInput)
+		if err != nil {
+			s.logger.Warn("input takeover monitor unavailable", "err", err)
+		} else {
+			s.unsubscribe = unsubscribe
+		}
+	}
 	go s.pollLoop()
 	go s.serveLoop()
 	s.watchParent()
@@ -265,6 +312,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.once.Do(func() {
 		close(s.done)
 		s.events.CloseAll()
+		s.interruptActions("stopped")
+		s.frames.cleanup()
+		s.snapshots.pruneExpired()
+		if s.unsubscribe != nil {
+			s.unsubscribe()
+			s.unsubscribe = nil
+		}
 		// Remove discovery before waiting for connections: a slow SSE handler
 		// must not leave a "live" endpoint behind.
 		RemoveEndpointIfOwned(s.endpointPath, os.Getpid(), s.startedAt)
@@ -277,8 +331,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return shutdownErr
 }
 
-// StopAI raises the global stop gate and publishes a stop event.
+// StopAI raises the global stop gate, interrupts active actions and publishes a
+// stop event.
 func (s *Server) StopAI() (Control, error) {
+	s.interruptActions("stopped")
 	control, err := RequestStop(s.controlPath)
 	if err != nil {
 		return Control{}, err
@@ -287,14 +343,38 @@ func (s *Server) StopAI() (Control, error) {
 	return control, nil
 }
 
-// ResumeAI clears the stop gate.
+// ResumeAI clears the stop gate and the user takeover latch.
 func (s *Server) ResumeAI() (Control, error) {
 	control, err := RequestResume(s.controlPath)
 	if err != nil {
 		return Control{}, err
 	}
+	s.ownership.ClearTakeover()
 	s.applyControl(control)
 	return control, nil
+}
+
+// handleUserInput is invoked by the low-level input monitor for physical input.
+// It only takes over when an AI action currently holds input.
+func (s *Server) handleUserInput() {
+	if !s.ownership.HasAIOwner() {
+		return
+	}
+	s.ownership.MarkTakeover()
+	s.interruptActions("user_takeover")
+	windowID := uint64(0)
+	if window, err := s.desktop.Foreground(); err == nil {
+		windowID = window.ID
+	}
+	s.events.Publish("user_takeover", map[string]any{
+		"scope":     "machine",
+		"reason":    "user_input",
+		"window_id": windowID,
+	})
+}
+
+func (s *Server) interruptActions(reason string) {
+	s.actions.cancelAll(reason)
 }
 
 func (s *Server) serveLoop() {
@@ -325,8 +405,12 @@ func (s *Server) watchParent() {
 func (s *Server) pollLoop() {
 	controlTicker := time.NewTicker(250 * time.Millisecond)
 	profileTicker := time.NewTicker(time.Second)
+	windowTicker := time.NewTicker(500 * time.Millisecond)
+	cleanupTicker := time.NewTicker(time.Minute)
 	defer controlTicker.Stop()
 	defer profileTicker.Stop()
+	defer windowTicker.Stop()
+	defer cleanupTicker.Stop()
 	for {
 		select {
 		case <-s.done:
@@ -334,12 +418,56 @@ func (s *Server) pollLoop() {
 		case <-controlTicker.C:
 			s.applyControl(ReadControl(s.controlPath))
 		case <-profileTicker.C:
-			if _, changed, err := s.profiles.Reload(); err != nil {
+			if event, changed, err := s.profiles.Reload(); err != nil {
 				s.logger.Warn("profile reload failed", "err", err)
 			} else if changed {
 				s.logger.Info("profile document reloaded")
+				_ = s.idem.InvalidateProfileEverywhere(event.ChangedIDs...)
 			}
+		case <-windowTicker.C:
+			s.pollWindowEvents()
+		case <-cleanupTicker.C:
+			s.frames.cleanup()
+			s.snapshots.pruneExpired()
 		}
+	}
+}
+
+func (s *Server) pollWindowEvents() {
+	window, err := s.desktop.Foreground()
+	if err != nil || window.ID == 0 {
+		return
+	}
+	previous := s.lastWindow
+	changed := !s.hasLastWindow ||
+		window.ID != previous.ID ||
+		window.PID != previous.PID ||
+		window.Class != previous.Class ||
+		window.Title != previous.Title ||
+		window.Bounds != previous.Bounds
+	if !changed {
+		return
+	}
+	previousID := previous.ID
+	s.lastWindow = window
+	s.hasLastWindow = true
+	s.events.Publish("window", map[string]any{
+		"window": map[string]any{
+			"window_id":    window.ID,
+			"pid":          window.PID,
+			"exe":          exeName(window.Exe),
+			"window_class": window.Class,
+			"window_title": window.Title,
+			"bounds":       rectWire(window.Bounds),
+		},
+		"previous_window_id": previousID,
+	})
+	if previousID != window.ID || previous.ID == 0 {
+		s.events.Publish("focus", map[string]any{
+			"window_id": window.ID,
+			"focused":   true,
+			"source":    "poll",
+		})
 	}
 }
 
@@ -347,11 +475,20 @@ func (s *Server) applyControl(control Control) {
 	s.stateMu.Lock()
 	previousStopped := s.stopped
 	previousEpoch := s.stopEpoch
+	previousResume := s.resumeEpoch
 	s.stopped = control.Stopped
 	s.stopEpoch = control.Epoch
+	s.resumeEpoch = control.ResumeEpoch
 	s.stateMu.Unlock()
 
+	if control.ResumeEpoch > previousResume {
+		// `desk-cu resume` is the production path that mirrors ResumeAI: it
+		// clears the user-takeover latch even when no HTTP caller ran.
+		s.ownership.ClearTakeover()
+	}
+
 	if control.Stopped && (!previousStopped || previousEpoch != control.Epoch) {
+		s.interruptActions("stopped")
 		s.events.Publish("stop", map[string]any{
 			"reason": "user",
 			"epoch":  control.Epoch,

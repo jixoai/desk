@@ -164,12 +164,19 @@ func utf16Less(left, right string) bool {
 	return len(a) < len(b)
 }
 
+// maxSafeInteger is the largest integer that IEEE-754 binary64 represents
+// exactly. Integers beyond it MUST be rounded through float64 (RFC 8785 §3.2.2.3).
+const maxSafeInteger = int64(1) << 53
+
 // formatNumber converts a JSON number to its ECMAScript/JSON canonical form.
 func formatNumber(raw string) (string, error) {
-	if number, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		return strconv.FormatInt(number, 10), nil
+	trimmed := strings.TrimSpace(raw)
+	if number, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if number >= -maxSafeInteger && number <= maxSafeInteger {
+			return strconv.FormatInt(number, 10), nil
+		}
 	}
-	value, err := strconv.ParseFloat(raw, 64)
+	value, err := strconv.ParseFloat(trimmed, 64)
 	if err != nil {
 		return "", fmt.Errorf("jcs: invalid number %q: %w", raw, err)
 	}
@@ -190,7 +197,7 @@ func formatNumber(raw string) (string, error) {
 	if !found {
 		return formatted, nil
 	}
-	sign := ""
+	sign := "+"
 	if strings.HasPrefix(exponent, "-") {
 		sign = "-"
 		exponent = exponent[1:]

@@ -220,3 +220,71 @@ func TestValidIdempotencyKeyLength(t *testing.T) {
 		t.Fatal("129 characters must be rejected")
 	}
 }
+
+func TestRuntimeFileRemovalFailsClosed(t *testing.T) {
+	store, path, _ := newStore(t)
+	if _, err := store.Begin("tok_a", "key-1234", "req-1", testHash("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Begin("tok_a", "key-1234", "req-1", testHash("a")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("begin after removal = %v, want ErrUnavailable", err)
+	}
+	if !store.Unavailable() {
+		t.Fatal("store must stay unavailable after runtime removal")
+	}
+	if err := store.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if store.Unavailable() {
+		t.Fatal("reset must restore the store")
+	}
+	if _, err := store.Begin("tok_a", "key-1234", "req-1", testHash("a")); err != nil {
+		t.Fatalf("begin after reset = %v", err)
+	}
+}
+
+func TestResetTokenFilePreservesOtherTokens(t *testing.T) {
+	store, path, _ := newStore(t)
+	if _, err := store.Begin("tok_a", "key-aaaaaa", "req-a", testHash("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Begin("tok_b", "key-bbbbbb", "req-b", testHash("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetTokenFile(path, "tok_a"); err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := readState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Entries) != 1 || state.Entries[0].TokenID != "tok_b" || state.Entries[0].Status != StatusInFlight {
+		t.Fatalf("entries after reset = %+v", state.Entries)
+	}
+}
+
+func TestInvalidateProfileEverywhere(t *testing.T) {
+	store, _, _ := newStore(t)
+	if _, err := store.Begin("tok_a", "key-aaaaaa", "req-a", testHash("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Complete("tok_a", "key-aaaaaa", 200, []byte(`{"ok":true}`), []string{"wechat"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Begin("tok_b", "key-bbbbbb", "req-b", testHash("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Complete("tok_b", "key-bbbbbb", 200, []byte(`{"ok":true}`), []string{"browser"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InvalidateProfileEverywhere("wechat"); err != nil {
+		t.Fatal(err)
+	}
+	keys := store.EntryKeys()
+	if len(keys) != 1 || keys[0] != "tok_b/key-bbbbbb" {
+		t.Fatalf("keys after invalidation = %+v", keys)
+	}
+}

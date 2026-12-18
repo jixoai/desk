@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -96,33 +97,27 @@ func ReadFile(path string) ([]byte, bool, error) {
 }
 
 // WithLock serializes read-modify-write sequences between processes sharing the
-// same secure directory. The lock is a sibling file created with O_EXCL. A
-// stale lock (holder died) is reclaimed after staleAfter.
+// same secure directory. An in-process mutex serializes goroutines; an OS file
+// lock (released automatically if the holder dies) serializes processes.
 func WithLock(path string, fn func() error) error {
 	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	lockPath := path + ".lock"
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		file, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprintf(file, "%d %d\n", os.Getpid(), time.Now().UnixNano())
-			_ = file.Close()
-			defer func() { _ = os.Remove(lockPath) }()
-			return fn()
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("secure: lock %s: %w", path, err)
-		}
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > 30*time.Second {
-			// Best effort: the holder is presumed dead. A racing remover is harmless.
-			_ = os.Remove(lockPath)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("secure: timed out waiting for lock %s", path)
-		}
-		time.Sleep(15 * time.Millisecond)
+	local := localLock(path)
+	local.Lock()
+	defer local.Unlock()
+
+	release, err := acquireFileLock(path, 10*time.Second)
+	if err != nil {
+		return err
 	}
+	defer release()
+	return fn()
+}
+
+var lockRegistry sync.Map
+
+func localLock(path string) *sync.Mutex {
+	value, _ := lockRegistry.LoadOrStore(path, &sync.Mutex{})
+	return value.(*sync.Mutex)
 }

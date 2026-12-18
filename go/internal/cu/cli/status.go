@@ -33,7 +33,13 @@ func discoverEndpoint(stateDir string) (string, error) {
 }
 
 func localHTTPClient() *http.Client {
-	return &http.Client{Timeout: 2 * time.Second}
+	return &http.Client{
+		Timeout: 2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			// The contract forbids redirects for loopback CU endpoints.
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func health(baseURL string) (map[string]any, error) {

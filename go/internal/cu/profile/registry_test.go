@@ -53,7 +53,7 @@ func TestRegistryInitializesRevisionZero(t *testing.T) {
 func TestRegistryUpsertEnsureAndCAS(t *testing.T) {
 	registry, _, clock := newTestRegistry(t)
 
-	stored, changed, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "add", false)
+	stored, _, changed, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "add", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRegistryUpsertEnsureAndCAS(t *testing.T) {
 	}
 
 	clock.advance(time.Second)
-	same, changed, err := registry.UpsertApp(wechatDraft(), 1, "ai:ownerbot", "ensure", true)
+	same, _, changed, err := registry.UpsertApp(wechatDraft(), 1, "ai:ownerbot", "ensure", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestRegistryUpsertEnsureAndCAS(t *testing.T) {
 	}
 
 	clock.advance(time.Second)
-	updated, changed, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "update", false)
+	updated, _, changed, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "update", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestRegistryUpsertEnsureAndCAS(t *testing.T) {
 		t.Fatalf("unexpected update: %+v revision=%d", updated, registry.CurrentRevision())
 	}
 
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err == nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err == nil {
 		t.Fatal("expected revision conflict")
 	} else {
 		var conflict *RevisionConflictError
@@ -91,11 +91,11 @@ func TestRegistryUpsertEnsureAndCAS(t *testing.T) {
 
 func TestRegistryDeleteKeepsVersionTombstone(t *testing.T) {
 	registry, _, clock := newTestRegistry(t)
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(time.Second)
-	removed, err := registry.RemoveApp("wechat", 1, "user:local", "remove")
+	removed, _, err := registry.RemoveApp("wechat", 1, "user:local", "remove")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestRegistryDeleteKeepsVersionTombstone(t *testing.T) {
 		t.Fatal("profile should be absent after delete")
 	}
 	clock.advance(time.Second)
-	restored, changed, err := registry.UpsertApp(wechatDraft(), 2, "user:local", "re-add", false)
+	restored, _, changed, err := registry.UpsertApp(wechatDraft(), 2, "user:local", "re-add", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,11 +117,11 @@ func TestRegistryDeleteKeepsVersionTombstone(t *testing.T) {
 
 func TestRegistryRollbackWritesNewRevisionAndVersions(t *testing.T) {
 	registry, _, clock := newTestRegistry(t)
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "v1", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "v1", false); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(time.Second)
-	if _, _, err := registry.UpsertApp(wechatDraft(ActDeskMacro), 1, "user:local", "v2", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(ActDeskMacro), 1, "user:local", "v2", false); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(time.Second)
@@ -152,7 +152,7 @@ func TestRegistryRollbackWritesNewRevisionAndVersions(t *testing.T) {
 
 func TestRegistryTaskPinsSurviveProfileUpdates(t *testing.T) {
 	registry, _, clock := newTestRegistry(t)
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
 		t.Fatal(err)
 	}
 	first, err := registry.PinTask("task-a", WindowTarget{Exe: "WeChat.exe"})
@@ -164,7 +164,7 @@ func TestRegistryTaskPinsSurviveProfileUpdates(t *testing.T) {
 	}
 
 	clock.advance(time.Second)
-	if _, _, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "", false); err != nil {
 		t.Fatal(err)
 	}
 	again, err := registry.PinTask("task-a", WindowTarget{Exe: "WeChat.exe"})
@@ -246,11 +246,11 @@ func TestRegistryReloadAdoptsHigherExternalRevision(t *testing.T) {
 
 func TestRegistryHistoryChangedIDs(t *testing.T) {
 	registry, _, clock := newTestRegistry(t)
-	if _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(), 0, "user:local", "", false); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(time.Second)
-	if _, _, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "", false); err != nil {
+	if _, _, _, err := registry.UpsertApp(wechatDraft(ActDeskInput), 1, "user:local", "", false); err != nil {
 		t.Fatal(err)
 	}
 	history := registry.History()

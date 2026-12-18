@@ -240,6 +240,7 @@ type mutation struct {
 
 func (s *Server) beginMutation(w http.ResponseWriter, r *http.Request, token auth.Token, body *decodedBody, requestIDValue string) (*mutation, bool) {
 	key, failure := stringField(body.Fields, "idempotency_key", true)
+	key = strings.TrimSpace(key)
 	if failure != nil || !idempotency.ValidIdempotencyKey(key) {
 		writeAPIError(w, requestIDValue, invalidArgument("idempotency_key must be 8..128 characters"))
 		return nil, false
@@ -360,13 +361,14 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request, id str
 
 	var payload map[string]any
 	var changedIDs []string
+	receiptProfiles := []string{id}
 	if id == "default" {
 		draft, err := profile.ParseDefaultDraft(rawProfile)
 		if err != nil {
 			s.abortMutation(w, requestIDValue, m, profileError(err))
 			return
 		}
-		stored, changed, err := s.profiles.UpsertDefault(draft, expected, updatedBy, note, ensure)
+		stored, revision, changed, err := s.profiles.UpsertDefault(draft, expected, updatedBy, note, ensure)
 		if err != nil {
 			s.abortMutation(w, requestIDValue, m, profileError(err))
 			return
@@ -377,7 +379,7 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request, id str
 		payload = map[string]any{
 			"ok":       true,
 			"changed":  changed,
-			"revision": s.profiles.CurrentRevision(),
+			"revision": revision,
 			"profile":  stored,
 		}
 	} else {
@@ -390,7 +392,7 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request, id str
 			s.abortMutation(w, requestIDValue, m, invalidArgument("profile.id must equal the path id"))
 			return
 		}
-		stored, changed, err := s.profiles.UpsertApp(draft, expected, updatedBy, note, ensure)
+		stored, revision, changed, err := s.profiles.UpsertApp(draft, expected, updatedBy, note, ensure)
 		if err != nil {
 			s.abortMutation(w, requestIDValue, m, profileError(err))
 			return
@@ -401,7 +403,7 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request, id str
 		payload = map[string]any{
 			"ok":       true,
 			"changed":  changed,
-			"revision": s.profiles.CurrentRevision(),
+			"revision": revision,
 			"profile":  stored,
 		}
 	}
@@ -409,7 +411,7 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request, id str
 	for _, changedID := range changedIDs {
 		_ = s.idem.InvalidateProfile(token.ID, changedID, m.key)
 	}
-	s.completeMutation(w, m, http.StatusOK, payload, changedIDs)
+	s.completeMutation(w, m, http.StatusOK, payload, receiptProfiles)
 }
 
 func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request, id string) {
@@ -458,7 +460,7 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request, id 
 	if !proceed {
 		return
 	}
-	deleted, err := s.profiles.RemoveApp(id, expected, updatedBy, note)
+	deleted, revision, err := s.profiles.RemoveApp(id, expected, updatedBy, note)
 	if err != nil {
 		s.abortMutation(w, requestIDValue, m, profileError(err))
 		return
@@ -467,7 +469,7 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request, id 
 	payload := map[string]any{
 		"ok":       true,
 		"changed":  true,
-		"revision": s.profiles.CurrentRevision(),
+		"revision": revision,
 		"deleted":  deleted,
 	}
 	s.completeMutation(w, m, http.StatusOK, payload, []string{id})

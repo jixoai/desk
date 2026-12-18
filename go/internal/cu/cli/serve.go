@@ -13,10 +13,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/service"
 )
 
 func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Must run before any window/monitor/capture API. A DPI-unaware process
+	// reports virtualized coordinates, which would make capture_bounds and
+	// action coordinates disagree with physical pixels.
+	if err := desktop.SetDPIAwareness(); err != nil {
+		fmt.Fprintln(stderr, "desk-cu:", err)
+		return 1
+	}
 	set := flag.NewFlagSet("desk-cu serve", flag.ContinueOnError)
 	var flags commonFlags
 	addCommonFlags(set, &flags)
