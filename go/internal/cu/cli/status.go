@@ -34,7 +34,7 @@ func discoverEndpoint(stateDir string) (string, error) {
 }
 
 func localHTTPClient() *http.Client {
-	return adapterHTTPClient(requestTimeout())
+	return adapterHTTPClient(probeTimeout())
 }
 
 func health(baseURL string) (map[string]any, error) {
@@ -92,6 +92,11 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 	store := auth.Open(cudirs.AuthPath(configDir), time.Now)
 	tokens, tokenErr := store.List()
+	if tokenErr != nil {
+		writeCLIError(stdout, "E_CU_CLI_REFUSED",
+			"the local auth store is unreadable: "+tokenErr.Error(), map[string]any{}, *jsonOutput)
+		return 1
+	}
 	active := 0
 	boundAt := ""
 	for _, token := range tokens {
@@ -108,9 +113,6 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	} else if len(tokens) > 0 {
 		status = "revoked"
 	}
-	if tokenErr != nil {
-		status = "unpaired"
-	}
 
 	stopped, _ := healthPayload["stopped"].(bool)
 	control := service.ReadControl(cudirs.ControlPath(stateDir))
@@ -124,9 +126,9 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	// /meta is authenticated; when a token is available it is the authoritative
 	// version/profile fact. Without one the health document still answers.
-	if token := loadToken(); token != "" {
-		cfg := adapterConfig{baseURL: baseURL, token: token, timeout: requestTimeout()}
-		if response, err := cfg.do(http.MethodGet, "/cu/v1/meta", nil, requestTimeout()); err == nil &&
+	if token, err := loadToken(); err == nil && token != "" {
+		cfg := adapterConfig{baseURL: baseURL, token: token, timeout: probeTimeout()}
+		if response, err := cfg.do(http.MethodGet, "/cu/v1/meta", nil, probeTimeout()); err == nil &&
 			response.Status == http.StatusOK {
 			if meta, err := decodeJSONObject(response.Body); err == nil {
 				if value := stringFieldValue(meta["server_version"]); value != "" {

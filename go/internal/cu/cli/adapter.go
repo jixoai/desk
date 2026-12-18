@@ -14,8 +14,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
@@ -31,9 +33,17 @@ const (
 	adapterContract = "1"
 
 	defaultRequestTimeout = 60 * time.Second
+	defaultProbeTimeout   = 5 * time.Second
 	maxAdapterBodyBytes   = 8 << 20
 	maxStdinBytes         = 1 << 20
+	maxTextBytes          = 64 << 10
 )
+
+var adapterUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// A token file is the raw Bearer secret, optionally followed by a newline. It
+// is never JSON and never a token-store document.
+const maxTokenFileBytes = 4096
 
 const actionRequestNamespace = "https://desk.fde2e.local/cu/act/"
 
@@ -60,6 +70,16 @@ func requestTimeout() time.Duration {
 		return defaultRequestTimeout
 	}
 	return time.Duration(value) * time.Millisecond
+}
+
+// probeTimeout keeps status/grant from outliving the sidecar's own timeout when
+// the local service accepts a connection but never answers.
+func probeTimeout() time.Duration {
+	timeout := requestTimeout()
+	if timeout > defaultProbeTimeout {
+		return defaultProbeTimeout
+	}
+	return timeout
 }
 
 func actionTimeout(command map[string]json.RawMessage) time.Duration {
@@ -103,15 +123,59 @@ func resolveEndpoint(stateDir string) (string, error) {
 	return service.ValidateBaseURL(endpoint.BaseURL)
 }
 
-func loadToken() string {
+type tokenFileError struct{ message string }
+
+func (e *tokenFileError) Error() string { return e.message }
+
+// loadToken reads a raw Bearer secret. DESK_CU_TOKEN_FILE is the recommended
+// form; DESK_CU_TOKEN is the test-only escape hatch. A JSON document in the
+// token file is a configuration error, not a secret.
+func loadToken() (string, error) {
+	var token string
+	fromFile := false
 	if path := strings.TrimSpace(os.Getenv("DESK_CU_TOKEN_FILE")); path != "" {
+		fromFile = true
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return ""
+			return "", &tokenFileError{message: "DESK_CU_TOKEN_FILE is unreadable: " + err.Error()}
 		}
-		return strings.TrimSpace(string(raw))
+		if len(raw) > maxTokenFileBytes {
+			return "", &tokenFileError{message: "DESK_CU_TOKEN_FILE is larger than a Bearer secret"}
+		}
+		token = strings.TrimSpace(string(raw))
+	} else {
+		token = strings.TrimSpace(os.Getenv("DESK_CU_TOKEN"))
 	}
-	return strings.TrimSpace(os.Getenv("DESK_CU_TOKEN"))
+	if token == "" {
+		if fromFile {
+			return "", &tokenFileError{message: "DESK_CU_TOKEN_FILE is empty; write the raw Bearer secret"}
+		}
+		return "", nil
+	}
+	if err := validateRawToken(token); err != nil {
+		return "", &tokenFileError{message: err.Error()}
+	}
+	return token, nil
+}
+
+func validateRawToken(token string) error {
+	if len(token) < 8 || len(token) > 512 {
+		return errors.New("the CU token must be 8..512 characters")
+	}
+	if strings.HasPrefix(token, "{") || strings.HasPrefix(token, "[") {
+		return errors.New("the CU token file must contain the raw Bearer secret, not JSON")
+	}
+	for _, char := range token {
+		switch {
+		case char >= 'a' && char <= 'z':
+		case char >= 'A' && char <= 'Z':
+		case char >= '0' && char <= '9':
+		case strings.ContainsRune("-._~+/=", char):
+		default:
+			return errors.New("the CU token has an unexpected character; DESK_CU_TOKEN_FILE must be a raw Bearer secret")
+		}
+	}
+	return nil
 }
 
 func adapterHTTPClient(timeout time.Duration) *http.Client {
@@ -169,7 +233,9 @@ func (c adapterConfig) do(method, path string, payload any, timeout time.Duratio
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		return adapterResponse{}, &adapterRequestError{err: fmt.Errorf(
+		// The request reached the wire; a redirect must not be followed, but an
+		// act caller cannot prove no injection happened.
+		return adapterResponse{}, &adapterRequestError{sent: true, err: fmt.Errorf(
 			"Desk CU returned a redirect (%d); redirects are not supported", response.StatusCode)}
 	}
 	limited := io.LimitReader(response.Body, maxAdapterBodyBytes+1)
@@ -354,18 +420,38 @@ func formatUUID(value [16]byte) string {
 
 const crockfordBase32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+var commandIDCounter uint64
+
+// newCommandID returns an ULID-shaped command id: 48-bit millisecond timestamp
+// + 80 random bits, encoded in the canonical 26 Crockford base32 characters.
+// A random-source failure falls back to a time/counter digest rather than a
+// fixed all-zero id.
 func newCommandID() string {
-	var random [16]byte
+	millis := uint64(time.Now().UnixMilli()) & 0xffffffffffff
+	var random [10]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return "cmd-00000000000000000000000000"
+		counter := atomic.AddUint64(&commandIDCounter, 1)
+		seed := fmt.Sprintf("%d/%d/%d", time.Now().UnixNano(), counter, os.Getpid())
+		digest := sha1.Sum([]byte(seed))
+		copy(random[:], digest[:10])
 	}
-	// 128 bits -> 26 base32 characters (130 bits, top two bits zero).
-	value := make([]byte, 16)
-	copy(value, random[:])
+	var value [16]byte
+	value[0] = byte(millis >> 40)
+	value[1] = byte(millis >> 32)
+	value[2] = byte(millis >> 24)
+	value[3] = byte(millis >> 16)
+	value[4] = byte(millis >> 8)
+	value[5] = byte(millis)
+	copy(value[6:], random[:])
+	return "cmd-" + encodeULID(value)
+}
+
+func encodeULID(value [16]byte) string {
 	var builder strings.Builder
-	builder.WriteString("cmd-")
+	builder.Grow(26)
+	// ULID stores 128 bits in 130 bits (two leading zero bits).
 	var accumulator uint32
-	var bits uint
+	bits := uint(2)
 	for _, item := range value {
 		accumulator = (accumulator << 8) | uint32(item)
 		bits += 8
@@ -417,12 +503,25 @@ func setReplyDisposition(reply map[string]any, delivery string, retryable bool) 
 	reply["retryable"] = retryable
 }
 
+func isReadOnlyAction(action string) bool {
+	return strings.HasPrefix(action, "observe.") || strings.HasPrefix(action, "meta.")
+}
+
+// settleActionDisposition mirrors settle_disposition(mutating=...): read-only
+// commands have no injection surface, so they are always not_delivered/safe.
+func settleActionDisposition(reply map[string]any, action, delivery string, retryable bool) {
+	if isReadOnlyAction(action) {
+		delivery = "not_delivered"
+	}
+	setReplyDisposition(reply, delivery, retryable)
+}
+
 func failureReply(action, code, message string, detail map[string]any) map[string]any {
 	reply := newActionReply(action)
 	reply["ok"] = false
 	reply["message"] = message
 	reply["code"] = code
-	setReplyDisposition(reply, "not_delivered", false)
+	settleActionDisposition(reply, action, "not_delivered", false)
 	if detail != nil {
 		reply["detail"] = detail
 	}
@@ -431,6 +530,26 @@ func failureReply(action, code, message string, detail map[string]any) map[strin
 
 func unsupportedReply(action, message string) map[string]any {
 	return failureReply(action, "UNSUPPORTED_CAPABILITY", message, nil)
+}
+
+// adapterFailure is a pre-injection validation/discovery failure carrying the
+// reference code and disposition the caller should emit.
+type adapterFailure struct {
+	code      string
+	message   string
+	delivery  string
+	retryable bool
+	details   map[string]any
+}
+
+func (e *adapterFailure) Error() string { return e.message }
+
+func invalidAdapterFailure(message string) *adapterFailure {
+	return &adapterFailure{code: "INVALID_ARGS", message: message, delivery: "not_delivered"}
+}
+
+func staleAdapterFailure(message string) *adapterFailure {
+	return &adapterFailure{code: "STALE_TARGET", message: message, delivery: "not_delivered"}
 }
 
 func writeReply(out io.Writer, reply map[string]any, exitCode int) int {
@@ -444,76 +563,84 @@ func writeReply(out io.Writer, reply map[string]any, exitCode int) int {
 }
 
 func writeFailure(out io.Writer, action, code, message string, exitCode int) int {
-	return writeReply(out, failureReply(action, code, message, nil), exitCode)
+	return writeFailureWithID(out, action, "", code, message, exitCode, nil)
+}
+
+func writeFailureWithID(out io.Writer, action, id, code, message string, exitCode int, detail map[string]any) int {
+	reply := failureReply(action, code, message, detail)
+	if id != "" {
+		reply["id"] = id
+	}
+	return writeReply(out, reply, exitCode)
 }
 
 // mapDeskError translates the service's frozen error codes to the reference
 // surface. It never promotes a permission/ownership refusal to a retry.
-func mapDeskError(status int, deskCode string, details map[string]any) (code, delivery string, retryable bool) {
+func mapDeskError(status int, deskCode string, details map[string]any) (code, delivery string) {
 	switch deskCode {
 	case "invalid_argument", "invalid_profile", "profile_mismatch", "contract_version_unsupported":
-		return "INVALID_ARGS", "not_delivered", false
+		return "INVALID_ARGS", "not_delivered"
 	case "stale_snapshot":
-		return "STALE_TARGET", "not_delivered", false
+		return "STALE_TARGET", "not_delivered"
 	case "not_found":
-		return "STALE_TARGET", "not_delivered", false
+		return "STALE_TARGET", "not_delivered"
 	case "profile_not_found":
-		return "INVALID_ARGS", "not_delivered", false
+		return "INVALID_ARGS", "not_delivered"
 	case "target_not_found":
-		return "E_OFFLINE", "not_delivered", false
+		return "E_OFFLINE", "not_delivered"
 	case "geometry_changed":
-		return "GEOMETRY_CHANGED", "not_delivered", false
+		return "GEOMETRY_CHANGED", "not_delivered"
 	case "input_denied":
-		return "INPUT_REFUSED", "not_delivered", false
+		return "INPUT_REFUSED", "not_delivered"
 	case "user_takeover", "stopped", "cancelled":
-		return "E_STOPPED", "not_delivered", false
+		return "E_STOPPED", "not_delivered"
 	case "permission_denied", "unauthenticated", "permission_missing":
-		return "E_PERMISSION_MISSING", "not_delivered", false
+		return "E_PERMISSION_MISSING", "not_delivered"
 	case "backend_unavailable":
 		provider, _ := details["provider"].(string)
 		switch provider {
 		case "uia", "cdp", "desk_macro":
-			return "UNSUPPORTED_CAPABILITY", "not_delivered", false
+			return "UNSUPPORTED_CAPABILITY", "not_delivered"
 		default:
 			if reason, _ := details["reason"].(string); strings.Contains(reason, "not available on this platform") {
-				return "UNSUPPORTED_CAPABILITY", "not_delivered", false
+				return "UNSUPPORTED_CAPABILITY", "not_delivered"
 			}
-			return "E_OFFLINE", "not_delivered", false
+			return "E_OFFLINE", "not_delivered"
 		}
 	case "unsupported_capability", "backend_not_allowed":
-		return "UNSUPPORTED_CAPABILITY", "not_delivered", false
+		return "UNSUPPORTED_CAPABILITY", "not_delivered"
 	case "verification_failed":
-		return "E_EXECUTION", "delivery_uncertain", false
+		return "E_EXECUTION", "delivery_uncertain"
 	case "timeout":
-		return "E_TIMEOUT", "delivery_uncertain", false
+		return "E_TIMEOUT", "delivery_uncertain"
 	case "payload_too_large", "frame_too_large", "too_many_tasks":
-		return "E_EXECUTION", "not_delivered", false
+		return "E_EXECUTION", "not_delivered"
 	case "idempotency_cache_lost", "idempotency_conflict":
-		return "ACTION_OUTCOME_UNKNOWN", "delivery_uncertain", false
+		return "ACTION_OUTCOME_UNKNOWN", "delivery_uncertain"
 	case "idempotency_in_progress":
-		return "E_EXECUTION", "not_delivered", false
+		return "E_EXECUTION", "not_delivered"
 	case "idempotency_store_unavailable":
-		return "E_OFFLINE", "not_delivered", false
+		return "E_OFFLINE", "not_delivered"
 	case "internal":
-		return "E_INTERNAL", "delivery_uncertain", false
+		return "E_INTERNAL", "delivery_uncertain"
 	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return "E_PERMISSION_MISSING", "not_delivered", false
+		return "E_PERMISSION_MISSING", "not_delivered"
 	case status == http.StatusNotFound:
-		return "E_OFFLINE", "not_delivered", false
+		return "E_OFFLINE", "not_delivered"
 	case status == http.StatusGone:
-		return "STALE_TARGET", "not_delivered", false
+		return "STALE_TARGET", "not_delivered"
 	case status == http.StatusRequestEntityTooLarge:
-		return "E_EXECUTION", "not_delivered", false
+		return "E_EXECUTION", "not_delivered"
 	case status == http.StatusBadRequest:
-		return "INVALID_ARGS", "not_delivered", false
+		return "INVALID_ARGS", "not_delivered"
 	case status == http.StatusConflict:
-		return "E_EXECUTION", "delivery_uncertain", false
+		return "E_EXECUTION", "delivery_uncertain"
 	case status >= 500:
-		return "E_INTERNAL", "delivery_uncertain", false
+		return "E_INTERNAL", "delivery_uncertain"
 	default:
-		return "E_INTERNAL", "not_delivered", false
+		return "E_INTERNAL", "not_delivered"
 	}
 }
 

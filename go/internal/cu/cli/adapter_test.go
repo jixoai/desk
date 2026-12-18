@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/jixoai/desk/go/internal/cu/auth"
 	"github.com/jixoai/desk/go/internal/cu/cudirs"
 )
+
+var ulidPattern = regexp.MustCompile(`^cmd-[0-9A-HJKMNP-TV-Z]{26}$`)
 
 type recordedCall struct {
 	method string
@@ -36,8 +39,12 @@ type fakeDesk struct {
 	// successful receipt from the request.
 	actStatus  int
 	actPayload map[string]any
+	actNonJSON bool
 	snapshots  map[string]map[string]any
-	redirect   bool
+	// snapshotStatus forces an HTTP failure for one snapshot id.
+	snapshotStatus map[string]int
+	observeQueue   []map[string]any
+	redirect       bool
 }
 
 func newFakeDesk(t *testing.T) *fakeDesk {
@@ -72,7 +79,8 @@ func newFakeDesk(t *testing.T) *fakeDesk {
 				},
 			},
 		},
-		snapshots: map[string]map[string]any{},
+		snapshots:      map[string]map[string]any{},
+		snapshotStatus: map[string]int{},
 	}
 }
 
@@ -150,14 +158,29 @@ func (f *fakeDesk) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeFakeError(w, http.StatusUnauthorized, "unauthenticated", "token required", nil)
 			return
 		}
-		if f.observe == nil {
+		var fixture map[string]any
+		f.mu.Lock()
+		if len(f.observeQueue) > 0 {
+			fixture = f.observeQueue[0]
+			f.observeQueue = f.observeQueue[1:]
+		} else {
+			fixture = f.observe
+		}
+		f.mu.Unlock()
+		if fixture == nil {
 			writeFakeError(w, http.StatusInternalServerError, "internal", "no observe fixture", nil)
 			return
 		}
-		writeFakeJSON(w, http.StatusOK, f.observe)
+		writeFakeJSON(w, http.StatusOK, fixture)
 	case path == "/cu/v1/act":
 		if !f.authorized(r) {
 			writeFakeError(w, http.StatusUnauthorized, "unauthenticated", "token required", nil)
+			return
+		}
+		if f.actNonJSON {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not json"))
 			return
 		}
 		if f.actPayload != nil {
@@ -168,6 +191,13 @@ func (f *fakeDesk) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeFakeJSON(w, status, f.actPayload)
 			return
 		}
+		// The real service does not implement the UIA backend yet. A fake that
+		// succeeds here would hide an unsupported-capability regression.
+		if backend, _ := body["backend"].(string); backend == "uia_pattern" {
+			writeFakeError(w, http.StatusBadRequest, "unsupported_capability",
+				"the UIA action backend is not implemented", map[string]any{"provider": "uia"})
+			return
+		}
 		writeFakeJSON(w, http.StatusOK, successActReceipt(body))
 	case strings.HasPrefix(path, "/cu/v1/snapshots/"):
 		if !f.authorized(r) {
@@ -175,6 +205,18 @@ func (f *fakeDesk) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := strings.TrimPrefix(path, "/cu/v1/snapshots/")
+		if status, forced := f.snapshotStatus[id]; forced {
+			switch status {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				writeFakeError(w, status, "unauthenticated", "token required", nil)
+			case http.StatusNotFound:
+				writeFakeError(w, status, "not_found", "the snapshot is expired or evicted",
+					map[string]any{"reason": "snapshot_expired"})
+			default:
+				writeFakeError(w, status, "internal", "snapshot read failed", nil)
+			}
+			return
+		}
 		snapshot, ok := f.snapshots[id]
 		if !ok {
 			writeFakeError(w, http.StatusNotFound, "not_found", "the snapshot is expired or evicted",
@@ -1043,13 +1085,49 @@ func TestGrantUnreachableRefused(t *testing.T) {
 	address := listener.Addr().String()
 	listener.Close()
 	setAdapterEnv(t, "http://"+address, "test-token")
-	code, stdout, _ := runCLI(t, "grant", "show", "--json", "--state-dir", t.TempDir(), "--config-dir", t.TempDir())
+	stateDir := t.TempDir()
+	configDir := t.TempDir()
+	createBoundToken(t, configDir)
+	code, stdout, _ := runCLI(t, "grant", "show", "--json", "--state-dir", stateDir, "--config-dir", configDir)
 	if code != 1 {
 		t.Fatalf("exit=%d", code)
 	}
 	reply := decodeJSON(t, stdout)
 	if reply["ok"] != false || reply["code"] != "E_CU_CLI_REFUSED" {
 		t.Fatalf("reply = %+v", reply)
+	}
+}
+
+func TestGrantUnpairedDoesNotRequireService(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	setAdapterEnv(t, "http://"+address, "test-token")
+	stateDir := t.TempDir()
+	configDir := t.TempDir()
+	for _, resource := range []string{"show", "requests", "apps"} {
+		code, stdout, _ := runCLI(t, "grant", resource, "--json", "--state-dir", stateDir, "--config-dir", configDir)
+		if code != 0 {
+			t.Fatalf("%s exit=%d stdout=%s", resource, code, stdout)
+		}
+		document := decodeJSON(t, stdout)
+		switch resource {
+		case "show":
+			if bindings, _ := document["bindings"].([]any); len(bindings) != 0 {
+				t.Fatalf("show = %+v", document)
+			}
+		case "requests":
+			if requests, _ := document["requests"].([]any); len(requests) != 0 {
+				t.Fatalf("requests = %+v", document)
+			}
+		default:
+			if apps, _ := document["apps"].([]any); len(apps) != 0 {
+				t.Fatalf("apps = %+v", document)
+			}
+		}
 	}
 }
 
@@ -1163,7 +1241,7 @@ func TestActAXMapping(t *testing.T) {
 		"element": map[string]any{"snapshot_id": "snap-ax", "ref": "e9"}, "count": 1,
 	})
 	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
-	if code != 0 {
+	if code != 1 {
 		t.Fatalf("ax click exit=%d stdout=%s", code, stdout)
 	}
 	call := desk.lastCallTo("/cu/v1/act")
@@ -1182,8 +1260,12 @@ func TestActAXMapping(t *testing.T) {
 		t.Fatalf("target = %+v", target)
 	}
 	reply := decodeJSON(t, stdout)
-	if reply["path"] != "uia_pattern" {
-		t.Fatalf("path = %v", reply["path"])
+	if reply["code"] != "UNSUPPORTED_CAPABILITY" || reply["path"] != "uia_pattern" {
+		t.Fatalf("reply = %+v", reply)
+	}
+	detail, _ := reply["detail"].(map[string]any)
+	if detail["provider"] != "uia" {
+		t.Fatalf("detail.provider = %v", detail["provider"])
 	}
 }
 
@@ -1262,5 +1344,210 @@ func TestCustomCommandIDAndGrantWithoutToken(t *testing.T) {
 	refusal := decodeJSON(t, stdout)
 	if refusal["code"] != "E_CU_CLI_REFUSED" {
 		t.Fatalf("refusal = %+v", refusal)
+	}
+}
+
+func visionObserveFixture(snapshotID string, width, height int) map[string]any {
+	return map[string]any{
+		"ok": true, "snapshot_id": snapshotID, "snapshot_version": 1,
+		"profile":        map[string]any{"kind": "default", "id": "default", "version": 1},
+		"observers":      []any{"pixel"},
+		"target":         map[string]any{"window_id": 12345, "pid": 6789, "exe": "WeChat.exe"},
+		"capture_bounds": map[string]any{"space": "pixels", "x": 0, "y": 0, "w": 1600, "h": 1200},
+		"frame": map[string]any{
+			"mode": "file", "mime": "image/jpeg", "width": width, "height": height,
+			"bytes": 100, "sha256": "x", "path": `C:\frames\` + snapshotID + ".jpg",
+			"url": "http://127.0.0.1/frames/" + snapshotID, "expires_at": "2026-12-18T08:12:00Z",
+		},
+		"semantic": nil,
+	}
+}
+
+func TestObserveAndMetaIDsAndReadOnlyDisposition(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = visionObserveFixture("snap-1", 800, 600)
+
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "vision", "task_id": "task"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("observe exit=%d stdout=%s", code, stdout)
+	}
+	reply := decodeJSON(t, stdout)
+	if id, _ := reply["id"].(string); !ulidPattern.MatchString(id) {
+		t.Fatalf("observe id = %q", reply["id"])
+	}
+	disposition, _ := reply["disposition"].(map[string]any)
+	if disposition["delivery"] != "not_delivered" || disposition["retry"] != "safe" || reply["retryable"] != false {
+		t.Fatalf("read-only disposition = %+v retryable=%v", disposition, reply["retryable"])
+	}
+
+	withID := commandJSON(t, map[string]any{"id": "caller-observe", "name": "observe.capture", "mode": "vision", "task_id": "task"})
+	code, stdout, _ = runCLIStdin(t, withID, "exec", "-")
+	if code != 0 {
+		t.Fatalf("observe id exit=%d", code)
+	}
+	if reply = decodeJSON(t, stdout); reply["id"] != "caller-observe" {
+		t.Fatalf("command id = %v", reply["id"])
+	}
+
+	code, stdout, _ = runCLIStdin(t, `{"name":"meta.capabilities"}`, "exec", "-")
+	if code != 0 {
+		t.Fatalf("meta exit=%d", code)
+	}
+	reply = decodeJSON(t, stdout)
+	if id, _ := reply["id"].(string); !ulidPattern.MatchString(id) {
+		t.Fatalf("meta id = %q", reply["id"])
+	}
+	disposition, _ = reply["disposition"].(map[string]any)
+	if disposition["delivery"] != "not_delivered" || disposition["retry"] != "safe" {
+		t.Fatalf("meta disposition = %+v", disposition)
+	}
+
+	code, stdout, _ = runCLIStdin(t, `{"id":"caller-meta","name":"meta.capabilities"}`, "exec", "-")
+	if code != 0 {
+		t.Fatalf("meta id exit=%d", code)
+	}
+	if reply = decodeJSON(t, stdout); reply["id"] != "caller-meta" {
+		t.Fatalf("meta command id = %v", reply["id"])
+	}
+
+	start := time.Now()
+	code, stdout, _ = runCLIStdin(t, `{"name":"meta.wait"}`, "exec", "-")
+	if code != 0 {
+		t.Fatalf("wait exit=%d", code)
+	}
+	if elapsed := time.Since(start); elapsed < 400*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("meta.wait default duration = %v", elapsed)
+	}
+	reply = decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	if detail["waited_ms"] != float64(500) {
+		t.Fatalf("waited_ms = %v", detail["waited_ms"])
+	}
+	disposition, _ = reply["disposition"].(map[string]any)
+	if disposition["delivery"] != "not_delivered" || disposition["retry"] != "safe" {
+		t.Fatalf("wait disposition = %+v", disposition)
+	}
+
+	desk.observe = nil
+	desk.observeQueue = nil
+	code, stdout, _ = runCLIStdin(t, command, "exec", "-")
+	if code != 1 {
+		t.Fatalf("observe error exit=%d", code)
+	}
+	reply = decodeJSON(t, stdout)
+	disposition, _ = reply["disposition"].(map[string]any)
+	if disposition["delivery"] != "not_delivered" || disposition["retry"] != "safe" {
+		t.Fatalf("read-only error disposition = %+v", disposition)
+	}
+}
+
+func TestReferenceKeysTransportAndSnapshotDerivation(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.addSnapshot("snap-1")
+	base := map[string]any{
+		"task_id": "task-key", "idempotency_key": "task-key:step-1:key", "delivery": "foreground",
+		"snapshot_id": "snap-1", "transport": "sendinput",
+	}
+
+	hotkey := map[string]any{}
+	for key, value := range base {
+		hotkey[key] = value
+	}
+	hotkey["name"] = "act.vision.key"
+	hotkey["keys"] = "ctrl+s"
+	code, stdout, _ := runCLIStdin(t, commandJSON(t, hotkey), "exec", "-")
+	if code != 0 {
+		t.Fatalf("keys string exit=%d stdout=%s", code, stdout)
+	}
+	action, _ := desk.lastCallTo("/cu/v1/act").body["action"].(map[string]any)
+	if action["type"] != "hotkey" {
+		t.Fatalf("action = %+v", action)
+	}
+	keys, _ := action["keys"].([]any)
+	if len(keys) != 2 || keys[0] != "ctrl" || keys[1] != "s" {
+		t.Fatalf("keys = %+v", keys)
+	}
+
+	arrayKeys := map[string]any{}
+	for key, value := range base {
+		arrayKeys[key] = value
+	}
+	arrayKeys["name"] = "act.vision.key"
+	arrayKeys["keys"] = []string{"alt", "tab"}
+	arrayKeys["idempotency_key"] = "task-key:step-2:key"
+	code, stdout, _ = runCLIStdin(t, commandJSON(t, arrayKeys), "exec", "-")
+	if code != 0 {
+		t.Fatalf("keys array exit=%d stdout=%s", code, stdout)
+	}
+	action, _ = desk.lastCallTo("/cu/v1/act").body["action"].(map[string]any)
+	if action["type"] != "hotkey" {
+		t.Fatalf("array action = %+v", action)
+	}
+
+	synthetic := map[string]any{}
+	for key, value := range base {
+		synthetic[key] = value
+	}
+	synthetic["name"] = "act.vision.key"
+	synthetic["keys"] = "enter"
+	synthetic["transport"] = "synthetic"
+	synthetic["idempotency_key"] = "task-key:step-3:key"
+	code, _, _ = runCLIStdin(t, commandJSON(t, synthetic), "exec", "-")
+	if code != 0 {
+		t.Fatalf("synthetic transport exit=%d", code)
+	}
+
+	message := map[string]any{}
+	for key, value := range base {
+		message[key] = value
+	}
+	message["name"] = "act.vision.key"
+	message["keys"] = "enter"
+	message["transport"] = "message"
+	message["idempotency_key"] = "task-key:step-4:key"
+	code, stdout, _ = runCLIStdin(t, commandJSON(t, message), "exec", "-")
+	if code != 1 {
+		t.Fatalf("message transport exit=%d", code)
+	}
+	if reply := decodeJSON(t, stdout); reply["code"] != "UNSUPPORTED_CAPABILITY" {
+		t.Fatalf("reply = %+v", reply)
+	}
+}
+
+func TestTypeAndKeyDeriveSnapshotWhenReferenceOmitsIt(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = visionObserveFixture("snap-derived", 800, 600)
+
+	typ := map[string]any{
+		"name": "act.vision.type", "task_id": "task-type", "idempotency_key": "task-type:step-1:type",
+		"delivery": "foreground", "transport": "sendinput", "text": "hello",
+	}
+	code, stdout, _ := runCLIStdin(t, commandJSON(t, typ), "exec", "-")
+	if code != 0 {
+		t.Fatalf("type exit=%d stdout=%s", code, stdout)
+	}
+	if snapshot := desk.lastCallTo("/cu/v1/act").body["snapshot_id"]; snapshot != "snap-derived" {
+		t.Fatalf("act snapshot = %v", snapshot)
+	}
+	observeBody := desk.lastCallTo("/cu/v1/observe").body
+	if observeBody["task_id"] != "task-type" {
+		t.Fatalf("derived observe = %+v", observeBody)
+	}
+
+	desk.observe = visionObserveFixture("snap-derived-2", 800, 600)
+	key := map[string]any{
+		"name": "act.vision.key", "task_id": "task-type", "idempotency_key": "task-type:step-2:key",
+		"delivery": "foreground", "transport": "sendinput", "keys": "enter",
+	}
+	code, stdout, _ = runCLIStdin(t, commandJSON(t, key), "exec", "-")
+	if code != 0 {
+		t.Fatalf("key exit=%d stdout=%s", code, stdout)
+	}
+	if snapshot := desk.lastCallTo("/cu/v1/act").body["snapshot_id"]; snapshot != "snap-derived-2" {
+		t.Fatalf("key act snapshot = %v", snapshot)
 	}
 }

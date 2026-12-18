@@ -40,14 +40,6 @@ func runGrant(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return writeGrantRefused(stdout, err.Error())
 	}
-	baseURL, err := discoverEndpoint(stateDir)
-	if err != nil {
-		return writeGrantRefused(stdout, "Desk CU service unreachable; grant facts are unknown: "+err.Error())
-	}
-	if _, err := health(baseURL); err != nil {
-		return writeGrantRefused(stdout,
-			fmt.Sprintf("Desk CU service unreachable at %s; grant facts are unknown: %v", baseURL, err))
-	}
 
 	store := auth.Open(cudirs.AuthPath(configDir), time.Now)
 	tokens, err := store.List()
@@ -62,24 +54,44 @@ func runGrant(args []string, stdout, stderr io.Writer) int {
 	}
 	bound := active > 0
 
+	// Contract §11.6: an unpaired machine returns empty sets, not a bridge
+	// failure, and does not require the service to be running.
+	if !bound {
+		switch resource {
+		case "show":
+			writeJSONOutput(stdout, map[string]any{"bindings": []any{}})
+		case "requests":
+			writeJSONOutput(stdout, map[string]any{"requests": []any{}})
+		default:
+			writeJSONOutput(stdout, map[string]any{"platform": runtime.GOOS, "apps": []any{}, "windows": []any{}})
+		}
+		return 0
+	}
+
+	baseURL, err := discoverEndpoint(stateDir)
+	if err != nil {
+		return writeGrantRefused(stdout, "Desk CU service unreachable; grant facts are unknown: "+err.Error())
+	}
+	if _, err := health(baseURL); err != nil {
+		return writeGrantRefused(stdout,
+			fmt.Sprintf("Desk CU service unreachable at %s; grant facts are unknown: %v", baseURL, err))
+	}
+
 	switch resource {
 	case "show":
-		bindings := []map[string]any{}
-		if bound {
-			bindings = append(bindings, map[string]any{
-				"profile_id":   service.ProfileBinding,
-				"profile_name": "Desk CU",
-				"base_url":     baseURL,
-				"app_scope":    nil,
-				"list_view": map[string]any{
-					"granted":    false,
-					"entries":    nil,
-					"updated_at": "",
-					"cause":      "",
-				},
-				"pending_requests": 0,
-			})
-		}
+		bindings := []map[string]any{{
+			"profile_id":   service.ProfileBinding,
+			"profile_name": "Desk CU",
+			"base_url":     baseURL,
+			"app_scope":    nil,
+			"list_view": map[string]any{
+				"granted":    false,
+				"entries":    nil,
+				"updated_at": "",
+				"cause":      "",
+			},
+			"pending_requests": 0,
+		}}
 		writeJSONOutput(stdout, map[string]any{"bindings": bindings})
 		return 0
 	case "requests":
@@ -87,14 +99,11 @@ func runGrant(args []string, stdout, stderr io.Writer) int {
 		writeJSONOutput(stdout, map[string]any{"requests": []any{}})
 		return 0
 	default: // apps
-		apps := []map[string]any{}
-		if bound {
-			document, failure := readProfileDocument(baseURL)
-			if failure != "" {
-				return writeGrantRefused(stdout, failure)
-			}
-			apps = profileAppEntries(document)
+		document, failure := readProfileDocument(baseURL)
+		if failure != "" {
+			return writeGrantRefused(stdout, failure)
 		}
+		apps := profileAppEntries(document)
 		writeJSONOutput(stdout, map[string]any{
 			"platform": runtime.GOOS,
 			"apps":     apps,
@@ -125,12 +134,15 @@ func writeGrantRefused(stdout io.Writer, message string) int {
 }
 
 func readProfileDocument(baseURL string) (map[string]any, string) {
-	token := loadToken()
+	token, tokenErr := loadToken()
+	if tokenErr != nil {
+		return nil, "the local CU token is not usable: " + tokenErr.Error()
+	}
 	if token == "" {
 		return nil, "the local binding needs a DESK_CU_TOKEN_FILE or DESK_CU_TOKEN to read the Profile registry"
 	}
-	cfg := adapterConfig{baseURL: baseURL, token: token, timeout: requestTimeout()}
-	response, err := cfg.do(http.MethodGet, "/cu/v1/profiles", nil, requestTimeout())
+	cfg := adapterConfig{baseURL: baseURL, token: token, timeout: probeTimeout()}
+	response, err := cfg.do(http.MethodGet, "/cu/v1/profiles", nil, probeTimeout())
 	if err != nil {
 		return nil, "could not read the Profile registry: " + err.Error()
 	}
