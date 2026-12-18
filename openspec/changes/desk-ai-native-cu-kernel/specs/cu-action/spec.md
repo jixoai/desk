@@ -22,7 +22,7 @@ Desk MUST 按 App Profile 的 `act` 链路由高层动作到可配置后端：De
 
 ### Requirement: 动作结果与前后验证
 
-每个动作 MUST 返回执行结果（成功/失败/错误分类）、所用后端、目标引用或坐标、before/after 观察快照或区域、验证结果与耗时。Desk MUST 支持超时、重试策略和幂等保护；验证失败 MUST NOT 报告为成功。
+每个动作 MUST 返回执行结果（成功/失败/错误分类）、所用后端、目标引用或坐标、before/after 观察快照或区域、验证结果与耗时。Desk MUST 支持超时、重试策略和幂等保护；验证失败 MUST NOT 报告为成功。对点击/发送/提交等破坏性或易重复动作，MUST 定义 retryability 与幂等键，禁止重试导致二次点击或重复发送。
 
 #### Scenario: 动作后的验证
 
