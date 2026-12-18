@@ -6,7 +6,7 @@
 - [x] 0.2 建立 OpenSpec change `desk-ai-native-cu-kernel`（proposal/design/specs/tasks）并通过 `validate --strict`
 - [x] 0.3 独立子代理复核 change 文档；修复 P0/P1 后再次独立复核（PASS）
 - [x] 0.4 Owner 2026-12-18 在 issue #5 确认定稿（按会话回复执行）；`await-owner` 已摘除，可进入实现拆分
-- [ ] 0.5 与 Keel 冻结共享 CU contract（端点、JSON schema、配对 token、错误码、事件、版本、幂等键、截图传输）；Depends on 0.4；验收：双方文档/契约测试通过
+- [x] 0.5 与 Keel 冻结共享 CU contract（端点、JSON schema、配对 token、错误码、事件、版本、幂等键、截图传输）；Depends on 0.4；验收：双方文档/契约测试通过；证据：PR #8（squash `f7c0c3c`，head `f3eadad`），独立复核 2 轮后 `MERGE`（P0=0/P1=0），`docs/cu-contract.md` 1262 行；Keel task 0.5 同步勾选；契约测试由实现任务 2.x/2.5 落地
 
 ## 1. App Capability Profile
 
