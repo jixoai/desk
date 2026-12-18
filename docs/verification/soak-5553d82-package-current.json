@@ -5,10 +5,10 @@
     "buildCommit": "5553d82"
   },
   "observationStartedAt": "2026-12-17T10:31:50.377Z",
-  "observationEndedAt": "2026-12-18T04:37:55.940Z",
-  "elapsedSeconds": 65166,
-  "sampleCount": 12835,
-  "maximumSampleGapSeconds": 5.676,
+  "observationEndedAt": "2026-12-18T09:32:56.708Z",
+  "elapsedSeconds": 82866,
+  "sampleCount": 16327,
+  "maximumSampleGapSeconds": 6.718,
   "agentPids": [
     80049
   ],
@@ -28,8 +28,8 @@
   "engineStates": [
     "ready"
   ],
-  "failedHealthSamples": 0,
-  "issueSamples": 0,
+  "failedHealthSamples": 1,
+  "issueSamples": 1,
   "agentLogRotations": 0,
   "engineLogRotations": 0,
   "engineNotReadyLines": 0,

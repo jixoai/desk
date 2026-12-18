@@ -1,12 +1,12 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-18 08:25（Asia/Shanghai）
+更新时间为 2026-12-18 17:35（Asia/Shanghai）
 
 ## 范围与结论
 
 本报告只覆盖 desk 项目。未读取、修改或运行用户本地的 screen-relay fork。被测版本为 `/tmp` 隔离安装的 desk 发布包，engine 使用 npm 上游 screen-relay 0.2.0。
 
-代码、候选发布包、回归脚本和本机浏览器证据已更新。当前最终候选来自提交 `5553d82`，tarball SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`，桥构建指纹为 `5553d82`。最终包的 24 小时观察从 2026-12-17 10:30:11 UTC 开始，预计不早于 2026-12-18 10:30:11 UTC 完成。生产公网只读检查成功，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
+代码、候选发布包、回归脚本和本机浏览器证据已更新。当前最终候选来自提交 `5553d82`，tarball SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`，桥构建指纹为 `5553d82`。最终包的 24 小时观察基线从 2026-12-17 10:30:11 UTC 开始，进程采样从 10:31:50 UTC 开始，完成完整 24 小时采样需等待 2026-12-18 10:31:50 UTC 后的新样本。生产公网只读检查成功，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
 
 ## 发布包与自动化测试
 
@@ -125,3 +125,11 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 - `pnpm-lock.yaml` 改动随本次工作提交保留。
 - 更早隔离安装上游 engine 曾增加／升级 Homebrew 依赖，状态没有回滚。
 - 初次夹具曾把 Relay 数据目录误设到仓库忽略目录 `data/`。该次单个测试 state 文件已移动到 `/tmp/desk-current-final-e2e/first-attempt-repo-data/`。后续 Relay、agent、engine 数据均位于 `/tmp`。
+
+
+### 24 小时窗口的最终复核补充
+
+- 2026-12-18 09:35 UTC 时，观察窗口已覆盖约 23 小时 5 分。共 16,353 个样本，最大间隔 6.718 秒，agent PID `80049`、bridge PID `80072`、端口 `64180` 和 engine PID `71067` 均未变化。agent 与 engine 日志无轮转，目标错误增量均为零。
+- 严格运行 verifier 额外将 2026-12-18 06:42:58 UTC 的单次 bridge health 探测超时列为 issue，因此严格 verifier 当前为 failed。该样本及前后样本的 agent/bridge/engine PID、listener 端口、engine ready 状态和 token 均保持不变，前后 health 探测分别在约 5 秒后成功。故障行完整保留在原始 JSONL 中。
+- 随后以 250 ms 间隔连续做了 60 次只读 health 探测，60/60 成功，p50 约 2.0 ms、p95 约 2.5 ms、最大约 38.1 ms。记录在 `verification/bridge-health-probe-2026-12-18.json`。这不能回溯证明先前 900 ms 探测超时的瞬时原因，也不覆盖公网。
+- `.agents/e2e/audit-acceptance-criteria.mjs` 按交接中的三条原始标准分别输出结果，并把 health 探测异常单独披露。当前快照在 `verification/reliability-audit-2026-12-18-current.json`。24 小时采样尚未达到首样本加 24 小时，第一和第三项仍 pending。

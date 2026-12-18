@@ -1,0 +1,63 @@
+{
+  "package": {
+    "tarball": "/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz",
+    "sha256": "dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e",
+    "buildCommit": "5553d82"
+  },
+  "baselineStartedAt": "2026-12-17T10:30:11.159Z",
+  "firstSampleAt": "2026-12-17T10:31:50.377Z",
+  "observationEndedAt": "2026-12-18T09:36:59.967Z",
+  "strictHealthProbeFailures": [
+    "2026-12-18T06:42:58.065Z"
+  ],
+  "criteria": [
+    {
+      "id": 1,
+      "statement": "one agent has exactly one desk-rtc child and the bridge PID/port stay fixed",
+      "passed": false,
+      "evidence": {
+        "agentPid": 80049,
+        "bridgePid": 80072,
+        "bridgePort": 64180,
+        "baselineToEndSeconds": 83209,
+        "firstSampleDelaySeconds": 99.218,
+        "sampleCount": 16375,
+        "maximumSampleGapSeconds": 6.718,
+        "topologyFailureSamples": 0,
+        "healthProbeFailureSamples": [
+          "2026-12-18T06:42:58.065Z"
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "statement": "viewer trace contains rtc-live, peerConnection connected, and non-empty pairs",
+      "passed": true,
+      "evidence": {
+        "packageSha256Matches": true,
+        "samples": 180,
+        "liveSamples": 180,
+        "connectedSamples": 180,
+        "pairs": [
+          "host->host"
+        ],
+        "resolutions": [
+          "3840x2160"
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "statement": "zero engine not ready and zero 已失联 log lines for the full 24-hour window",
+      "passed": false,
+      "evidence": {
+        "baselineToEndSeconds": 83209,
+        "logFileRotations": 0,
+        "engineNotReadyLines": [],
+        "disconnectedLines": [],
+        "sampleCoverageComplete": true
+      }
+    }
+  ],
+  "passed": false
+}

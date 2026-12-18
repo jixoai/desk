@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const [watchPath, baselinePath, viewerSummaryPath, viewerTracePath] = process.argv.slice(2);
+assert.ok(watchPath && baselinePath && viewerSummaryPath && viewerTracePath,
+  'usage: node audit-acceptance-criteria.mjs WATCH.jsonl BASELINE.json VIEWER.json VIEWER_TRACE.jsonl');
+
+const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+const rows = readFileSync(watchPath, 'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
+const viewer = JSON.parse(readFileSync(viewerSummaryPath, 'utf8'));
+const trace = readFileSync(viewerTracePath, 'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
+assert.ok(rows.length > 1, 'runtime window needs multiple samples');
+
+const times = rows.map(row => Date.parse(row.wall));
+const gaps = times.slice(1).map((time, index) => time - times[index]);
+const baselineStart = Date.parse(baseline.startedAt);
+const firstSample = times[0];
+const end = times.at(-1);
+const baselineToEndSeconds = (end - baselineStart) / 1000;
+const maxGapSeconds = Math.max(...gaps) / 1000;
+const healthFailures = rows.filter(row => !row.health).map(row => row.wall);
+const topologyFailures = rows.filter(row => row.parent !== baseline.agent?.pid ||
+  row.children.length !== 1 || row.children[0]?.pid !== baseline.bridge?.pid ||
+  row.children[0]?.port !== baseline.bridge?.port || row.engineBridges.length !== 1 ||
+  row.engineBridges[0]?.pid !== baseline.bridge?.pid || row.engineBridges[0]?.ppid !== baseline.agent?.pid ||
+  row.engine.pid !== baseline.engine?.pid || row.engine.port !== baseline.engine?.port ||
+  row.engine.state !== 'ready').map(row => row.wall);
+const logRows = rows.flatMap(row => row.logs.map(log => ({wall:row.wall, ...log})));
+const rotations = logRows.filter(log => log.rotated || log.missing);
+const engineNotReadyLines = logRows.filter(log => log.engineNotReady > 0)
+  .map(log => ({wall:log.wall, path:log.path, count:log.engineNotReady}));
+const disconnectedLines = logRows.filter(log => log.disconnected > 0)
+  .map(log => ({wall:log.wall, path:log.path, count:log.disconnected}));
+const coverageComplete = gaps.every(gap => gap < 30_000) && firstSample - baselineStart < 120_000;
+
+const traceSamples = trace.filter(row => row.kind === 'sample');
+const tracePairs = trace[0]?.summary?.pairs ?? [];
+const browserEvidenceMatchesPackage = viewer.packageSha256 === baseline.package?.sha256;
+const browserTracePasses = browserEvidenceMatchesPackage && viewerSamplesMatch(traceSamples, viewer) &&
+  tracePairs.length > 0 && viewer.liveSamples === viewer.samples && viewer.connectedSamples === viewer.samples;
+function viewerSamplesMatch(samples, summary) {
+  return samples.length === summary.samples &&
+    samples.every(sample => sample.transportState === 'rtc-live' && sample.peerConnection === 'connected') &&
+    samples.every(sample => sample.width > 0 && sample.height > 0);
+}
+
+const criteria = [
+  {
+    id: 1,
+    statement: 'one agent has exactly one desk-rtc child and the bridge PID/port stay fixed',
+    passed: topologyFailures.length === 0 && coverageComplete && baselineToEndSeconds >= 86_400,
+    evidence: {
+      agentPid: baseline.agent?.pid,
+      bridgePid: baseline.bridge?.pid,
+      bridgePort: baseline.bridge?.port,
+      baselineToEndSeconds: Math.round(baselineToEndSeconds),
+      firstSampleDelaySeconds: +((firstSample - baselineStart) / 1000).toFixed(3),
+      sampleCount: rows.length,
+      maximumSampleGapSeconds: +maxGapSeconds.toFixed(3),
+      topologyFailureSamples: topologyFailures.length,
+      healthProbeFailureSamples: healthFailures,
+    },
+  },
+  {
+    id: 2,
+    statement: 'viewer trace contains rtc-live, peerConnection connected, and non-empty pairs',
+    passed: browserTracePasses,
+    evidence: {
+      packageSha256Matches: browserEvidenceMatchesPackage,
+      samples: traceSamples.length,
+      liveSamples: traceSamples.filter(sample => sample.transportState === 'rtc-live').length,
+      connectedSamples: traceSamples.filter(sample => sample.peerConnection === 'connected').length,
+      pairs: tracePairs,
+      resolutions: viewer.resolution,
+    },
+  },
+  {
+    id: 3,
+    statement: 'zero engine not ready and zero 已失联 log lines for the full 24-hour window',
+    passed: baselineToEndSeconds >= 86_400 && coverageComplete && rotations.length === 0 &&
+      engineNotReadyLines.length === 0 && disconnectedLines.length === 0,
+    evidence: {
+      baselineToEndSeconds: Math.round(baselineToEndSeconds),
+      logFileRotations: rotations.length,
+      engineNotReadyLines,
+      disconnectedLines,
+      sampleCoverageComplete: coverageComplete,
+    },
+  },
+];
+
+const result = {
+  package: baseline.package,
+  baselineStartedAt: baseline.startedAt,
+  firstSampleAt: rows[0].wall,
+  observationEndedAt: rows.at(-1).wall,
+  strictHealthProbeFailures: healthFailures,
+  criteria,
+  passed: criteria.every(criterion => criterion.passed),
+};
+console.log(JSON.stringify(result, null, 2));
