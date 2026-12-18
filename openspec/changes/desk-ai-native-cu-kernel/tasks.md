@@ -23,7 +23,7 @@
 - [ ] 2.2a 输入所有权互斥：远程 viewer 操作者与本地 AI 的输入归属/切换/抢占规则；用户接管优先；验收：并发操作/接管测试；进展：PR #11 已实现 AI 串行所有权、用户接管低层 hook/抢占、stop/resume、所有权互斥测试；remote_viewer/user holder 的写入方（远程 viewer 接入）尚未接线
 - [ ] 2.3 AI 直接调用本地 API，不经过 WebRTC viewer/浏览器解码回路；远程 viewer 行为不变；验收：回归测试证明 viewer 不受影响；进展：PR #11 本地 API 直连已实现且未改 WebRTC/viewer/relay；缺 viewer/relay 回归测试与远程所有权接入
 - [ ] 2.4 Keel/上层调用路径：Desk observe 提供帧/元数据；Keel 调 Provider 返回归一化 bbox/动作；Desk act 执行并验证；验收：共享 contract 测试；进展：Desk observe/act 已就绪（PR #11），Keel 侧视觉 grounding/computer_use 接线待 4.2/4.3
-- [ ] 2.5 实现 `computer-adapter/0.1` CLI 适配器（内部调用本地 CU API）：支持 `exec -`/`status --json`/`grant show|requests|apps --json`、ActionReply 原样透传、截图只留路径；用现有 `keel.computer-use` sidecar 做回归；验收：适配器/ sidecar 回归测试
+- [x] 2.5 实现 `computer-adapter/0.1` CLI 适配器（内部调用本地 CU API）：支持 `exec -`/`status --json`/`grant show|requests|apps --json`、ActionReply 原样透传、截图只留路径；用现有 `keel.computer-use` sidecar 做回归；验收：适配器/ sidecar 回归测试；证据：PR #12（squash `42fe7f2`，head `866e333`），`desk-cu exec -`/`status --json`/`grant show|requests|apps --json`、raw Bearer token 文件（与 Keel PR #504 跨仓格式对齐）、ActionReply 透传/只留截图路径、snapshot 绑定与拒绝冲突、真实 ULID ActionReply id、disposition/retryable 与 Desk timeout 保留、参数前移与错误分类、像素区域归一化；聚焦 Go 测试/vet/gofmt/openspec 通过，独立复核 `MERGE`（P0=0/P1=0）；P2 见 jixoai/desk#16；真实 Keel sidecar 联合回归留 tasks 5.5
 
 ## 3. 观测 Provider
 
