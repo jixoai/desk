@@ -36,7 +36,7 @@
   },
   "commands": [
     { "command": "openspec validate desk-ui-solid-glass --strict", "exit": 0, "result": "Change 'desk-ui-solid-glass' is valid" },
-    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — TypeScript compiler API AST parser: vendor/nsh-base constant string/template/binary-concat reach, static import/export, import(), require, module.require, require.resolve, require.call/apply/bind/[...], require?.(), createRequire, aliases, template interpolation, regex-quote and JSX-apostrophe cases, JS escapes, App.ts, src/vendor, src/third_party, src/.hidden, compound colour/gradient/shadow styles and barrel drift rejected; clean twin (incl. text-[13px], obj.require, holder.require('./solid-glass'), local require) passes" },
+    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — TypeScript Program + TypeChecker: vendor/nsh-base constant string/template/concat reach; namespace/default node:module imports, module['createRequire'], destructuring/object/return/globalThis aliases, require forms, static local loader allowlist, shadowed local require/alias clean, template interpolation and regex/JSX edge cases, App.ts/src vendor/src third_party/src hidden, compound colour/gradient/shadow and concat/template/conditional styles, barrel drift" },
     { "command": "node scripts/solid-glass-imports.mjs --app apps/fde2e-desk", "exit": 0, "result": "clean — exactly one barrel export, no nsh/base, no legacy local styles" },
     { "command": "node apps/fde2e-desk/test/model.test.mjs", "exit": 0, "result": "7/7 passed" },
     { "command": "node apps/fde2e-desk/test/codec-policy.test.mjs", "exit": 0, "result": "22/22 passed" },

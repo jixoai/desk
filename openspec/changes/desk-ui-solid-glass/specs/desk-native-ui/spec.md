@@ -65,20 +65,26 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 ### Requirement: 导入与风格门禁覆盖全部绕过路径
 
-门禁 MUST 使用 TypeScript 编译器 API 解析 AST，扫描 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`/`node_modules`/`dist`/`.git`）；常量字符串/template/拼接到达 vendored SG 或 `nsh/base`、各类 loader、`nsh/base` 直连与样式 token MUST 被拒绝；非静态 loader 参数与解析错误 MUST fail closed；clean 用法 MUST NOT 误报。`--self-test` MUST 覆盖全部绕过用例。
+门禁 MUST 使用 TypeScript 编译器 API（Program + TypeChecker 语义/作用域解析）扫描 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`/`node_modules`/`dist`/`.git`）；解析错误 MUST fail closed。常量字符串/template/拼接/条件到达 vendored SG 或 `nsh/base`、以及非静态或越权 loader 调用 MUST 被拒绝；静态常量且解析到 app 内非 vendor 本地路径的 loader 调用、`obj.require`/`holder.require` 与词法遮蔽的本地 `require`/别名 MUST 放行；样式 token（含求值后的拼接/template/条件）MUST 检查且不误报 `text-[13px]`。`--self-test` MUST 覆盖全部绕过用例。
 
 #### Scenario: 第二入口与绕过都被拒绝
 
-- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`、`.tsx`/`.jsx`）使用归一化/转义路径、template 插值、二元拼接、`const r = module.require`/`(require)`、`require.call`/`?.`/`["resolve"]`/`bind`、`createRequire`、正则含引号、JSX 文本撇号等写法指向 vendored SG 或 `nsh/base`
+- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`、`.tsx`/`.jsx`）使用归一化/转义路径、template 插值、二元/模板拼接、namespace/default `node:module` import、`module["createRequire"]`、解构/对象/返回/`globalThis.require` 别名、`require.call`/`?.`/`["resolve"]`/`bind`、`createRequire`、正则含引号、JSX 文本撇号等写法，配合非静态目标指向 vendored SG 或 `nsh/base`
 - **WHEN** 运行 import gate
 - **THEN** 相对路径先解析到匹配的 vendor 根（fixture 用独立 vendor 根与归一化/转义路径，不靠字面 vendor 子串），隐藏目录也被扫描，每个文件都产生非零退出与可定位违规
-- **AND** clean fixture（含 `text-[13px]`、`obj.require`、`holder.require("./solid-glass")`、本地 `require` 变量）仍然通过
+- **AND** clean fixture（含 `text-[13px]` 及其拼接、`obj.require`、`holder.require("./solid-glass")`、词法遮蔽的本地 `require`/别名与静态本地 loader 调用）仍然通过
 
 #### Scenario: 非静态 loader 与解析错误 fail closed
 
 - **GIVEN** 消费者文件调用 `import(variable)` / `require(variable)` / 别名 loader 传入非静态参数，或文件包含 TypeScript 解析错误
 - **WHEN** 运行 import gate
 - **THEN** gate 非零退出，并分别报告 non-constant specifier 或 TypeScript parse error
+
+#### Scenario: 作用域与静态本地 loader 不误报
+
+- **GIVEN** clean fixture 包含 `const require = (v) => v; require("./not-vendor")`、外层 `const load = require` + 函数内遮蔽 `load`、`holder.require("./solid-glass")`、静态本地 `require("./local-helper")`/`require.resolve`/`import()`
+- **WHEN** 运行 import gate
+- **THEN** 仅真实 loader 目标被检查，上述本地函数/属性调用/遮蔽名称保持 clean
 
 #### Scenario: barrel 漂移被拒绝
 
@@ -88,10 +94,10 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 #### Scenario: 命名/任意颜色与阴影被拒绝
 
-- **GIVEN** 消费者文件使用 `bg-black`、`text-red-500`、`border-gray-200`、`bg-[red]`、`text-[#fff]`、`border-[1px_solid_red]`、`bg-[linear-gradient(red,blue)]`、`shadow-[...]`、`rounded-[...]` 或字面 hex/`oklch()`/`rgb()`
+- **GIVEN** 消费者文件使用 `bg-black`、`text-red-500`、`border-gray-200`、`bg-[red]`、`text-[#fff]`、`border-[1px_solid_red]`、`bg-[linear-gradient(red,blue)]`、`shadow-[...]`、`rounded-[...]`、字面 hex/`oklch()`/`rgb()`，或常量拼接/template/条件表达式求值后命中这些 token
 - **WHEN** 运行 import gate
 - **THEN** 每条样式命中的文件都产生违规
-- **AND** 仅使用 `text-[13px]`、`border-[1.5px]` 的 clean fixture 通过
+- **AND** 仅使用 `text-[13px]`、`border-[1.5px]` 及其常量拼接/template 的 clean fixture 通过
 
 ### Requirement: 二进制分发包含 MIT notices
 
