@@ -65,26 +65,27 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 ### Requirement: 导入与风格门禁覆盖全部绕过路径
 
-门禁 MUST 使用 TypeScript 编译器 API（Program + TypeChecker 语义/作用域解析）扫描 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`/`node_modules`/`dist`/`.git`）；解析错误 MUST fail closed。常量字符串/template/拼接/条件到达 vendored SG 或 `nsh/base`、以及非静态或越权 loader 调用 MUST 被拒绝；静态常量且解析到 app 内非 vendor 本地路径的 loader 调用、`obj.require`/`holder.require` 与词法遮蔽的本地 `require`/别名 MUST 放行；样式 token（含求值后的拼接/template/条件）MUST 检查且不误报 `text-[13px]`。`--self-test` MUST 覆盖全部绕过用例。
+门禁 MUST 用 TypeScript Program（`moduleDetection: Force`）+ AST 扫描 `App.*` 与 `src/**`（含隐藏/vendor 目录，跳过 `.nsh`/`node_modules`/`dist`/`.git`），解析错误 fail closed。app 源码 MUST NOT 出现 `require`/`createRequire` 标识符或字符串、`node:module`/`module` import/export 或 `import = require`。动态 `import()` ONLY 单一静态常量且解析到 app 内非 vendor/non-`nsh/base` 路径；未知/多值/越权 fail closed。常量字符串/template/拼接/条件到达 vendor/nsh-base MUST 拒绝，未知分支/赋值/调用结果 MUST poison。样式 MUST 检查 AST 字符串/模板/拼接/条件且不误报 `text-[13px]`。`--self-test` MUST 覆盖规则。
 
-#### Scenario: 第二入口与绕过都被拒绝
+#### Scenario: Node/CJS loader 在 app 源码中一律拒绝
 
-- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`、`.tsx`/`.jsx`）使用归一化/转义路径、template 插值、二元/模板拼接、namespace/default `node:module` import、`module["createRequire"]`、解构/对象/返回/`globalThis.require` 别名、`require.call`/`?.`/`["resolve"]`/`bind`、`createRequire`、正则含引号、JSX 文本撇号等写法，配合非静态目标指向 vendored SG 或 `nsh/base`
+- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`、`.tsx`/`.jsx`）出现 `require`/`createRequire` 标识符或字符串（含 `declare const require`、跨文件 alias/export、参数传递、`get.call`/`bind`、`new require`、`global.require`/`globalThis.require`、`module["createRequire"]`、解构/对象/返回别名）、`node:module`/`module` import/export 或 `import = require`
 - **WHEN** 运行 import gate
-- **THEN** 相对路径先解析到匹配的 vendor 根（fixture 用独立 vendor 根与归一化/转义路径，不靠字面 vendor 子串），隐藏目录也被扫描，每个文件都产生非零退出与可定位违规
-- **AND** clean fixture（含 `text-[13px]` 及其拼接、`obj.require`、`holder.require("./solid-glass")`、词法遮蔽的本地 `require`/别名与静态本地 loader 调用）仍然通过
+- **THEN** 不论是否调用、是否有本地同名声明，每个命中文件都产生非零退出与可定位违规
+- **AND** clean fixture（静态 app 内 `import()`、`text-[13px]` 及拼接、普通 `globalThis` 引用）通过
+- **AND** 本策略不承诺覆盖 `eval`/`Function`/动态计算属性等任意混淆
 
-#### Scenario: 非静态 loader 与解析错误 fail closed
+#### Scenario: 动态 import 与未知值传播 fail closed
 
-- **GIVEN** 消费者文件调用 `import(variable)` / `require(variable)` / 别名 loader 传入非静态参数，或文件包含 TypeScript 解析错误
+- **GIVEN** 消费者文件使用 `import(variable)`、`import(cond ? "./local" : getPath())`、`target = dyn`、`const target = getPath()` 或 `import(cond ? "./local-a" : "./local-b")`
 - **WHEN** 运行 import gate
-- **THEN** gate 非零退出，并分别报告 non-constant specifier 或 TypeScript parse error
+- **THEN** gate 判定非静态/未知/多值并 fail closed；只有单一静态常量且解析到 app 内非 vendor 路径的 `import()` 才通过
 
-#### Scenario: 作用域与静态本地 loader 不误报
+#### Scenario: 第二入口与 vendor 常量绕过都被拒绝
 
-- **GIVEN** clean fixture 包含 `const require = (v) => v; require("./not-vendor")`、外层 `const load = require` + 函数内遮蔽 `load`、`holder.require("./solid-glass")`、静态本地 `require("./local-helper")`/`require.resolve`/`import()`
+- **GIVEN** 消费者文件使用归一化/转义路径、template 插值、二元/模板拼接、正则含引号、JSX 文本撇号等写法，指向 vendored SG 或 `nsh/base`
 - **WHEN** 运行 import gate
-- **THEN** 仅真实 loader 目标被检查，上述本地函数/属性调用/遮蔽名称保持 clean
+- **THEN** 相对路径先解析到匹配的 vendor 根（fixture 用独立 vendor 根与归一化/转义路径，不靠字面 vendor 子串），隐藏目录也被扫描，每个文件都产生非零退出与违规
 
 #### Scenario: barrel 漂移被拒绝
 

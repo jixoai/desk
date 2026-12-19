@@ -65,18 +65,19 @@ public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）�
 - `NativeShell` 的控件文案走中文 `labels`；不保留外观 toggle（没有持久化偏好存储），
   外观跟随系统，避免重启后设置悄悄失效。
 - 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带
-  `--self-test`）用 TypeScript 编译器 API Program + TypeChecker（根 `typescript` devDependency）
-  解析 AST 与符号/词法作用域，扫描 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、
-  `src/third_party`；仅跳过 `.nsh`、`node_modules`、`dist`、`.git`；`.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`）：
-  唯一 barrel 必须恰好一条静态 `export *`；任何常量字符串/template/二元拼接/条件表达式（含 JS 转义）
-  求值后到达 vendored SG 或 `nsh/base`，不论用途都拒绝；`import()`、`require`、`module.require`、
-  `require.resolve`、`require.call/apply/bind/[...]`、`require?.()`、`createRequire` 及经
-  namespace/default import、解构、对象属性、返回函数、`globalThis.require` 得到的别名都按 loader 解析；
-  只有单一静态常量且解析到 app 内非 vendor 本地路径的调用放行，非静态参数/目标、`createRequire` 与
-  间接调用 fail closed；`obj.require`/`holder.require` 属性调用、词法遮蔽的本地 `require`/别名调用
-  不误报；解析错误 fail closed；样式在 AST 字符串/模板文本及求值后的常量拼接/template/条件表达式上
-  检查（注释忽略；命名/任意颜色、复合/渐变、阴影、圆角、字面颜色拒绝；非颜色 `text-[13px]` 及其
-  拼接不误报）；`test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
+  `--self-test`）用 TypeScript Program（`moduleDetection: Force`）+ AST 扫描 `App.*`（含 `App.ts`）
+  与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`、`node_modules`、`dist`、
+  `.git`；`.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`），解析错误 fail closed。策略是 app 源码**禁止
+  Node/CJS loader**：任何名为 `require`/`createRequire` 的标识符（引用/声明/参数/类型/属性名如
+  `foo.require`，无本地例外）、值为 `"require"`/`"createRequire"` 的字符串、来自 `node:module`/
+  `module` 的 import/export 与 `import = require` 都拒绝；`import()` 只允许单一静态常量且解析到 app 内
+  非 vendor/non-`nsh/base` 本地路径，非静态/未知/多值/越权 fail closed；任何常量求值的
+  string/template/二元拼接/条件表达式到达 vendor SG 或 `nsh/base` 不论用途都拒绝，未知分支/赋值/
+  调用结果 poison 为 unknown、不折叠为 local；静态 import/export specifier 同样拒绝 vendor/nsh-base；
+  唯一 barrel 必须恰好一条静态 `export *`。样式在 AST 字符串/模板文本与求值后的常量拼接/template/
+  条件上检查（注释忽略；命名/任意颜色、复合/渐变、阴影、圆角、字面颜色拒绝；非颜色 `text-[13px]`
+  及其拼接不误报）。精确边界：不承诺覆盖 `eval`/`Function`/动态计算属性键等任意混淆。
+  `test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
 - 许可：`install-app.sh` 在 `nsh package` 后把 submodule 的 `LICENSE`/`NOTICE` 与
   `THIRD_PARTY_NOTICES.md`（含 SG MIT 与 DeepLethe theme MIT 全文）写入
   `.app/Contents/Resources/licenses/`，按原身份、entitlements 与 runtime 选项重签，
