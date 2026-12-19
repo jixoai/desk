@@ -36,7 +36,7 @@
   },
   "commands": [
     { "command": "openspec validate desk-ui-solid-glass --strict", "exit": 0, "result": "Change 'desk-ui-solid-glass' is valid" },
-    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, App.ts, src/vendor, src/third_party, createRequire/require.resolve/aliased require, nsh/base, named/arbitrary colour+shadow styles and barrel drift rejected; clean twin (incl. text-[13px]) passes" },
+    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, template interpolation loader, JS \\uXXXX/\\xXX escapes, App.ts, src/vendor, src/third_party, src/.hidden, createRequire/require.resolve/aliased require calls, nsh/base, named/arbitrary compound colour/gradient/shadow styles and barrel drift rejected; clean twin (incl. text-[13px], obj.require, local require) passes" },
     { "command": "node scripts/solid-glass-imports.mjs --app apps/fde2e-desk", "exit": 0, "result": "clean — exactly one barrel export, no nsh/base, no legacy local styles" },
     { "command": "node apps/fde2e-desk/test/model.test.mjs", "exit": 0, "result": "7/7 passed" },
     { "command": "node apps/fde2e-desk/test/codec-policy.test.mjs", "exit": 0, "result": "22/22 passed" },
@@ -48,7 +48,7 @@
     { "command": "pnpm typecheck", "exit": 0, "result": "packages shared/web/agent/relay passed" },
     { "command": "pnpm test", "exit": 0, "result": "build + package tests passed; Node suites 68/68 and 4/4" },
     { "command": "bash -n apps/fde2e-desk/scripts/install-app.sh", "exit": 0, "result": "shell syntax ok; packages notices, re-signs, verifies, supports --package-only; unknown arg and --package-only with trailing arg exit 2" },
-    { "command": "fake nsh/codesign install-app.sh --package-only (temp fixture outside repo)", "exit": 0, "result": "success: three license files written, re-sign preserves entitlements+runtime, verify passes, temp entitlements removed; failure: simulated re-sign failure exits 1 and EXIT trap removes temp entitlements" },
+    { "command": "fake nsh/codesign install-app.sh --package-only (temp fixture outside repo, not committed)", "exit": 0, "result": "mock smoke only: three license files written; script invoked mock codesign with --options runtime and --entitlements <tmp> and then --verify, and EXIT trap removed temp on simulated failure. The mock cannot prove real entitlements/runtime preservation or real signing; those remain unchecked (see not_covered)" },
     { "command": "nsh 0.10.0 check (temp copy, stubbed native, no Rust)", "exit": 0, "result": "type check passed after fixing the shell.ts lane predicate" },
     { "command": "nsh 0.10.0 test (temp copy, stubbed native, no Rust)", "exit": 0, "result": "3/3 native-ui.test.ts passed" },
     { "command": "nsh 0.10.0 build (temp copy, stubbed native, no Rust)", "exit": 0, "result": "Built App.tsx (235.9 KB js / 547.7 KB bytecode)" },

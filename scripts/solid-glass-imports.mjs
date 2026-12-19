@@ -7,10 +7,11 @@
 // Three rules:
 //
 //   1. Only that barrel may reach `third_party/nsh-solid-glass/src/sg/**`.
-//      Specifiers are tokenized (not line-matched) and resolved, so `./`,
-//      `../`, query strings, backticks and dynamic imports cannot make a second
-//      door. The barrel itself must be exactly one `export * from` of the
-//      public index: no extra `nsh/base` or demo export.
+//      Specifiers are tokenized (not line-matched), JS-unescaped and resolved,
+//      so `./`, `../`, `\uXXXX`, query strings, backticks, template
+//      interpolations and dynamic imports cannot make a second door. The
+//      barrel itself must be exactly one `export * from` of the public index:
+//      no extra `nsh/base` or demo export.
 //   2. Consumer files must not import `nsh/base` directly: controls come from
 //      the Solid Glass barrel, not a second hand-styled layer. Indirect
 //      loaders (`createRequire`, `require.resolve`, aliased `require`) and
@@ -20,9 +21,9 @@
 //      literal colours. Arbitrary non-colour sizes such as `text-[13px]` are
 //      allowed. Surfaces come from SG materials and theme tokens.
 //
-// All `src/**` code files are scanned, including any `vendor`/`third_party`
-// subdirectory (only build/cache dirs are skipped), plus `App.*` entries
-// including `App.ts`.
+// All `src/**` code files are scanned, including hidden dirs and any
+// `vendor`/`third_party` subdirectory (only build/cache dirs are skipped),
+// plus `App.*` entries including `App.ts`.
 //
 // Usage (cwd-independent):
 //   node <repo>/scripts/solid-glass-imports.mjs --app apps/fde2e-desk
@@ -52,10 +53,12 @@ const COLOR =
   "black|white|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|primary|secondary|muted|foreground|background|card|popover|border|input|ring|destructive|accent|success|warning|info";
 
 // Arbitrary colour/shadow utilities, not arbitrary sizes: `text-[13px]` is
-// allowed while `bg-[red]`, `text-[#fff]`, `bg-[rgb(...)]` and
-// `shadow-[0_0_2px_black]` are rejected.
+// allowed while `bg-[red]`, `text-[#fff]`, `bg-[rgb(...)]`,
+// `border-[1px_solid_red]`, `bg-[linear-gradient(red,blue)]` and
+// `shadow-[0_0_2px_black]` are rejected. The lookahead checks the bracketed
+// value for colour tokens (hex, colour function/var, named colour boundary).
 const ARBITRARY_COLOUR = new RegExp(
-  `\\b(?:bg|text|border|ring|fill|stroke|from|to|via|outline|decoration|divide|placeholder|caret|accent)-\\[(?:[^\\]]*?(?:#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|oklch\\(|color-mix\\(|color:|var\\(--)[^\\]]*|(?:${COLOR})(?:\\/\\d+)?)\\]`,
+  `\\b(?:bg|text|border|ring|fill|stroke|from|to|via|outline|decoration|divide|placeholder|caret|accent)-\\[(?=[^\\]]*(?:#[0-9a-fA-F]{3,8}(?![0-9a-fA-F])|(?:rgba?|hsla?|oklch|oklab|lab|lch|color-mix|color|hwb)\\(|var\\(--|(?:${COLOR})(?=[^a-z0-9._-]|\\])|[^\\]]*[^a-z0-9._-](?:${COLOR})(?=[^a-z0-9._-]|\\])))[^\\]]*\\]`,
   "g",
 );
 
@@ -73,8 +76,9 @@ const LEGACY_STYLE = [
   /\b(?:oklch|rgba?|hsla?)\(/g,
 ];
 
-// `vendor`/`third_party` under src are intentionally scanned: hiding a second
-// copy of SG there must not bypass the one-door rule.
+// `vendor`/`third_party` and hidden dirs under src are intentionally scanned:
+// hiding a second copy of SG there must not bypass the one-door rule. Only
+// build/cache dirs are skipped.
 const SKIP_DIRS = new Set([".nsh", "node_modules", "dist", ".git"]);
 
 function walk(dir, files = []) {
@@ -87,7 +91,7 @@ function walk(dir, files = []) {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith(".")) walk(full, files);
+      if (!SKIP_DIRS.has(entry.name)) walk(full, files);
     } else if (CODE_FILE.test(entry.name)) {
       files.push(full);
     }
@@ -139,12 +143,75 @@ function stripComments(source) {
 }
 
 /**
+ * Decode JS string-literal escapes (e.g. `\u0073g`, `\x73`) so a specifier is
+ * resolved with its runtime value rather than its source spelling.
+ */
+function decodeStringEscapes(raw) {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) {
+      out += "\\";
+      break;
+    }
+    if (next === "u") {
+      if (raw[i + 1] === "{") {
+        const end = raw.indexOf("}", i + 2);
+        const hex = end === -1 ? "" : raw.slice(i + 2, end);
+        if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+          out += String.fromCodePoint(parseInt(hex, 16));
+          i = end;
+          continue;
+        }
+      } else {
+        const hex = raw.slice(i + 1, i + 5);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 4;
+          continue;
+        }
+      }
+      out += "u";
+      continue;
+    }
+    if (next === "x") {
+      const hex = raw.slice(i + 1, i + 3);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        out += String.fromCharCode(parseInt(hex, 16));
+        i += 2;
+        continue;
+      }
+      out += "x";
+      continue;
+    }
+    if (next === "\n") continue;
+    if (next === "\r") {
+      if (raw[i + 1] === "\n") i++;
+      continue;
+    }
+    const simple = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0" };
+    if (Object.prototype.hasOwnProperty.call(simple, next)) {
+      out += simple[next];
+      continue;
+    }
+    out += next;
+  }
+  return out;
+}
+
+/**
  * A small JS/TSX tokenizer: enough to read module specifiers across lines and
  * past comments, strings, template literals and JSX text. It does not build an
  * AST; the scanner only needs `import`/`export`/`require` forms and strings.
+ * Template `${...}` expressions are tokenized too so loaders cannot hide in
+ * template text.
  */
 function tokenize(source) {
-  const tokens = [];
   const length = source.length;
   let index = 0;
   let line = 1;
@@ -176,14 +243,14 @@ function tokenize(source) {
     const startLine = line;
     const startColumn = column;
     advance();
-    let value = "";
+    let raw = "";
     while (index < length) {
       const ch = source[index];
       if (ch === "\\") {
-        value += ch;
+        raw += ch;
         advance();
         if (index < length) {
-          value += source[index];
+          raw += source[index];
           advance();
         }
         continue;
@@ -192,17 +259,68 @@ function tokenize(source) {
         advance();
         break;
       }
-      value += ch;
+      raw += ch;
       advance();
     }
-    return { type: "string", value, line: startLine, column: startColumn };
+    return { type: "string", value: decodeStringEscapes(raw), line: startLine, column: startColumn };
   };
 
-  const readTemplate = () => {
+  function scanCode(stopAtClosingBrace) {
+    const tokens = [];
+    let braceDepth = 0;
+    while (index < length) {
+      const ch = source[index];
+      if (stopAtClosingBrace && ch === "}" && braceDepth === 0) {
+        advance();
+        return tokens;
+      }
+      if (/\s/.test(ch)) {
+        advance();
+        continue;
+      }
+      if (ch === "/" && source[index + 1] === "/") {
+        skipLine();
+        continue;
+      }
+      if (ch === "/" && source[index + 1] === "*") {
+        skipBlock();
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        tokens.push(readString(ch));
+        continue;
+      }
+      if (ch === "`") {
+        tokens.push(readTemplate());
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        const startLine = line;
+        const startColumn = column;
+        let value = "";
+        while (index < length && /[A-Za-z0-9_$]/.test(source[index])) {
+          value += source[index];
+          advance();
+        }
+        tokens.push({ type: "ident", value, line: startLine, column: startColumn });
+        continue;
+      }
+      if (stopAtClosingBrace) {
+        if (ch === "{") braceDepth += 1;
+        else if (ch === "}") braceDepth -= 1;
+      }
+      tokens.push({ type: "punct", value: ch, line, column });
+      advance();
+    }
+    return tokens;
+  }
+
+  function readTemplate() {
     const startLine = line;
     const startColumn = column;
     advance();
     let value = "";
+    const exprTokens = [];
     while (index < length) {
       const ch = source[index];
       if (ch === "\\") {
@@ -221,69 +339,32 @@ function tokenize(source) {
       if (ch === "$" && source[index + 1] === "{") {
         value += "${";
         advance(2);
-        let depth = 1;
-        while (index < length && depth > 0) {
-          const inner = source[index];
-          if (inner === "'" || inner === '"') {
-            value += readString(inner).value;
-          } else if (inner === "`") {
-            value += readTemplate().value;
-          } else if (inner === "/" && source[index + 1] === "/") {
-            skipLine();
-          } else if (inner === "/" && source[index + 1] === "*") {
-            skipBlock();
-          } else {
-            if (inner === "{") depth += 1;
-            if (inner === "}") depth -= 1;
-            value += inner;
-            advance();
-          }
-        }
+        // Tokenize the interpolated expression too, so a loader such as
+        // `${require("...")}` cannot hide inside template text.
+        exprTokens.push(...scanCode(true));
         continue;
       }
       value += ch;
       advance();
     }
-    return { type: "template", value, line: startLine, column: startColumn };
+    return { type: "template", value, line: startLine, column: startColumn, exprTokens };
+  }
+
+  const flattenTemplates = (list) => {
+    const flat = [];
+    for (const token of list) {
+      if (token.type === "template") {
+        const { exprTokens, ...template } = token;
+        flat.push(template);
+        flat.push(...flattenTemplates(exprTokens));
+      } else {
+        flat.push(token);
+      }
+    }
+    return flat;
   };
 
-  while (index < length) {
-    const ch = source[index];
-    if (/\s/.test(ch)) {
-      advance();
-      continue;
-    }
-    if (ch === "/" && source[index + 1] === "/") {
-      skipLine();
-      continue;
-    }
-    if (ch === "/" && source[index + 1] === "*") {
-      skipBlock();
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      tokens.push(readString(ch));
-      continue;
-    }
-    if (ch === "`") {
-      tokens.push(readTemplate());
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(ch)) {
-      const startLine = line;
-      const startColumn = column;
-      let value = "";
-      while (index < length && /[A-Za-z0-9_$]/.test(source[index])) {
-        value += source[index];
-        advance();
-      }
-      tokens.push({ type: "ident", value, line: startLine, column: startColumn });
-      continue;
-    }
-    tokens.push({ type: "punct", value: ch, line, column });
-    advance();
-  }
-  return tokens;
+  return flattenTemplates(scanCode(false));
 }
 
 /** Module specifiers and rejected dynamic/require forms, with positions. */
@@ -292,6 +373,18 @@ function specifiersOf(source) {
   const found = [];
   const isPunct = (token, value) => token !== undefined && token.type === "punct" && token.value === value;
   const isIdent = (token, value) => token !== undefined && token.type === "ident" && token.value === value;
+
+  // `const load = require; load(...)` is an actual aliased loader call; record
+  // only those alias names and flag their call sites, not `obj.require` reads
+  // or a locally declared identifier named `require`.
+  const aliasNames = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isIdent(tokens[i], "require")) continue;
+    if (isPunct(tokens[i + 1], "(") || (isPunct(tokens[i + 1], ".") && isIdent(tokens[i + 2], "resolve"))) continue;
+    if (!isPunct(tokens[i - 1], "=")) continue;
+    const lhs = tokens[i - 2];
+    if (lhs !== undefined && lhs.type === "ident" && lhs.value !== "require") aliasNames.add(lhs.value);
+  }
 
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -367,9 +460,12 @@ function specifiersOf(source) {
         found.push({ kind: "require", line: token.line, column: token.column });
       } else if (isPunct(tokens[i + 1], ".") && isIdent(tokens[i + 2], "resolve")) {
         found.push({ kind: "requireResolve", line: token.line, column: token.column });
-      } else {
-        found.push({ kind: "requireAlias", line: token.line, column: token.column });
       }
+      continue;
+    }
+
+    if (aliasNames.has(token.value) && isPunct(tokens[i + 1], "(") && !isPunct(tokens[i - 1], ".")) {
+      found.push({ kind: "requireAlias", line: token.line, column: token.column });
     }
   }
   return found;
@@ -541,11 +637,13 @@ function runSelfTest() {
   const screens = path.join(app, "src", "screens");
   const vendorSrc = path.join(app, "src", "vendor");
   const thirdPartySrc = path.join(app, "src", "third_party");
+  const hiddenSrc = path.join(app, "src", ".hidden");
   const vendorSg = path.join(dir, "third_party", "nsh-solid-glass", "src", "sg");
   fs.mkdirSync(ui, { recursive: true });
   fs.mkdirSync(screens, { recursive: true });
   fs.mkdirSync(vendorSrc, { recursive: true });
   fs.mkdirSync(thirdPartySrc, { recursive: true });
+  fs.mkdirSync(hiddenSrc, { recursive: true });
   fs.mkdirSync(vendorSg, { recursive: true });
   const write = (file, text) => fs.writeFileSync(file, `${text}\n`);
   const writeBarrel = (specifier) => write(path.join(ui, "solid-glass.ts"), `export * from "${specifier}";`);
@@ -560,7 +658,10 @@ function runSelfTest() {
   write(path.join(app, "App.tsx"), 'import { Button } from "./src/ui/solid-glass";\nexport const ok = Button;');
   write(path.join(app, "App.ts"), 'export const entry = "clean";');
   writeBarrel(BARREL_SPECIFIER);
-  write(path.join(ui, "good.ts"), 'import { Badge } from "./solid-glass";\nexport const ok = Badge;');
+  write(
+    path.join(ui, "good.ts"),
+    'import { Badge } from "./solid-glass";\nexport const ok = Badge;\nconst holder = { require: (value) => value };\nexport const holderRequire = holder.require;\nexport function cleanRequireName() { const require = 1; return require; }',
+  );
   write(
     path.join(ui, "good.tsx"),
     'import { Badge } from "./solid-glass";\nexport const ok = <View class="text-[13px] border-[1.5px]" />;',
@@ -588,11 +689,16 @@ function runSelfTest() {
     "bad-create-require.ts": `import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport const bad = req("${VENDOR_REL}/ui");`,
     "bad-template.ts": `export const load = () => import(\`${VENDOR_REL}/ui\`);`,
     "bad-template-static.ts": `import x from \`${VENDOR_REL}/ui\`;\nexport const bad = x;`,
+    "bad-template-interpolation.ts": `const label = \`\${require("${VENDOR_REL}/index")}\`;\nexport const bad = label;`,
+    "bad-unicode-escape.ts":
+      'import { Btn } from "../../../../third_party/nsh-solid-glass/src/\\u0073g/ui";\nexport const bad = Btn;',
+    "bad-hex-escape.ts":
+      'import { Btn } from "../../../../third_party/nsh-solid-glass/src/\\x73g/ui";\nexport const bad = Btn;',
     "bad-base.tsx": 'import { Button as BaseButton } from "nsh/base";\nexport const bad = BaseButton;',
     "bad-style.tsx": 'export const bad = <View class="bg-black text-red-500 border-gray-200 rounded-xl" />;',
     "bad-arbitrary.tsx": 'export const bad = <View class="bg-[red] text-[10px] rounded-[9px]" />;',
     "bad-arbitrary-colours.tsx":
-      'export const bad = (\n  <View class="text-[#fff]" />\n  <View class="shadow-[0_0_2px_black]" />\n);',
+      'export const bad = (\n  <View class="text-[#fff]" />\n  <View class="shadow-[0_0_2px_black]" />\n  <View class="border-[1px_solid_red]" />\n  <View class="bg-[linear-gradient(red,blue)]" />\n);',
     "bad-hex.ts": 'export const bad = { color: "#12ab34" };',
   };
   for (const [name, text] of Object.entries(badFiles)) write(path.join(screens, name), text);
@@ -601,6 +707,7 @@ function runSelfTest() {
     path.join(thirdPartySrc, "bad-third-party-dir.ts"),
     `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
   );
+  write(path.join(hiddenSrc, "bad-hidden-dir.ts"), `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`);
   write(
     path.join(app, "App.ts"),
     `import { Btn } from "../../third_party/nsh-solid-glass/src/./sg/ui";\nexport const bad = Btn;`,
@@ -626,12 +733,19 @@ function runSelfTest() {
   expect("createRequire", (v) => v.file.endsWith("bad-create-require.ts") && v.reason.includes("createRequire()"));
   expect("template dynamic import", (v) => v.file.endsWith("bad-template.ts") && v.reason.includes("dynamic import"));
   expect("template static specifier", (v) => v.file.endsWith("bad-template-static.ts") && v.reason.includes("template-literal"));
+  expect(
+    "template interpolation loader",
+    (v) => v.file.endsWith("bad-template-interpolation.ts") && v.reason.includes("require()"),
+  );
+  expect("unicode escape specifier", (v) => v.file.endsWith("bad-unicode-escape.ts") && v.reason.includes("vendored"));
+  expect("hex escape specifier", (v) => v.file.endsWith("bad-hex-escape.ts") && v.reason.includes("vendored"));
   expect("App.ts entry", (v) => v.file.endsWith("fde2e-desk/App.ts") && v.reason.includes("vendored"));
   expect("src/vendor import", (v) => v.file.endsWith("src/vendor/bad-vendor-dir.ts") && v.reason.includes("vendored"));
   expect(
     "src/third_party import",
     (v) => v.file.endsWith("src/third_party/bad-third-party-dir.ts") && v.reason.includes("vendored"),
   );
+  expect("src/.hidden import", (v) => v.file.endsWith("src/.hidden/bad-hidden-dir.ts") && v.reason.includes("vendored"));
   expect("nsh/base import", (v) => v.file.endsWith("bad-base.tsx") && v.reason.includes("nsh/base"));
   expect("named colour class", (v) => v.file.endsWith("bad-style.tsx") && v.reason.includes("bg-black"));
   expect("arbitrary colour class", (v) => v.file.endsWith("bad-arbitrary.tsx") && v.reason.includes("bg-[red]"));
@@ -640,11 +754,20 @@ function runSelfTest() {
     "arbitrary shadow",
     (v) => v.file.endsWith("bad-arbitrary-colours.tsx") && v.reason.includes("shadow-[0_0_2px_black]"),
   );
+  expect(
+    "arbitrary compound colour",
+    (v) => v.file.endsWith("bad-arbitrary-colours.tsx") && v.reason.includes("border-[1px_solid_red]"),
+  );
+  expect(
+    "arbitrary gradient colour",
+    (v) => v.file.endsWith("bad-arbitrary-colours.tsx") && v.reason.includes("bg-[linear-gradient(red,blue)]"),
+  );
   expect("literal hex", (v) => v.file.endsWith("bad-hex.ts") && v.reason.includes("#12ab34"));
 
   for (const name of Object.keys(badFiles)) fs.rmSync(path.join(screens, name));
   fs.rmSync(vendorSrc, { recursive: true, force: true });
   fs.rmSync(thirdPartySrc, { recursive: true, force: true });
+  fs.rmSync(hiddenSrc, { recursive: true, force: true });
   write(path.join(app, "App.ts"), 'export const entry = "clean";');
   const cleanAgain = scan(app, vendorSg);
   if (cleanAgain.length > 0) problems.push(`the clean twin still reports ${cleanAgain.length} violation(s)`);
@@ -669,7 +792,7 @@ function runSelfTest() {
     return 1;
   }
   console.log(
-    "solid-glass-imports: self-test PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, App.ts, src/vendor, src/third_party, createRequire/require.resolve/aliased require, nsh/base, named/arbitrary colour+shadow styles and barrel drift are rejected; clean twin (incl. text-[13px]) passes",
+    "solid-glass-imports: self-test PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, template interpolation, JS string escapes, App.ts, src/vendor, src/third_party, src/.hidden, createRequire/require.resolve/aliased require calls, nsh/base, named/arbitrary compound colour+gradient+shadow styles and barrel drift are rejected; clean twin (incl. text-[13px], obj.require, local require) passes",
   );
   return 0;
 }
