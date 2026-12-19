@@ -506,12 +506,24 @@ func (s *execSession) observeCapture(fields map[string]json.RawMessage, stdout i
 		detail["elements"] = elements
 	}
 	if semantic != nil {
-		detail["semantic"] = map[string]any{
+		detailSemantic := map[string]any{
 			"provider":       semantic["provider"],
 			"complete":       semantic["complete"],
 			"truncated":      semantic["truncated"],
 			"nodes_observed": semantic["nodes_observed"],
 		}
+		for _, key := range []string{
+			"generation", "composed", "providers", "provider_payloads",
+			"all_elements", "roots", "focuses", "all_limitations",
+			"provider_limitations", "generations", "total_nodes_observed",
+			"all_complete", "any_truncated", "unavailable_providers",
+			"skipped_providers",
+		} {
+			if value, exists := semantic[key]; exists {
+				detailSemantic[key] = value
+			}
+		}
+		detail["semantic"] = detailSemantic
 	}
 	return writeReply(stdout, reply, 0)
 }
@@ -742,6 +754,10 @@ func semanticElements(semantic map[string]any) []map[string]any {
 	if semantic == nil {
 		return nil
 	}
+	// The frozen computer-adapter contract indexes observe.capture mode=som by
+	// semantic.elements. Mixed-chain responses keep that v1 list equal to the
+	// first contributor; additive all_elements/provider_payloads are surfaced
+	// separately in detail.semantic for explicit consumption.
 	raw, _ := semantic["elements"].([]any)
 	elements := make([]map[string]any, 0, len(raw))
 	for index, item := range raw {
@@ -749,7 +765,7 @@ func semanticElements(semantic map[string]any) []map[string]any {
 		if !ok {
 			continue
 		}
-		elements = append(elements, map[string]any{
+		entry := map[string]any{
 			"index":   index + 1,
 			"ref":     element["ref"],
 			"role":    element["role"],
@@ -758,7 +774,11 @@ func semanticElements(semantic map[string]any) []map[string]any {
 			"bounds":  element["bounds"],
 			"states":  element["states"],
 			"actions": element["actions"],
-		})
+		}
+		if source := stringFieldValue(element["source"]); source != "" {
+			entry["source"] = source
+		}
+		elements = append(elements, entry)
 	}
 	return elements
 }

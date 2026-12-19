@@ -97,9 +97,13 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 		return nil, fmt.Errorf("%w: the tree source returned no tree", ErrProtocol)
 	}
 
+	refNamespace := req.RefNamespace
+	if refNamespace == "" {
+		refNamespace = req.SnapshotID
+	}
 	refPrefix := ""
-	if req.SnapshotID != "" {
-		refPrefix = req.SnapshotID + ":"
+	if refNamespace != "" {
+		refPrefix = refNamespace + ":"
 	}
 	snapshot := &Snapshot{
 		Provider:    "uia",

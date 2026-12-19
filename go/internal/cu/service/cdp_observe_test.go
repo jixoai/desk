@@ -32,6 +32,7 @@ type fakeServiceCDP struct {
 	loaderID         string
 	evalElementCount int
 	evalElementName  string
+	frameTreeDelay   time.Duration
 	versionHits      int
 	listHits         int
 	wsHits           int
@@ -129,7 +130,11 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 		f.mu.Lock()
 		f.methods = append(f.methods, message.Method)
 		loaderID := f.loaderID
+		delay := f.frameTreeDelay
 		f.mu.Unlock()
+		if message.Method == "Page.getFrameTree" && delay > 0 {
+			time.Sleep(delay)
+		}
 		result := map[string]any{}
 		switch message.Method {
 		case "Page.getFrameTree":
@@ -226,6 +231,12 @@ func (f *fakeServiceCDP) setEvalShape(count int, name string) {
 	f.mu.Lock()
 	f.evalElementCount = count
 	f.evalElementName = name
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceCDP) setFrameTreeDelay(delay time.Duration) {
+	f.mu.Lock()
+	f.frameTreeDelay = delay
 	f.mu.Unlock()
 }
 

@@ -21,7 +21,7 @@ UIA **只**在命中的 App Profile 的 `observe` 链包含 `"uia"` 时调用：
 - `options.semantic = "none"` 时即使 Profile 含 `uia` 也不调用。
 - 像素 Provider 仍是帧源：即使 `observe` 只有 `["uia"]`，`observe` 仍返回像素帧/窗口/显示器/DPI 元数据；`observers` 为 `["pixel","uia"]`。
 - 语义层失败（窗口已关闭、UIPI/提权拒绝、COM/UIA 不可用、超时、Provider 不响应）不阻塞像素观测：HTTP 仍为 `200`，`semantic: null`，`observers` 只含实际成功的 Provider。
-- 同一 Profile 同时声明 `uia` 与 `cdp` 时，本期按 `observe` 声明顺序选择**第一个**语义 Provider；完整 Provider 组合/回退属于任务 3.4，本期不实现双语义合并或自动回退。
+- 同一 Profile 同时声明 `uia` 与 `cdp` 时按 `docs/cu-provider-composition.md` 组合：两个 Provider 都会在共享语义预算内被调用；所有 v1 字段（`provider`/`generation`/`elements`/`nodes_observed`/`complete`/`truncated`/`limitations`/`root`/`focus` 及 provider-specific 字段）等于首个成功贡献者，全部贡献者数据只进入 additive `composed:true`/`providers`/`provider_payloads`/`all_elements`/`focuses`/`generations` 等；ref 前缀分别为 `<snapshot_id>:uia:` 与 `<snapshot_id>:cdp:`。一个失败只降级该 Provider，全部失败才返回 `semantic:null`，不伪造数据。
 - `GET /cu/v1/meta` 会在 `capabilities.observers` 广告 `uia`（仅 Windows 且实现可用时；静态能力，不初始化 COM、不探测任何 Profile）。
 
 ## 2. COM 线程模型（必须遵守）
@@ -97,10 +97,11 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 ## 6. 快照失效与 generation
 
 - 快照 30 秒过期、目标窗口几何变化或窗口切换时按现有契约失效。
-- UIA 额外报告 `generation`：由根元素的运行时不透明 ID、ControlType/Name/AutomationId/ClassName，以及最多 32 个直接子元素的同类签名计算。窗口/根元素被替换或一级树结构变化会改变 generation；更深层变化由 30s TTL、窗口几何检查与后续任务 3.4 的重锚定兜底。
+- UIA 额外报告 `generation`：由根元素的运行时不透明 ID、ControlType/Name/AutomationId/ClassName，以及最多 32 个直接子元素的同类签名计算。窗口/根元素被替换或一级树结构变化会改变 generation；更深层变化由 30s TTL、窗口几何检查与重观察（re-observe）兜底。
 - `act` 引用 UIA 快照时，服务会只读重查一次根签名：
-  - generation 变化 → `410 stale_snapshot`（`details.reason = "semantic_generation_changed"`），不注入输入；
-  - 重查失败（窗口关闭、提权拒绝、COM/UIA 不可用、超时）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`），同样不注入输入；无法确认未变化时 fail closed。
+  - generation 变化 → `410 stale_snapshot`（`details.reason = "semantic_generation_changed"`，`details.provider = "uia"`），不注入输入；
+  - 重查失败（窗口关闭、提权拒绝、COM/UIA 不可用、超时）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`，`details.provider = "uia"`），同样不注入输入；无法确认未变化时 fail closed。
+- 混合链（同时声明 `uia` 与 `cdp`）时，`act` 会按声明顺序复查**所有贡献 Provider** 的 generation；任一个变化/不可用都返回 `410` 并阻止输入。详见 `docs/cu-provider-composition.md`。
 - generation 复查不遍历整棵树、不读取值、不调用 Pattern；根与一级子元素的属性通过缓存请求读取。
 - ref 命名空间在 backend 路由之前校验：跨快照/无快照前缀的 ref 先返回 `410 stale_ref`，不会被“UIA 动作后端未实现”的 `400` 掩盖。该校验位于 profile pin 与动作参数校验之后，保持既有 `400 invalid_argument` / `409 profile_mismatch` 优先级。语义快照存在但 `RefPrefix` 为空时 fail closed（拒绝任何 ref）。
 - 一级子元素遍历使用统一的“获取-访问-释放”控制流：`GetNextSiblingElement` 返回 `UIA_E_ELEMENTNOTAVAILABLE` 时当前元素已释放，随后不得再次释放；实现会在错误分支清空元素指针，保证每条路径只 `Release` 一次（Observe 与 act 的 generation 复查共用）。
@@ -132,7 +133,7 @@ UIA 不是"看到一切"：
 
 ## 9. 验证与后续
 
-- 单测/集成测试使用可注入的 fake UIA tree（不触碰真实桌面），覆盖：notepad-uia Profile 返回 role/name/refs/bounds/states/actions；密码 value 缺失且 payload 不含密文（含仅有 `sensitive` state 的防御路径）；节点/文本/载荷裁剪；属性读取失败时 `complete=false` 且 `truncated=false`；超时与错误映射；default/微信/未匹配/`semantic=none` 零 UIA 调用；UIA 不可用/Provider 错误时 `semantic:null` 且像素帧仍在；跨快照 ref 返回 410（包括 `uia_pattern` backend 之前的顺序）；generation 变化/不可用返回 410 且不注入输入；语义总内存预算；部分离屏窗口的 capture_bounds 裁剪、完全离屏保持既有行为；`IsOffscreen` + 相交矩形仍返回 `bounds:null`；混合 `["uia","cdp"]`/`["cdp","uia"]` 只调用第一个；meta 广告 `uia` 但不探测。
+- 单测/集成测试使用可注入的 fake UIA tree（不触碰真实桌面），覆盖：notepad-uia Profile 返回 role/name/refs/bounds/states/actions；密码 value 缺失且 payload 不含密文（含仅有 `sensitive` state 的防御路径）；节点/文本/载荷裁剪；属性读取失败时 `complete=false` 且 `truncated=false`；超时与错误映射；default/微信/未匹配/`semantic=none` 零 UIA 调用；UIA 不可用/Provider 错误时 `semantic:null` 且像素帧仍在；跨快照 ref 返回 410（包括 `uia_pattern` backend 之前的顺序）；generation 变化/不可用返回 410 且不注入输入；语义总内存预算；部分离屏窗口的 capture_bounds 裁剪、完全离屏保持既有行为；`IsOffscreen` + 相交矩形仍返回 `bounds:null`；混合 `["uia","cdp"]`/`["cdp","uia"]` 按声明顺序合并、单 Provider 失败/不可用 partial、两者 generation 均复查、未声明时零调用；meta 广告 `uia` 但不探测。
 - Windows COM 层有独立断言测试固定 vtable slot（AddProperty=3、FirstChild/NextSibling 的 cached/non-cached slot 等）、全部 `UIA_*PropertyId` 常量和 `comCall` 的 vtable 索引；这些测试不依赖 fake TreeSource。另有 `walkFirstLevel` 单测覆盖 `GetNextSiblingElement` 返回 `UIA_E_ELEMENTNOTAVAILABLE` 时每个元素只释放一次（不会二次 `Release`）、context 取消释放一次、根级错误向上返回，以及 `rectFromBounds` 四舍五入；service 测试覆盖 `profile_mismatch` 先于 stale ref。
 - Windows COM 实现按 `windows` build tag 编译，非 Windows 返回 `ErrNotSupported`/不可用。
 - 共享契约 `docs/cu-contract.md` 未修改；本文件的 UIA 补充字段与行为属于实现细节，消费方应忽略未知字段。

@@ -484,6 +484,206 @@ func TestObserveCaptureAXRequiresSemantic(t *testing.T) {
 	}
 }
 
+func TestObserveCaptureComposedSemanticPreservesAttribution(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = map[string]any{
+		"ok": true, "snapshot_id": "snap-mixed", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  map[string]any{"mode": "none", "width": 0, "height": 0},
+		"semantic": map[string]any{
+			"provider": "uia", "generation": "uia_g1", "complete": true, "truncated": false, "nodes_observed": 2,
+			"elements": []any{
+				map[string]any{"ref": "snap-mixed:uia:e1", "role": "Edit", "name": "Input", "states": []any{"enabled"}},
+			},
+			"composed":  true,
+			"providers": []any{"uia", "cdp"},
+			"provider_payloads": map[string]any{
+				"uia": map[string]any{"provider": "uia", "complete": true, "truncated": false, "nodes_observed": 2},
+				"cdp": map[string]any{"provider": "cdp", "complete": true, "truncated": false, "nodes_observed": 2},
+			},
+			"all_elements": []any{
+				map[string]any{"ref": "snap-mixed:uia:e1", "role": "Edit", "name": "Input", "states": []any{"enabled"}, "source": "uia"},
+				map[string]any{"ref": "snap-mixed:cdp:e1", "role": "Button", "name": "Send", "states": []any{"enabled"}, "source": "cdp"},
+			},
+			"roots": []any{
+				map[string]any{"ref": "snap-mixed:uia:e0", "role": "window", "source": "uia"},
+				map[string]any{"ref": "snap-mixed:cdp:e0", "role": "document", "source": "cdp"},
+			},
+			"focuses": []any{
+				map[string]any{"ref": "snap-mixed:uia:e1", "source": "uia"},
+				map[string]any{"ref": "snap-mixed:cdp:e1", "source": "cdp"},
+			},
+			"generations":          map[string]any{"uia": "uia_g1", "cdp": "cdp_g1"},
+			"provider_limitations": map[string]any{"uia": []any{"password_values_masked"}, "cdp": []any{"file_dialog"}},
+			"all_limitations":      []any{"file_dialog", "password_values_masked"},
+			"total_nodes_observed": 4,
+			"all_complete":         true,
+			"any_truncated":        false,
+		},
+	}
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "ax", "task_id": "task-mixed"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%s", code, stdout)
+	}
+	reply := decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	semantic, _ := detail["semantic"].(map[string]any)
+	if semantic["composed"] != true {
+		t.Fatalf("detail.semantic.composed = %+v", semantic)
+	}
+	providers, _ := semantic["providers"].([]any)
+	if len(providers) != 2 || providers[0] != "uia" || providers[1] != "cdp" {
+		t.Fatalf("detail.semantic.providers = %+v", providers)
+	}
+	providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+	if providerPayloads["cdp"] == nil {
+		t.Fatalf("detail.semantic.provider_payloads = %+v", providerPayloads)
+	}
+	generations, _ := semantic["generations"].(map[string]any)
+	if generations["uia"] != "uia_g1" || generations["cdp"] != "cdp_g1" {
+		t.Fatalf("detail.semantic.generations = %+v", generations)
+	}
+	if semantic["provider_limitations"] == nil {
+		t.Fatalf("detail.semantic.provider_limitations = %+v", semantic)
+	}
+	allElements, _ := semantic["all_elements"].([]any)
+	if len(allElements) != 2 {
+		t.Fatalf("detail.semantic.all_elements = %+v", allElements)
+	}
+	roots, _ := semantic["roots"].([]any)
+	if len(roots) != 2 {
+		t.Fatalf("detail.semantic.roots = %+v", roots)
+	}
+	for _, raw := range roots {
+		root, _ := raw.(map[string]any)
+		if root["source"] != "uia" && root["source"] != "cdp" {
+			t.Fatalf("root source attribution = %+v", root)
+		}
+	}
+	focuses, _ := semantic["focuses"].([]any)
+	if len(focuses) != 2 {
+		t.Fatalf("detail.semantic.focuses = %+v", focuses)
+	}
+	elements, _ := detail["elements"].([]any)
+	if len(elements) != 1 {
+		t.Fatalf("detail.elements must keep the v1 first contributor list: %+v", elements)
+	}
+	first, _ := elements[0].(map[string]any)
+	if first["ref"] != "snap-mixed:uia:e1" {
+		t.Fatalf("detail.elements[0] = %+v", first)
+	}
+	capture, _ := reply["capture"].(map[string]any)
+	if capture["complete"] != true || capture["truncated"] != false || capture["nodes_observed"] != float64(2) || capture["n_elements"] != float64(1) {
+		t.Fatalf("capture must stay consistent with v1 elements: %+v", capture)
+	}
+}
+
+func TestObserveCaptureComposedSemanticAggregateTruncation(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = map[string]any{
+		"ok": true, "snapshot_id": "snap-mixed-trunc", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  map[string]any{"mode": "none", "width": 0, "height": 0},
+		"semantic": map[string]any{
+			"provider": "uia", "generation": "uia_g1", "complete": true, "truncated": false, "nodes_observed": 2,
+			"elements": []any{
+				map[string]any{"ref": "snap-mixed-trunc:uia:e1", "role": "Edit", "name": "Input", "states": []any{"enabled"}},
+			},
+			"composed":  true,
+			"providers": []any{"uia", "cdp"},
+			"provider_payloads": map[string]any{
+				"uia": map[string]any{"provider": "uia", "complete": true, "truncated": false, "nodes_observed": 2},
+				"cdp": map[string]any{"provider": "cdp", "complete": false, "truncated": true, "nodes_observed": 2},
+			},
+			"all_elements": []any{
+				map[string]any{"ref": "snap-mixed-trunc:uia:e1", "role": "Edit", "name": "Input", "source": "uia"},
+				map[string]any{"ref": "snap-mixed-trunc:cdp:e1", "role": "Button", "name": "Send", "source": "cdp"},
+			},
+			"total_nodes_observed": 4,
+			"all_complete":         false,
+			"any_truncated":        true,
+		},
+	}
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "ax", "task_id": "task-mixed-trunc"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%s", code, stdout)
+	}
+	reply := decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	semantic, _ := detail["semantic"].(map[string]any)
+	if semantic["any_truncated"] != true || semantic["all_complete"] != false || semantic["total_nodes_observed"] != float64(4) {
+		t.Fatalf("aggregate truncation attribution = %+v", semantic)
+	}
+	providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+	cdpPayload, _ := providerPayloads["cdp"].(map[string]any)
+	if cdpPayload["truncated"] != true || cdpPayload["complete"] != false {
+		t.Fatalf("second provider payload = %+v", cdpPayload)
+	}
+	elements, _ := detail["elements"].([]any)
+	if len(elements) != 1 {
+		t.Fatalf("detail.elements must stay on the v1 first contributor: %+v", elements)
+	}
+	capture, _ := reply["capture"].(map[string]any)
+	if capture["complete"] != true || capture["truncated"] != false || capture["nodes_observed"] != float64(2) || capture["n_elements"] != float64(1) {
+		t.Fatalf("v1 capture view = %+v", capture)
+	}
+}
+
+func TestObserveCaptureComposedSemanticPartialFailure(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = map[string]any{
+		"ok": true, "snapshot_id": "snap-mixed-partial", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  map[string]any{"mode": "none", "width": 0, "height": 0},
+		"semantic": map[string]any{
+			"provider": "uia", "generation": "uia_g1", "complete": true, "truncated": false, "nodes_observed": 2,
+			"elements": []any{
+				map[string]any{"ref": "snap-mixed-partial:uia:e1", "role": "Edit", "name": "Input", "source": "uia"},
+			},
+			"composed":              true,
+			"providers":             []any{"uia"},
+			"unavailable_providers": []any{"cdp"},
+			"provider_payloads": map[string]any{
+				"uia": map[string]any{"provider": "uia", "complete": true, "truncated": false, "nodes_observed": 2},
+			},
+			"all_elements": []any{
+				map[string]any{"ref": "snap-mixed-partial:uia:e1", "role": "Edit", "name": "Input", "source": "uia"},
+			},
+			"total_nodes_observed": 2,
+			"all_complete":         false,
+			"any_truncated":        false,
+		},
+	}
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "ax", "task_id": "task-mixed-partial"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%s", code, stdout)
+	}
+	reply := decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	semantic, _ := detail["semantic"].(map[string]any)
+	unavailable, _ := semantic["unavailable_providers"].([]any)
+	if len(unavailable) != 1 || unavailable[0] != "cdp" {
+		t.Fatalf("detail.semantic.unavailable_providers = %+v", unavailable)
+	}
+	providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+	if providerPayloads["cdp"] != nil {
+		t.Fatalf("failed provider must not have a payload: %+v", providerPayloads)
+	}
+	if semantic["all_complete"] != false {
+		t.Fatalf("partial all_complete = %+v", semantic["all_complete"])
+	}
+	elements, _ := detail["elements"].([]any)
+	if len(elements) != 1 {
+		t.Fatalf("detail.elements = %+v", elements)
+	}
+}
+
 func TestObserveCaptureInlineFrameIsNotInlined(t *testing.T) {
 	desk, server := startFakeDesk(t)
 	setAdapterEnv(t, server.URL, desk.token)

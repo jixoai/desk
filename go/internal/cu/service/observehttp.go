@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,10 +17,8 @@ import (
 	"time"
 
 	"github.com/jixoai/desk/go/internal/cu/auth"
-	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
-	"github.com/jixoai/desk/go/internal/cu/uia"
 )
 
 // semanticObservationTimeout bounds the optional semantic layer (CDP or UIA)
@@ -239,70 +236,16 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 
 	observers := []string{profile.ObservePixel}
 	var semantic *semanticSnapshot
-	var generation *semanticGeneration
+	var generations []semanticGeneration
 	if semanticMode == "auto" {
-		// Full observe-chain composition/fallback is task 3.4. This slice picks
-		// the first semantic provider the Profile declares, in declaration
-		// order, and never calls a provider the Profile does not list.
-		switch firstSemanticObserver(snapshotProfile.Observe) {
-		case profile.ObserveUIA:
-			if s.uia != nil {
-				uiaRequest := uia.Request{
-					SnapshotID: snapshotID,
-					WindowID:   target.ID,
-					Exe:        target.Exe,
-					Title:      target.Title,
-					CaptureX:   captureBounds.X,
-					CaptureY:   captureBounds.Y,
-					CaptureW:   captureBounds.W,
-					CaptureH:   captureBounds.H,
-					MaxNodes:   maxNodes,
-				}
-				observeCtx, cancelObserve := context.WithTimeout(r.Context(), semanticObservationTimeout)
-				uiaSnapshot, err := s.uia.Observe(observeCtx, uiaRequest)
-				cancelObserve()
-				if err != nil {
-					// UIA is an optional semantic layer. UIPI/secure desktop,
-					// a closed window or a provider hang must not hide the pixel
-					// observation.
-					s.logger.Warn("UIA semantic observation unavailable", "err", err)
-				} else {
-					semantic = semanticFromUIA(uiaSnapshot)
-					generation = &semanticGeneration{Provider: profile.ObserveUIA, UIA: uiaSnapshot.Handle}
-					observers = append(observers, profile.ObserveUIA)
-				}
-			}
-		case profile.ObserveCDP:
-			if s.cdp != nil {
-				cdpRequest := cdp.Request{
-					SnapshotID: snapshotID,
-					Exe:        target.Exe,
-					Title:      target.Title,
-					CaptureX:   captureBounds.X,
-					CaptureY:   captureBounds.Y,
-					CaptureW:   captureBounds.W,
-					CaptureH:   captureBounds.H,
-					MaxNodes:   maxNodes,
-				}
-				if request.App != nil {
-					cdpRequest.URL = stringValue(request.App.URL)
-					cdpRequest.Domain = stringValue(request.App.Domain)
-				}
-				observeCtx, cancelObserve := context.WithTimeout(r.Context(), semanticObservationTimeout)
-				cdpSnapshot, err := s.cdp.Observe(observeCtx, cdpRequest)
-				cancelObserve()
-				if err != nil {
-					// CDP is an optional semantic layer. A closed debug port or a
-					// page without a usable DOM must not hide the pixel
-					// observation.
-					s.logger.Warn("CDP semantic observation unavailable", "err", err)
-				} else {
-					semantic = semanticFromCDP(cdpSnapshot)
-					generation = &semanticGeneration{Provider: profile.ObserveCDP, CDP: cdpSnapshot.Handle}
-					observers = append(observers, profile.ObserveCDP)
-				}
-			}
-		}
+		// Composition is deterministic: contributors are merged in observe-chain
+		// declaration order. Providers that the Profile does not declare are
+		// never inspected, so default/WeChat/unmatched Profiles cannot trigger a
+		// CDP socket or a UIA/COM call.
+		var observed []string
+		semantic, generations, observed = s.observeSemanticProviders(
+			r.Context(), snapshotProfile.Observe, snapshotID, target, captureBounds, request.App, maxNodes)
+		observers = append(observers, observed...)
 	}
 
 	// Capture the pixel frame after the semantic pass so the frame and the DOM
@@ -330,11 +273,13 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 			// The pixel provider clipped to a different rectangle than the basis
 			// used for semantic bounds. Never publish coordinates in the wrong
 			// frame; drop the semantic layer and keep the frame.
-			s.logger.Warn("semantic capture basis changed; dropping semantic payload",
-				"provider", semantic.Provider)
-			observers = removeString(observers, semantic.Provider)
+			for _, provider := range semantic.providers() {
+				s.logger.Warn("semantic capture basis changed; dropping semantic payload",
+					"provider", provider)
+				observers = removeString(observers, provider)
+			}
 			semantic = nil
-			generation = nil
+			generations = nil
 		}
 		captureBounds = captured.Bounds
 		frame = &frameMeta{
@@ -375,7 +320,7 @@ func (s *Server) handleObserve(w http.ResponseWriter, r *http.Request) {
 		CaptureBounds:  captureBounds,
 		Monitors:       monitors,
 		Semantic:       semantic,
-		Generation:     generation,
+		Generations:    generations,
 	}
 	if frameMode != "none" {
 		record.Frame = frame
@@ -617,18 +562,6 @@ func appMatchesWindow(app observeApp, window desktop.Window) bool {
 		return false
 	}
 	return true
-}
-
-// firstSemanticObserver returns the first explicitly declared semantic
-// provider in the observe chain. Full chain composition and fallback are
-// deferred to task 3.4.
-func firstSemanticObserver(chain []string) string {
-	for _, name := range chain {
-		if name == profile.ObserveUIA || name == profile.ObserveCDP {
-			return name
-		}
-	}
-	return ""
 }
 
 func clipRect(rect, bounds desktop.Rect) desktop.Rect {
@@ -908,13 +841,18 @@ func boundObservePayload(payload map[string]any, record *snapshotRecord, limit i
 			return nil, false
 		}
 		if record.Semantic.trim() {
+			// A composed payload is rebuilt from its contributor snapshots, so the
+			// response map must be refreshed after each trim.
+			payload["semantic"] = semanticWire(record.Semantic)
 			continue
 		}
 		// Nothing left to trim: semantic is not usable within the budget.
-		provider := record.Semantic.Provider
+		providers := record.Semantic.providers()
 		record.Semantic = nil
-		record.Generation = nil
-		record.Observers = removeString(record.Observers, provider)
+		record.Generations = nil
+		for _, provider := range providers {
+			record.Observers = removeString(record.Observers, provider)
+		}
 		payload["semantic"] = nil
 		payload["observers"] = record.Observers
 	}

@@ -21,6 +21,7 @@ CDP **只**在命中的 App Profile 的 `observe` 链包含 `"cdp"` 时调用：
 - `options.semantic = "none"` 时即使 Profile 含 `cdp` 也不调用。
 - 像素 Provider 仍是帧源：即使 `observe` 只有 `["cdp"]`，`observe` 仍返回像素帧/窗口/显示器/DPI 元数据；`observers` 为 `["pixel","cdp"]`。
 - 语义层失败（调试端口未开、连接失败、超时、页面无可用 DOM）不阻塞像素观测：HTTP 仍为 `200`，`semantic: null`，`observers` 只含实际成功的 Provider。依赖语义的 CLI 命令（如 `observe.capture mode=ax`）会按现有契约返回 `UNSUPPORTED_CAPABILITY`。
+- 同一 Profile 同时声明 `cdp` 与 `uia` 时按 `docs/cu-provider-composition.md` 组合：两个 Provider 都会在共享语义预算内被调用；所有 v1 字段（`provider`/`generation`/`elements`/`nodes_observed`/`complete`/`truncated`/`limitations`/`root`/`focus` 及 `tabs`/`frames`/`scroll`）等于首个成功贡献者，全部贡献者数据只进入 additive `composed:true`/`providers`/`provider_payloads`/`all_elements`/`focuses`/`generations` 等；ref 前缀分别为 `<snapshot_id>:cdp:` 与 `<snapshot_id>:uia:`。一个失败只降级该 Provider，全部失败才返回 `semantic:null`，不伪造数据。
 
 ## 2. Chrome/Edge 调试端口、用户目录与启动方式
 
@@ -106,7 +107,7 @@ CDP 端点来自浏览器进程的远程调试端口。Chrome/Edge 默认**不**
 }
 ```
 
-- `ref` 是不透明字符串，但当前实现带 snapshot 前缀（`<snapshot_id>:e3`），因此旧快照的 ref 不会在新快照中“碰巧”命中；`act` 收到其他快照的 ref 返回 `410 stale_snapshot`（`details.reason="stale_ref"`）。同一快照的 `GET /snapshots/{id}` 返回相同 ref。
+- `ref` 是不透明字符串，但当前实现带 snapshot 前缀（单 Provider 为 `<snapshot_id>:e3`；混合链为 `<snapshot_id>:cdp:e3`），因此旧快照的 ref 不会在新快照中“碰巧”命中；`act` 收到其他快照的 ref 返回 `410 stale_snapshot`（`details.reason="stale_ref"`）。同一快照的 `GET /snapshots/{id}` 返回相同 ref。
 - `bounds` 统一为相对 `capture_bounds` 的 `normalized_0_1`；用 `target.bounds`/`capture_bounds` 反算物理坐标。嵌套 iframe 内的元素当前**不提供全局 bounds**，而是 `bounds=null` 且 `states` 含 `frame_local`、对应 frame 的 `coordinate_space="frame_local"`；iframe 内偏移的精确换算留待任务 5.1 实机验收，避免给出错误全局坐标。
 - `tabs[].active` 是 best-effort 浏览器 active 状态，不是“观察器选择了这个 tab”；无法确认时为 `false`。
 - `scroll` 顶层为主框架；`frames[].scroll` 为各框架；`elements[].scroll` 为可滚动元素自身。
@@ -131,8 +132,9 @@ inner/outer 窗口尺寸 + screenX/screenY + devicePixelRatio
 - 快照 30 秒过期、目标窗口几何变化或窗口切换时按现有契约失效。
 - CDP 额外报告 `generation`：由 frame tree 的 `frameId/parentId/loaderId/url/name` 计算。主框架导航、iframe 增删/重载都会改变 generation。
 - `act` 引用带 CDP generation 的快照时，服务会只读重查一次 `Page.getFrameTree`：
-  - generation 变化 → `410 stale_snapshot`（`details.reason = "semantic_generation_changed"`），不注入输入，必须重新 `observe`；
-  - 重查失败（浏览器已关闭/调试端口断开）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`），同样不注入输入；不能确认页面未变化时 fail closed。
+  - generation 变化 → `410 stale_snapshot`（`details.reason = "semantic_generation_changed"`，`details.provider = "cdp"`），不注入输入，必须重新 `observe`；
+  - 重查失败（浏览器已关闭/调试端口断开）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`，`details.provider = "cdp"`），同样不注入输入；不能确认页面未变化时 fail closed。
+- 混合链（同时声明 `cdp` 与 `uia`）时，`act` 会按声明顺序复查**所有贡献 Provider** 的 generation；任一个变化/不可用都返回 `410` 并阻止输入。详见 `docs/cu-provider-composition.md`。
 
 ## 6. 文件对话框与原生弹窗限制（严重）
 
@@ -167,6 +169,6 @@ CDP 只覆盖**网页内容**。以下操作不在 DOM 内，`semantic` 永远�
 
 ## 8. 验证与后续
 
-- 单测/集成测试使用本机 fake CDP HTTP/WebSocket 端点，覆盖：浏览器 Profile 返回 tabs/frames/scroll/refs/bounds；default/微信/未匹配 Profile 零 CDP 请求；Chrome/Edge 双端口按 exe 选择；title/URL/domain hint 双向匹配与不匹配 fail-closed；active tab；iframe frame-local bounds；CDP 不可用/超时/协议错误/redirect/payload-too-large；主框架 DOM 失败 semantic=null；导航后 generation 失效与端口关闭 fail-closed；ref 跨快照 410；负载/响应/语义总内存裁剪；未变化快照 act 成功；真实 `snapshotScript` 在 Node fake DOM 上执行。
+- 单测/集成测试使用本机 fake CDP HTTP/WebSocket 端点，覆盖：浏览器 Profile 返回 tabs/frames/scroll/refs/bounds；default/微信/未匹配 Profile 零 CDP 请求；Chrome/Edge 双端口按 exe 选择；title/URL/domain hint 双向匹配与不匹配 fail-closed；active tab；iframe frame-local bounds；CDP 不可用/超时/协议错误/redirect/payload-too-large；主框架 DOM 失败 semantic=null；导航后 generation 失效与端口关闭 fail-closed；ref 跨快照 410；负载/响应/语义总内存裁剪；未变化快照 act 成功；混合链按声明顺序合并、单 Provider 失败 partial、所有贡献 Provider generation 均复查、未声明时零调用；真实 `snapshotScript` 在 Node fake DOM 上执行。
 - Chrome/Edge 真实实机验收（多标签、iframe 偏移、文件弹窗回退、滚动/缩放/DPI）属于任务 5.1，尚未完成；本切片不启动可见浏览器、不做真实桌面输入。
 - 共享契约 `docs/cu-contract.md` 未做修改；本文件的 CDP 补充字段与行为属于实现细节，消费方应忽略未知字段。

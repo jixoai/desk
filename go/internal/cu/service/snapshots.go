@@ -269,7 +269,7 @@ type snapshotRecord struct {
 	Frame          *frameMeta
 	Semantic       *semanticSnapshot
 	SemanticBytes  int64
-	Generation     *semanticGeneration
+	Generations    []semanticGeneration
 }
 
 // snapshotStore keeps snapshots in process memory for the 30 second window.
