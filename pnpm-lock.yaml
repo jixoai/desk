@@ -197,6 +197,9 @@ importers:
       pkg-pr-new:
         specifier: 0.0.95
         version: 0.0.95
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
 
   packages/agent:
     dependencies:

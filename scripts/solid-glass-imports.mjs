@@ -4,26 +4,35 @@
 // `third_party/nsh-solid-glass` is a git submodule at the repo root, pinned to
 // a public tag (see INTEGRATION.md §2). Its public entry is `src/sg/index.ts`,
 // and `apps/fde2e-desk/src/ui/solid-glass.ts` is the consumer's only barrel.
-// Three rules:
 //
-//   1. Only that barrel may reach `third_party/nsh-solid-glass/src/sg/**`.
-//      Specifiers are tokenized (not line-matched), JS-unescaped and resolved,
-//      so `./`, `../`, `\uXXXX`, query strings, backticks, template
-//      interpolations and dynamic imports cannot make a second door. The
-//      barrel itself must be exactly one `export * from` of the public index:
-//      no extra `nsh/base` or demo export.
-//   2. Consumer files must not import `nsh/base` directly: controls come from
-//      the Solid Glass barrel, not a second hand-styled layer. Indirect
-//      loaders (`createRequire`, `require.resolve`, aliased `require`) and
-//      dynamic/template specifiers are rejected too.
+// Import/reach detection uses the TypeScript compiler API (`typescript`) to
+// parse every scanned file (.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs) and walk
+// the AST. It is not a hand-written lexer:
+//
+//   1. Only the barrel may reach `third_party/nsh-solid-glass/src/sg/**`, and
+//      the barrel must be exactly one `export * from` of the public index
+//      (no extra `nsh/base` or demo export). Any constant string/template/
+//      binary-concat expression whose resolved path or value reaches the
+//      vendor root or `nsh/base` is rejected wherever it appears — static
+//      imports/exports, `import()`, `require()`, `module.require`,
+//      `require.resolve`, `createRequire`, aliases/variables, object
+//      properties, JSX, template interpolations and regex-adjacent code.
+//   2. Consumer files must not use indirect loaders (`require`, `module.require`,
+//      `require.resolve`, `require.call/apply/bind/[...]`, `createRequire`,
+//      aliases of those, or `import()`). Property calls like `obj.require(...)`
+//      or `holder.require(...)` are ordinary methods, not module loaders.
+//      Loader calls with non-constant arguments are rejected (fail closed).
 //   3. Consumer files must not carry old shadcn/Tailwind colour utilities
 //      (named, or arbitrary colour/shadow values), rounding utilities or
-//      literal colours. Arbitrary non-colour sizes such as `text-[13px]` are
-//      allowed. Surfaces come from SG materials and theme tokens.
+//      literal colours. Style tokens are checked in AST string/template text
+//      (comments are ignored). Arbitrary non-colour sizes such as
+//      `text-[13px]` are allowed. Surfaces come from SG materials and theme
+//      tokens.
 //
 // All `src/**` code files are scanned, including hidden dirs and any
-// `vendor`/`third_party` subdirectory (only build/cache dirs are skipped),
-// plus `App.*` entries including `App.ts`.
+// `vendor`/`third_party` subdirectory; only `.nsh`, `node_modules`, `dist` and
+// `.git` are skipped. `App.*` entries including `App.ts` are scanned too.
+// Parse errors fail closed.
 //
 // Usage (cwd-independent):
 //   node <repo>/scripts/solid-glass-imports.mjs --app apps/fde2e-desk
@@ -37,6 +46,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -46,7 +56,7 @@ const BARREL = path.join("src", "ui", "solid-glass.ts");
 const BARREL_SPECIFIER = "../../../../third_party/nsh-solid-glass/src/sg/index";
 const VENDOR_SG = "third_party/nsh-solid-glass/src/sg";
 const DEFAULT_VENDOR_SG_ABS = path.resolve(ROOT, VENDOR_SG);
-const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 const APP_ENTRIES = ["App.tsx", "App.ts", "App.jsx", "App.js", "App.mjs", "App.cjs", "App.mts", "App.cts"];
 
 const COLOR =
@@ -62,7 +72,7 @@ const ARBITRARY_COLOUR = new RegExp(
   "g",
 );
 
-/** The old local style vocabulary. Comments are stripped first. */
+/** The old local style vocabulary, checked in AST string/template text. */
 const LEGACY_STYLE = [
   new RegExp(
     `\\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow|outline|decoration|divide|placeholder|caret|accent)-(?:${COLOR})(?:-\\d+)?\\b`,
@@ -99,376 +109,68 @@ function walk(dir, files = []) {
   return files;
 }
 
-/** Blank block comments and strip `//` tails while keeping line numbers. */
-function stripComments(source) {
-  let out = "";
-  let quote = null;
-  let i = 0;
-  while (i < source.length) {
-    const ch = source[i];
-    if (quote) {
-      out += ch;
-      if (ch === "\\") {
-        out += source[i + 1] ?? "";
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
-      out += ch;
-      i++;
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "*") {
-      i += 2;
-      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
-        out += source[i] === "\n" ? "\n" : " ";
-        i++;
-      }
-      if (i < source.length) i += 2;
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "/") {
-      while (i < source.length && source[i] !== "\n") i++;
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
+function scriptKindFor(file) {
+  const ext = path.extname(file).toLowerCase();
+  if (ext === ".tsx") return ts.ScriptKind.TSX;
+  if (ext === ".ts" || ext === ".mts" || ext === ".cts") return ts.ScriptKind.TS;
+  // JSX script kind parses both plain JS and JSX in .js/.jsx/.mjs/.cjs.
+  return ts.ScriptKind.JSX;
 }
 
-/**
- * Decode JS string-literal escapes (e.g. `\u0073g`, `\x73`) so a specifier is
- * resolved with its runtime value rather than its source spelling.
- */
-function decodeStringEscapes(raw) {
-  let out = "";
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch !== "\\") {
-      out += ch;
-      continue;
-    }
-    const next = raw[++i];
-    if (next === undefined) {
-      out += "\\";
-      break;
-    }
-    if (next === "u") {
-      if (raw[i + 1] === "{") {
-        const end = raw.indexOf("}", i + 2);
-        const hex = end === -1 ? "" : raw.slice(i + 2, end);
-        if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
-          out += String.fromCodePoint(parseInt(hex, 16));
-          i = end;
-          continue;
-        }
-      } else {
-        const hex = raw.slice(i + 1, i + 5);
-        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-          out += String.fromCharCode(parseInt(hex, 16));
-          i += 4;
-          continue;
-        }
-      }
-      out += "u";
-      continue;
-    }
-    if (next === "x") {
-      const hex = raw.slice(i + 1, i + 3);
-      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-        out += String.fromCharCode(parseInt(hex, 16));
-        i += 2;
-        continue;
-      }
-      out += "x";
-      continue;
-    }
-    if (next === "\n") continue;
-    if (next === "\r") {
-      if (raw[i + 1] === "\n") i++;
-      continue;
-    }
-    const simple = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0" };
-    if (Object.prototype.hasOwnProperty.call(simple, next)) {
-      out += simple[next];
-      continue;
-    }
-    out += next;
-  }
-  return out;
+function parseSource(file, source) {
+  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
 }
 
-/**
- * A small JS/TSX tokenizer: enough to read module specifiers across lines and
- * past comments, strings, template literals and JSX text. It does not build an
- * AST; the scanner only needs `import`/`export`/`require` forms and strings.
- * Template `${...}` expressions are tokenized too so loaders cannot hide in
- * template text.
- */
-function tokenize(source) {
-  const length = source.length;
-  let index = 0;
-  let line = 1;
-  let column = 1;
-
-  const advance = (count = 1) => {
-    for (let step = 0; step < count && index < length; step++) {
-      const ch = source[index++];
-      if (ch === "\n") {
-        line += 1;
-        column = 1;
-      } else {
-        column += 1;
-      }
-    }
-  };
-
-  const skipLine = () => {
-    while (index < length && source[index] !== "\n") advance();
-  };
-
-  const skipBlock = () => {
-    advance(2);
-    while (index < length && !(source[index] === "*" && source[index + 1] === "/")) advance();
-    if (index < length) advance(2);
-  };
-
-  const readString = (quote) => {
-    const startLine = line;
-    const startColumn = column;
-    advance();
-    let raw = "";
-    while (index < length) {
-      const ch = source[index];
-      if (ch === "\\") {
-        raw += ch;
-        advance();
-        if (index < length) {
-          raw += source[index];
-          advance();
-        }
-        continue;
-      }
-      if (ch === quote) {
-        advance();
-        break;
-      }
-      raw += ch;
-      advance();
-    }
-    return { type: "string", value: decodeStringEscapes(raw), line: startLine, column: startColumn };
-  };
-
-  function scanCode(stopAtClosingBrace) {
-    const tokens = [];
-    let braceDepth = 0;
-    while (index < length) {
-      const ch = source[index];
-      if (stopAtClosingBrace && ch === "}" && braceDepth === 0) {
-        advance();
-        return tokens;
-      }
-      if (/\s/.test(ch)) {
-        advance();
-        continue;
-      }
-      if (ch === "/" && source[index + 1] === "/") {
-        skipLine();
-        continue;
-      }
-      if (ch === "/" && source[index + 1] === "*") {
-        skipBlock();
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        tokens.push(readString(ch));
-        continue;
-      }
-      if (ch === "`") {
-        tokens.push(readTemplate());
-        continue;
-      }
-      if (/[A-Za-z_$]/.test(ch)) {
-        const startLine = line;
-        const startColumn = column;
-        let value = "";
-        while (index < length && /[A-Za-z0-9_$]/.test(source[index])) {
-          value += source[index];
-          advance();
-        }
-        tokens.push({ type: "ident", value, line: startLine, column: startColumn });
-        continue;
-      }
-      if (stopAtClosingBrace) {
-        if (ch === "{") braceDepth += 1;
-        else if (ch === "}") braceDepth -= 1;
-      }
-      tokens.push({ type: "punct", value: ch, line, column });
-      advance();
-    }
-    return tokens;
-  }
-
-  function readTemplate() {
-    const startLine = line;
-    const startColumn = column;
-    advance();
-    let value = "";
-    const exprTokens = [];
-    while (index < length) {
-      const ch = source[index];
-      if (ch === "\\") {
-        value += ch;
-        advance();
-        if (index < length) {
-          value += source[index];
-          advance();
-        }
-        continue;
-      }
-      if (ch === "`") {
-        advance();
-        break;
-      }
-      if (ch === "$" && source[index + 1] === "{") {
-        value += "${";
-        advance(2);
-        // Tokenize the interpolated expression too, so a loader such as
-        // `${require("...")}` cannot hide inside template text.
-        exprTokens.push(...scanCode(true));
-        continue;
-      }
-      value += ch;
-      advance();
-    }
-    return { type: "template", value, line: startLine, column: startColumn, exprTokens };
-  }
-
-  const flattenTemplates = (list) => {
-    const flat = [];
-    for (const token of list) {
-      if (token.type === "template") {
-        const { exprTokens, ...template } = token;
-        flat.push(template);
-        flat.push(...flattenTemplates(exprTokens));
-      } else {
-        flat.push(token);
-      }
-    }
-    return flat;
-  };
-
-  return flattenTemplates(scanCode(false));
+function parseErrorMessages(sf) {
+  const diagnostics = sf.parseDiagnostics ?? [];
+  return diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, " "));
 }
 
-/** Module specifiers and rejected dynamic/require forms, with positions. */
-function specifiersOf(source) {
-  const tokens = tokenize(source);
-  const found = [];
-  const isPunct = (token, value) => token !== undefined && token.type === "punct" && token.value === value;
-  const isIdent = (token, value) => token !== undefined && token.type === "ident" && token.value === value;
-
-  // `const load = require; load(...)` is an actual aliased loader call; record
-  // only those alias names and flag their call sites, not `obj.require` reads
-  // or a locally declared identifier named `require`.
-  const aliasNames = new Set();
-  for (let i = 0; i < tokens.length; i++) {
-    if (!isIdent(tokens[i], "require")) continue;
-    if (isPunct(tokens[i + 1], "(") || (isPunct(tokens[i + 1], ".") && isIdent(tokens[i + 2], "resolve"))) continue;
-    if (!isPunct(tokens[i - 1], "=")) continue;
-    const lhs = tokens[i - 2];
-    if (lhs !== undefined && lhs.type === "ident" && lhs.value !== "require") aliasNames.add(lhs.value);
+function unwrapExpression(node) {
+  let current = node;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current) ||
+      ts.isSatisfiesExpression(current))
+  ) {
+    current = current.expression;
   }
+  return current;
+}
 
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (token.type !== "ident") continue;
-
-    if (token.value === "import") {
-      const next = tokens[i + 1];
-      if (isPunct(next, ".")) continue; // import.meta
-      if (isPunct(next, "(")) {
-        found.push({ kind: "dynamic", line: token.line, column: token.column });
-        continue;
-      }
-      if (next !== undefined && next.type === "string") {
-        found.push({ kind: "static", specifier: next.value, line: next.line, column: next.column });
-        continue;
-      }
-      if (next !== undefined && next.type === "template") {
-        found.push({ kind: "template", line: next.line, column: next.column });
-        continue;
-      }
-      let depth = 0;
-      for (let j = i + 1; j < tokens.length && j < i + 500; j++) {
-        const current = tokens[j];
-        if (isPunct(current, "{")) depth += 1;
-        else if (isPunct(current, "}")) depth = Math.max(0, depth - 1);
-        else if (depth === 0 && isPunct(current, ";")) break;
-        else if (depth === 0 && isPunct(current, "=")) break;
-        else if (depth === 0 && isIdent(current, "from")) {
-          const spec = tokens[j + 1];
-          if (spec !== undefined && spec.type === "string") {
-            found.push({ kind: "static", specifier: spec.value, line: spec.line, column: spec.column });
-          } else if (spec !== undefined && spec.type === "template") {
-            found.push({ kind: "template", line: spec.line, column: spec.column });
-          } else {
-            found.push({ kind: "dynamic", line: current.line, column: current.column });
-          }
-          break;
-        }
-      }
-      continue;
+/** Constant-evaluate string literals, no-substitution templates, templates
+ *  with constant spans, binary `+` concatenations and equal-branch ternaries. */
+function constantString(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return null;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+  if (ts.isTemplateExpression(expr)) {
+    let value = expr.head.text;
+    for (const span of expr.templateSpans) {
+      const part = constantString(span.expression);
+      if (part === null) return null;
+      value += part + span.literal.text;
     }
-
-    if (token.value === "export") {
-      let depth = 0;
-      for (let j = i + 1; j < tokens.length && j < i + 500; j++) {
-        const current = tokens[j];
-        if (isPunct(current, "{")) depth += 1;
-        else if (isPunct(current, "}")) depth = Math.max(0, depth - 1);
-        else if (depth === 0 && isPunct(current, ";")) break;
-        else if (depth === 0 && isPunct(current, "=")) break;
-        else if (depth === 0 && isIdent(current, "from")) {
-          const spec = tokens[j + 1];
-          if (spec !== undefined && spec.type === "string") {
-            found.push({ kind: "static", specifier: spec.value, line: spec.line, column: spec.column });
-          } else if (spec !== undefined && spec.type === "template") {
-            found.push({ kind: "template", line: spec.line, column: spec.column });
-          } else {
-            found.push({ kind: "dynamic", line: current.line, column: current.column });
-          }
-          break;
-        }
-      }
-      continue;
-    }
-
-    if (token.value === "createRequire") {
-      found.push({ kind: "createRequire", line: token.line, column: token.column });
-      continue;
-    }
-
-    if (token.value === "require") {
-      if (isPunct(tokens[i + 1], "(")) {
-        found.push({ kind: "require", line: token.line, column: token.column });
-      } else if (isPunct(tokens[i + 1], ".") && isIdent(tokens[i + 2], "resolve")) {
-        found.push({ kind: "requireResolve", line: token.line, column: token.column });
-      }
-      continue;
-    }
-
-    if (aliasNames.has(token.value) && isPunct(tokens[i + 1], "(") && !isPunct(tokens[i - 1], ".")) {
-      found.push({ kind: "requireAlias", line: token.line, column: token.column });
-    }
+    return value;
   }
-  return found;
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = constantString(expr.left);
+    const right = constantString(expr.right);
+    return left === null || right === null ? null : left + right;
+  }
+  if (ts.isConditionalExpression(expr)) {
+    const whenTrue = constantString(expr.whenTrue);
+    const whenFalse = constantString(expr.whenFalse);
+    return whenTrue !== null && whenTrue === whenFalse ? whenTrue : null;
+  }
+  return null;
+}
+
+function isNshBase(value) {
+  return value === "nsh/base" || value.startsWith("nsh/base/");
 }
 
 function resolveSpecifier(file, specifier) {
@@ -479,30 +181,198 @@ function resolveSpecifier(file, specifier) {
   return null;
 }
 
-/** Whether a specifier reaches the vendored public layer, after resolution. */
-function reachesVendorSg(file, specifier, vendorSgAbs) {
+function reachesVendor(file, specifier, vendorSgAbs) {
+  const normalized = specifier.split(/[?#]/)[0].replaceAll("\\", "/");
   const resolved = resolveSpecifier(file, specifier);
   if (resolved !== null) {
     const relative = path.relative(vendorSgAbs, resolved);
-    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+    if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) return true;
   }
-  // Bare specifiers cannot be resolved from the app directory; still reject
-  // any direct spelling of the vendored path.
-  return specifier.split(/[?#]/)[0].replaceAll("\\", "/").includes(VENDOR_SG);
+  return normalized.includes(VENDOR_SG);
 }
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The barrel must be exactly one export of the public index. */
+function lineOf(sf, node) {
+  const start = node.getStart(sf);
+  return sf.getLineAndCharacterOfPosition(start).line + 1;
+}
+
+/** The barrel must be exactly one static `export * from "<specifier>";`. */
 function barrelProblem(barrelPath) {
-  const text = stripComments(fs.readFileSync(barrelPath, "utf8")).trim();
-  const expected = new RegExp(`^export\\s+\\*\\s+from\\s+["']${escapeRegExp(BARREL_SPECIFIER)}["'];?$`);
-  if (!expected.test(text)) {
+  const source = fs.readFileSync(barrelPath, "utf8");
+  const sf = parseSource(barrelPath, source);
+  const parseErrors = parseErrorMessages(sf);
+  if (parseErrors.length > 0) {
+    return `the barrel has a parse error: ${parseErrors[0]}`;
+  }
+  if (sf.statements.length !== 1) {
+    return `the barrel must contain exactly one export * from "${BARREL_SPECIFIER}" (no extra imports/exports)`;
+  }
+  const statement = sf.statements[0];
+  if (
+    !ts.isExportDeclaration(statement) ||
+    statement.exportClause !== undefined ||
+    statement.isTypeOnly ||
+    !statement.moduleSpecifier ||
+    !ts.isStringLiteral(statement.moduleSpecifier) ||
+    statement.moduleSpecifier.text !== BARREL_SPECIFIER
+  ) {
     return `the barrel must contain exactly one export * from "${BARREL_SPECIFIER}" (no extra imports/exports)`;
   }
   return null;
+}
+
+const LOADER_KIND = {
+  REQUIRE: "require",
+  REQUIRE_RESOLVE: "requireResolve",
+  REQUIRE_INDIRECT: "requireIndirect",
+  CREATE_REQUIRE: "createRequire",
+};
+
+/** Classify a reference that denotes a module loader (direct or alias). */
+function loaderReferenceKind(node, aliases) {
+  const expr = unwrapExpression(node);
+  if (!expr) return null;
+  if (ts.isIdentifier(expr)) {
+    if (expr.text === "require") return LOADER_KIND.REQUIRE;
+    if (expr.text === "createRequire") return LOADER_KIND.CREATE_REQUIRE;
+    return aliases.get(expr.text) ?? null;
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    const property = expr.name.text;
+    const object = unwrapExpression(expr.expression);
+    if (ts.isIdentifier(object)) {
+      if (object.text === "require") {
+        if (property === "resolve") return LOADER_KIND.REQUIRE_RESOLVE;
+        return LOADER_KIND.REQUIRE_INDIRECT;
+      }
+      if (object.text === "module" && property === "require") return LOADER_KIND.REQUIRE;
+      if (object.text === "module" && property === "createRequire") return LOADER_KIND.CREATE_REQUIRE;
+    }
+    const inner = loaderReferenceKind(expr.expression, aliases);
+    if (inner !== null) {
+      if (property === "resolve" && (inner === LOADER_KIND.REQUIRE || inner === LOADER_KIND.REQUIRE_RESOLVE)) {
+        return LOADER_KIND.REQUIRE_RESOLVE;
+      }
+      if (property === "call" || property === "apply" || property === "bind") return inner;
+    }
+    return null;
+  }
+  if (ts.isElementAccessExpression(expr)) {
+    const key = constantString(expr.argumentExpression);
+    const object = unwrapExpression(expr.expression);
+    if (ts.isIdentifier(object) && object.text === "require") {
+      if (key === "resolve") return LOADER_KIND.REQUIRE_RESOLVE;
+      return LOADER_KIND.REQUIRE_INDIRECT;
+    }
+    if (ts.isIdentifier(object) && object.text === "module" && key === "require") return LOADER_KIND.REQUIRE;
+    const inner = loaderReferenceKind(expr.expression, aliases);
+    if (inner !== null) {
+      if (key === "resolve" && (inner === LOADER_KIND.REQUIRE || inner === LOADER_KIND.REQUIRE_RESOLVE)) {
+        return LOADER_KIND.REQUIRE_RESOLVE;
+      }
+      if (key === "call" || key === "apply" || key === "bind") return inner;
+      return LOADER_KIND.REQUIRE_INDIRECT;
+    }
+    return null;
+  }
+  if (ts.isCallExpression(expr)) {
+    if (expr.expression.kind === ts.SyntaxKind.ImportKeyword) return null;
+    return loaderReferenceKind(expr.expression, aliases);
+  }
+  if (ts.isBinaryExpression(expr)) {
+    const operator = expr.operatorToken.kind;
+    if (operator === ts.SyntaxKind.CommaToken) return loaderReferenceKind(expr.right, aliases);
+    if (
+      operator === ts.SyntaxKind.BarBarToken ||
+      operator === ts.SyntaxKind.QuestionQuestionToken ||
+      operator === ts.SyntaxKind.AmpersandAmpersandToken
+    ) {
+      return loaderReferenceKind(expr.left, aliases) ?? loaderReferenceKind(expr.right, aliases);
+    }
+  }
+  if (ts.isConditionalExpression(expr)) {
+    return loaderReferenceKind(expr.whenTrue, aliases) ?? loaderReferenceKind(expr.whenFalse, aliases);
+  }
+  return null;
+}
+
+/** Collect aliases of loader references (variables, assignments, import aliases). */
+function collectLoaderAliases(sf) {
+  const candidates = [];
+  const staticAliases = new Map();
+  function visit(node) {
+    if (ts.isImportDeclaration(node) && node.importClause) {
+      const bindings = node.importClause.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          const imported = element.propertyName ? element.propertyName.text : element.name.text;
+          if (imported === "createRequire") staticAliases.set(element.name.text, LOADER_KIND.CREATE_REQUIRE);
+        }
+      } else if (node.importClause.name && node.importClause.name.text === "createRequire") {
+        staticAliases.set(node.importClause.name.text, LOADER_KIND.CREATE_REQUIRE);
+      }
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      candidates.push({ name: node.name.text, init: node.initializer });
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)
+    ) {
+      candidates.push({ name: node.left.text, init: node.right });
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+
+  const aliases = new Map(staticAliases);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const candidate of candidates) {
+      const kind = loaderReferenceKind(candidate.init, aliases);
+      if (kind !== null && aliases.get(candidate.name) !== kind) {
+        aliases.set(candidate.name, kind);
+        changed = true;
+      }
+    }
+  }
+  return aliases;
+}
+
+function firstStyleMatch(text) {
+  for (const pattern of LEGACY_STYLE) {
+    pattern.lastIndex = 0;
+    const match = pattern.exec(text);
+    if (match !== null) return match[0];
+  }
+  return null;
+}
+
+function loaderCallReason(callee, kind, hasNonConstantArg) {
+  const unwrapped = unwrapExpression(callee);
+  const aliasCall =
+    ts.isIdentifier(unwrapped) && unwrapped.text !== "require" && unwrapped.text !== "createRequire";
+  const suffix = hasNonConstantArg ? " (non-constant specifier is rejected)" : "";
+  if (kind === LOADER_KIND.REQUIRE) {
+    if (aliasCall) return `require alias call is not allowed — import the Solid Glass barrel statically${suffix}`;
+    return `require() is not allowed — import the Solid Glass barrel statically${suffix}`;
+  }
+  if (kind === LOADER_KIND.REQUIRE_RESOLVE) {
+    return `require.resolve() is not allowed — import the Solid Glass barrel statically${suffix}`;
+  }
+  if (kind === LOADER_KIND.REQUIRE_INDIRECT) {
+    return `require indirect call (call/apply/bind/[...]/alias) is not allowed — import the Solid Glass barrel statically${suffix}`;
+  }
+  if (kind === LOADER_KIND.CREATE_REQUIRE) {
+    return `createRequire() is not allowed — import the Solid Glass barrel statically${suffix}`;
+  }
+  return `indirect module loader is not allowed — import the Solid Glass barrel statically${suffix}`;
 }
 
 /** The violations for one app root. */
@@ -529,100 +399,107 @@ function scan(appDir, vendorSgAbs = DEFAULT_VENDOR_SG_ABS) {
   }
 
   for (const file of files) {
+    if (path.resolve(file) === path.resolve(barrelPath)) continue;
     const relative = path.relative(srcRoot, file);
     const display = relative.startsWith("..")
       ? `${appName}/${path.basename(file)}`
       : `${displayRoot}/${relative}`.replaceAll("\\", "/");
-    const isBarrel = path.resolve(file) === path.resolve(barrelPath);
     const source = fs.readFileSync(file, "utf8");
+    const sf = parseSource(file, source);
+    const seen = new Set();
+    const add = (node, reason) => {
+      const line = lineOf(sf, node);
+      const key = `${line}:${reason}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      violations.push({ file: display, line, reason });
+    };
 
-    if (!isBarrel) {
-      for (const record of specifiersOf(source)) {
-        if (record.kind === "dynamic") {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: "dynamic import() is not allowed — import the Solid Glass barrel statically",
-          });
-          continue;
-        }
-        if (record.kind === "require") {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: "require() is not allowed — import the Solid Glass barrel statically",
-          });
-          continue;
-        }
-        if (record.kind === "requireResolve") {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: "require.resolve() is not allowed — import the Solid Glass barrel statically",
-          });
-          continue;
-        }
-        if (record.kind === "requireAlias") {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: "require alias/reference is not allowed — import the Solid Glass barrel statically",
-          });
-          continue;
-        }
-        if (record.kind === "createRequire") {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: "createRequire() is not allowed — import the Solid Glass barrel statically",
-          });
-          continue;
-        }
-        if (record.kind === "template") {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: "a template-literal specifier is not allowed — use a static string for the Solid Glass barrel",
-          });
-          continue;
-        }
-        if (reachesVendorSg(file, record.specifier, vendorSgAbs)) {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: `imports "${record.specifier}" — the vendored Solid Glass layer is reachable only through ${path.join(appName, BARREL)}`,
-          });
-          continue;
-        }
-        if (record.specifier === "nsh/base" || record.specifier.startsWith("nsh/base/")) {
-          violations.push({
-            file: display,
-            line: record.line,
-            reason: `imports "${record.specifier}" directly — controls must come from ${path.join(appName, BARREL)}`,
-          });
-        }
+    for (const diagnostic of sf.parseDiagnostics ?? []) {
+      const position = lineOfPosition(sf, diagnostic.start);
+      const reason = `TypeScript parse error: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")} — fail closed`;      const key = `${position}:${reason}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        violations.push({ file: display, line: position, reason });
       }
     }
 
-    if (isBarrel) continue;
-    const stripped = stripComments(source);
-    const lines = stripped.split("\n");
-    for (let index = 0; index < lines.length; index++) {
-      for (const pattern of LEGACY_STYLE) {
-        pattern.lastIndex = 0;
-        const match = pattern.exec(lines[index]);
-        if (match !== null) {
-          violations.push({
-            file: display,
-            line: index + 1,
-            reason: `legacy local style "${match[0]}" — use Solid Glass materials/tones, not hand-picked colours or radii`,
-          });
-          break;
+    const aliases = collectLoaderAliases(sf);
+    const reportString = (node, value) => {
+      if (isNshBase(value)) {
+        add(
+          node,
+          `references "${value}" directly — controls must come from ${path.join(appName, BARREL)}`,
+        );
+      } else if (reachesVendor(file, value, vendorSgAbs)) {
+        add(
+          node,
+          `references "${value}" — the vendored Solid Glass layer is reachable only through ${path.join(appName, BARREL)}`,
+        );
+      }
+    };
+    const checkStyle = (node, text) => {
+      const match = firstStyleMatch(text);
+      if (match !== null) {
+        add(node, `legacy local style "${match}" — use Solid Glass materials/tones, not hand-picked colours or radii`);
+      }
+    };
+
+    function visit(node) {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const specifier = node.moduleSpecifier;
+        if (
+          specifier &&
+          (ts.isNoSubstitutionTemplateLiteral(specifier) || ts.isTemplateExpression(specifier))
+        ) {
+          add(node, "template-literal specifier is not allowed — use a static string for the Solid Glass barrel");
         }
       }
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+        add(node, "require() is not allowed — import the Solid Glass barrel statically");
+      }
+
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        checkStyle(node, node.text);
+        reportString(node, node.text);
+      } else if (ts.isTemplateExpression(node)) {
+        checkStyle(node.head, node.head.text);
+        for (const span of node.templateSpans) checkStyle(span.literal, span.literal.text);
+        const value = constantString(node);
+        if (value !== null) reportString(node, value);
+      } else if (ts.isBinaryExpression(node) || ts.isConditionalExpression(node)) {
+        const value = constantString(node);
+        if (value !== null) reportString(node, value);
+      }
+
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        const firstArg = node.arguments[0];
+        const specifier = firstArg ? constantString(firstArg) : null;
+        const hasNonConstantArg = firstArg !== undefined && specifier === null;
+        if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+          add(
+            node,
+            hasNonConstantArg
+              ? "dynamic import() with a non-constant specifier is not allowed — import the Solid Glass barrel statically"
+              : "dynamic import() is not allowed — import the Solid Glass barrel statically",
+          );
+        } else {
+          const kind = loaderReferenceKind(callee, aliases);
+          if (kind !== null) add(node, loaderCallReason(callee, kind, hasNonConstantArg));
+        }
+      }
+
+      ts.forEachChild(node, visit);
     }
+    visit(sf);
   }
   return violations;
+}
+
+function lineOfPosition(sf, start) {
+  if (start === undefined) return 1;
+  return sf.getLineAndCharacterOfPosition(start).line + 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -660,11 +537,21 @@ function runSelfTest() {
   writeBarrel(BARREL_SPECIFIER);
   write(
     path.join(ui, "good.ts"),
-    'import { Badge } from "./solid-glass";\nexport const ok = Badge;\nconst holder = { require: (value) => value };\nexport const holderRequire = holder.require;\nexport function cleanRequireName() { const require = 1; return require; }',
+    [
+      'import { Badge } from "./solid-glass";',
+      "export const ok = Badge;",
+      'const holder = { require: (value) => value };',
+      "export const holderRequire = holder.require;",
+      'export const holderCall = holder.require("./solid-glass");',
+      'const obj = { require: (value) => value };',
+      "export const objRequire = obj.require;",
+      'export const objCall = obj.require("./other");',
+      "export function cleanRequireName() { const require = 1; return require; }",
+    ].join("\n"),
   );
   write(
     path.join(ui, "good.tsx"),
-    'import { Badge } from "./solid-glass";\nexport const ok = <View class="text-[13px] border-[1.5px]" />;',
+    'import { Badge } from "./solid-glass";\nexport const ok = <View class="text-[13px] border-[1.5px]">Don\'t</View>;',
   );
   write(path.join(screens, "comment.ts"), '// legacy bg-emerald-950 #ff0000 rounded-xl is only prose\nexport const ok = 1;');
 
@@ -683,17 +570,29 @@ function runSelfTest() {
     "bad-multiline.tsx": `import {\n  Btn,\n  Chip,\n} from "${VENDOR_REL}/index";\nexport const bad = [Btn, Chip];`,
     "bad.jsx": `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
     "bad-dynamic.ts": `export const load = () => import("${VENDOR_REL}/ui");`,
+    "bad-dynamic-var.ts": 'const target = "not-vendor";\nexport const load = () => import(target);',
     "bad-require.ts": `const x = require("${VENDOR_REL}/ui");\nexport const bad = x;`,
+    "bad-require-dynamic.ts": 'const target = "not-vendor";\nexport const bad = require(target);',
     "bad-require-resolve.ts": `export const p = require.resolve("${VENDOR_REL}/ui");`,
     "bad-require-alias.ts": `const load = require;\nexport const bad = load("${VENDOR_REL}/ui");`,
+    "bad-require-module-alias.ts": `const r = module.require;\nexport const bad = r("${VENDOR_REL}/ui");`,
+    "bad-require-paren-alias.ts": `const r = (require);\nexport const bad = r("${VENDOR_REL}/ui");`,
+    "bad-require-call.ts": `export const bad = require.call(null, "${VENDOR_REL}/ui");`,
+    "bad-require-optional.ts": `export const bad = require?.("${VENDOR_REL}/ui");`,
+    "bad-require-element-resolve.ts": `export const bad = require["resolve"]("${VENDOR_REL}/ui");`,
+    "bad-require-bind.ts": `export const bad = require.bind(null)("${VENDOR_REL}/ui");`,
     "bad-create-require.ts": `import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport const bad = req("${VENDOR_REL}/ui");`,
     "bad-template.ts": `export const load = () => import(\`${VENDOR_REL}/ui\`);`,
     "bad-template-static.ts": `import x from \`${VENDOR_REL}/ui\`;\nexport const bad = x;`,
     "bad-template-interpolation.ts": `const label = \`\${require("${VENDOR_REL}/index")}\`;\nexport const bad = label;`,
-    "bad-unicode-escape.ts":
-      'import { Btn } from "../../../../third_party/nsh-solid-glass/src/\\u0073g/ui";\nexport const bad = Btn;',
-    "bad-hex-escape.ts":
-      'import { Btn } from "../../../../third_party/nsh-solid-glass/src/\\x73g/ui";\nexport const bad = Btn;',
+    "bad-template-regex-interp.ts": `const bad = \`\${ /}/.test("}") ? require("${VENDOR_REL}/ui") : "" }\`;`,
+    "bad-regex-quote.ts": `const re = /"/;\nexport const bad = require("${VENDOR_REL}/ui");`,
+    "bad-jsx-apostrophe.tsx": `<Text>Don't</Text>;\nexport const bad = require("${VENDOR_REL}/ui");`,
+    "bad-jsx-apostrophe.jsx": `<Text>Don't</Text>;\nexport const bad = require("${VENDOR_REL}/ui");`,
+    "bad-concat-vendor.ts": `const p = "../../../../third_party/nsh-solid-glass/src/./" + "sg/ui";\nexport const load = () => import(p);`,
+    "bad-template-concat-vendor.ts": `const p = \`../../../../third_party/nsh-solid-glass/src/./\${"sg"}/ui\`;\nexport const load = () => import(p);`,
+    "bad-unicode-escape.ts": 'import { Btn } from "../../../../third_party/nsh-solid-glass/src/\\u0073g/ui";\nexport const bad = Btn;',
+    "bad-hex-escape.ts": 'import { Btn } from "../../../../third_party/nsh-solid-glass/src/\\x73g/ui";\nexport const bad = Btn;',
     "bad-base.tsx": 'import { Button as BaseButton } from "nsh/base";\nexport const bad = BaseButton;',
     "bad-style.tsx": 'export const bad = <View class="bg-black text-red-500 border-gray-200 rounded-xl" />;',
     "bad-arbitrary.tsx": 'export const bad = <View class="bg-[red] text-[10px] rounded-[9px]" />;',
@@ -727,15 +626,56 @@ function runSelfTest() {
   expect("multi-line import", (v) => v.file.endsWith("bad-multiline.tsx") && v.reason.includes("vendored"));
   expect(".jsx import", (v) => v.file.endsWith("bad.jsx") && v.reason.includes("vendored"));
   expect("dynamic import", (v) => v.file.endsWith("bad-dynamic.ts") && v.reason.includes("dynamic import"));
+  expect(
+    "dynamic import non-constant",
+    (v) => v.file.endsWith("bad-dynamic-var.ts") && v.reason.includes("non-constant specifier"),
+  );
   expect("require", (v) => v.file.endsWith("bad-require.ts") && v.reason.includes("require()"));
+  expect(
+    "require non-constant",
+    (v) => v.file.endsWith("bad-require-dynamic.ts") && v.reason.includes("non-constant specifier"),
+  );
   expect("require.resolve", (v) => v.file.endsWith("bad-require-resolve.ts") && v.reason.includes("require.resolve()"));
   expect("aliased require", (v) => v.file.endsWith("bad-require-alias.ts") && v.reason.includes("require alias"));
+  expect(
+    "module.require alias",
+    (v) => v.file.endsWith("bad-require-module-alias.ts") && v.reason.includes("require alias"),
+  );
+  expect(
+    "parenthesized require alias",
+    (v) => v.file.endsWith("bad-require-paren-alias.ts") && v.reason.includes("require alias"),
+  );
+  expect(
+    "require.call",
+    (v) => v.file.endsWith("bad-require-call.ts") && v.reason.includes("require indirect"),
+  );
+  expect("require?.()", (v) => v.file.endsWith("bad-require-optional.ts") && v.reason.includes("require()"));
+  expect(
+    "require['resolve']",
+    (v) => v.file.endsWith("bad-require-element-resolve.ts") && v.reason.includes("require.resolve()"),
+  );
+  expect(
+    "require.bind()()",
+    (v) => v.file.endsWith("bad-require-bind.ts") && v.reason.includes("require indirect"),
+  );
   expect("createRequire", (v) => v.file.endsWith("bad-create-require.ts") && v.reason.includes("createRequire()"));
   expect("template dynamic import", (v) => v.file.endsWith("bad-template.ts") && v.reason.includes("dynamic import"));
   expect("template static specifier", (v) => v.file.endsWith("bad-template-static.ts") && v.reason.includes("template-literal"));
   expect(
     "template interpolation loader",
     (v) => v.file.endsWith("bad-template-interpolation.ts") && v.reason.includes("require()"),
+  );
+  expect(
+    "template regex interpolation loader",
+    (v) => v.file.endsWith("bad-template-regex-interp.ts") && v.reason.includes("require()"),
+  );
+  expect("regex literal quote", (v) => v.file.endsWith("bad-regex-quote.ts") && v.reason.includes("require()"));
+  expect("JSX apostrophe .tsx", (v) => v.file.endsWith("bad-jsx-apostrophe.tsx") && v.reason.includes("require()"));
+  expect("JSX apostrophe .jsx", (v) => v.file.endsWith("bad-jsx-apostrophe.jsx") && v.reason.includes("require()"));
+  expect("binary concat vendor", (v) => v.file.endsWith("bad-concat-vendor.ts") && v.reason.includes("vendored"));
+  expect(
+    "template concat vendor",
+    (v) => v.file.endsWith("bad-template-concat-vendor.ts") && v.reason.includes("vendored"),
   );
   expect("unicode escape specifier", (v) => v.file.endsWith("bad-unicode-escape.ts") && v.reason.includes("vendored"));
   expect("hex escape specifier", (v) => v.file.endsWith("bad-hex-escape.ts") && v.reason.includes("vendored"));
@@ -792,7 +732,7 @@ function runSelfTest() {
     return 1;
   }
   console.log(
-    "solid-glass-imports: self-test PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, template interpolation, JS string escapes, App.ts, src/vendor, src/third_party, src/.hidden, createRequire/require.resolve/aliased require calls, nsh/base, named/arbitrary compound colour+gradient+shadow styles and barrel drift are rejected; clean twin (incl. text-[13px], obj.require, local require) passes",
+    "solid-glass-imports: self-test PASS — TypeScript AST parser: vendor/nsh-base string/template/concat reach, import/export/import()/require/module.require/require.resolve/require.call/require?./require[...]/require.bind/createRequire/aliases, template interpolation and regex/JSX edge cases, App.ts/src vendor/src third_party/src hidden, named/arbitrary compound colour+gradient+shadow styles and barrel drift are rejected; clean twin (incl. holder.require/obj.require, text-[13px], local require) passes",
   );
   return 0;
 }

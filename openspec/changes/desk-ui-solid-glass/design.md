@@ -29,12 +29,12 @@ coach 浮窗必须继续 `Window.open` + `kind: "panel"` + `floating` + `transpa
 ### D5. 单一入口 + 门禁
 
 - `apps/fde2e-desk/src/ui/solid-glass.ts` 是唯一 barrel：必须恰好一条 `export * from "../../../../third_party/nsh-solid-glass/src/sg/index";`，不得再导出 `nsh/base` 或 demo 文件。
-- `scripts/solid-glass-imports.mjs --app apps/fde2e-desk` 用 tokenizer 扫描 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`/`node_modules`/`dist`/`.git`；扩展名 `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`）：
-  1. 只有 barrel 可以到达 `third_party/nsh-solid-glass/src/sg/**`；specifier 先解码 JS 字符串转义（`\uXXXX`/`\xXX`）再解析到匹配的 vendor 根后才判断（不靠字面 vendor 子串），`./`、`../`、query、`/abs`、裸路径都不能绕过；
+- `scripts/solid-glass-imports.mjs --app apps/fde2e-desk` 用 TypeScript 编译器 API（`ts.createSourceFile` + AST walk，按扩展名选 ScriptKind）解析 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`/`node_modules`/`dist`/`.git`；扩展名 `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`），解析错误 fail closed：
+  1. 只有 barrel 可以到达 `third_party/nsh-solid-glass/src/sg/**`，且 barrel 必须是恰好一条静态 `export *`；AST 访问每个字符串/模板/二元拼接/条件常量表达式，按运行时值（TS 已解码 `\uXXXX`/`\xXX`）解析到匹配 vendor 根或 `nsh/base` 即拒绝，不论用于 import/export、`import()`、require 还是其他位置；
   2. 消费者文件不得直接 import `nsh/base`（所有控件走 SG barrel）；
-  3. 多行 import、`.jsx`、`import()`、`require()`、`require.resolve()`、`createRequire`、别名 `require` 调用、template literal specifier 及 template 插值中的 loader 全部被拒绝；
-  4. 消费者文件不得出现命名颜色、任意颜色/阴影值（含复合/渐变如 `border-[1px_solid_red]`/`bg-[linear-gradient(red,blue)]`/`bg-[red]`/`text-[#fff]`/`shadow-[...]`）、字面颜色、圆角或 `rounded-[...]`（`bg-black`/`text-red-500`/`border-gray-200`/`rounded-*`/hex/`oklch()`/`rgb()`）；非颜色任意尺寸（`text-[13px]`）允许。
-- 脚本带 `--self-test`：干净 fixture 通过（含 `text-[13px]`、`obj.require`、本地 `require` 变量）；fixture 使用独立匹配的 vendor 根与归一化/转义路径（不含字面 `third_party/nsh-solid-glass/src/sg` 子串）；直接/归一化/多行/`.jsx`/动态/`require`/`require.resolve`/`createRequire`/别名 require 调用/template literal/template 插值 loader/JS 字符串转义 vendor 入口、`App.ts`/`src/vendor`/`src/third_party`/`src/.hidden`、`nsh/base`、命名/任意颜色（含复合/渐变）与阴影、barrel drift 都会被拒绝。
+  3. `import()`、`require()`、`module.require()`、`require.resolve()`、`require.call/apply/bind/[...]`、`require?.()`、`createRequire` 与实际别名调用全部按 loader 拒绝；非静态参数 fail closed；`obj.require`/`holder.require` 属性调用和局部 `require` 变量不误报（`obj.require("./solid-glass")` clean fixture 守住）；
+  4. 消费者文件不得出现命名颜色、任意颜色/阴影值（含复合/渐变如 `border-[1px_solid_red]`/`bg-[linear-gradient(red,blue)]`/`bg-[red]`/`text-[#fff]`/`shadow-[...]`）、字面颜色、圆角或 `rounded-[...]`（`bg-black`/`text-red-500`/`border-gray-200`/`rounded-*`/hex/`oklch()`/`rgb()`）；样式在 AST 字符串/模板文本上检查、注释忽略；非颜色任意尺寸（`text-[13px]`）允许。
+- 脚本带 `--self-test`：干净 fixture 通过（含 `text-[13px]`、`obj.require`/`holder.require("./solid-glass")`、本地 `require` 变量）；fixture 使用独立匹配的 vendor 根与归一化/转义路径（不含字面 `third_party/nsh-solid-glass/src/sg` 子串）；直接/归一化/多行/`.jsx`/动态/`require`/`module.require`/`(require)` 别名/`require.call`/`?.`/`["resolve"]`/`bind`/`createRequire`/template literal/template 插值 loader/正则含引号/JSX 文本撇号/二元与模板拼接/JS 转义 vendor 入口、`App.ts`/`src/vendor`/`src/third_party`/`src/.hidden`、`nsh/base`、命名/任意颜色（含复合/渐变）与阴影、barrel drift 都会被拒绝。
 - CI 的 `build` job checkout `submodules: recursive`，运行 gate/theme/Node 测试与 `openspec validate`；新增 macOS `native` job 用 `native-shell/setup-nsh` 固定 nsh `v0.10.1`，优先使用 runner 预装 cargo（不引入未 pin 的 rustup 安装器），`timeout-minutes: 90`，运行 `nsh check`/`nsh test`/`nsh build` 和 `install-app.sh --package-only`。
 
 ### D6. NSH runtime 不 bump
