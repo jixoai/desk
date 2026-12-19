@@ -35,10 +35,17 @@ type fakeServiceUIA struct {
 	observeCalls    int
 	generationCalls int
 	lastRequest     uia.Request
+
+	actionsAvailable bool
+	actionResult     *uia.ActionResult
+	actionErr        error
+	actionBlock      bool
+	actionCalls      int
+	lastAction       uia.ActionRequest
 }
 
 func newFakeServiceUIA() *fakeServiceUIA {
-	return &fakeServiceUIA{available: true, tree: serviceUIATree(), generation: "uia_g1"}
+	return &fakeServiceUIA{available: true, tree: serviceUIATree(), generation: "uia_g1", actionsAvailable: true}
 }
 
 func (f *fakeServiceUIA) Available() bool {

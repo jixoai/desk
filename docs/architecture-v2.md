@@ -240,9 +240,11 @@ agent 启动引擎时默认请求硬件 HEVC：
   多 Provider 数据只在 additive 字段（`composed`/`provider_payloads`/`all_elements` 等，`all_complete=false`
   表达 partial），动作前复查所有贡献 Provider 的 generation 并在任一变化/不可用时 fail closed；详见
   `docs/cu-provider-composition.md`。像素仍是帧源；CDP 限制见 `docs/cu-cdp-provider.md`，UIA 的
-  COM 线程模型、密码遮蔽、generation 与限制见 `docs/cu-uia-provider.md`。未实现：UIA Pattern
-  动作后端、CDP 动作后端、动作后语义验证（`ref` 目标），这些返回结构化
-  `unsupported_capability`，不伪造能力。
+  COM 线程模型、密码遮蔽、generation 与限制见 `docs/cu-uia-provider.md`。动作后端已支持
+  `uia_pattern`（Windows UIA Pattern：invoke/click/set_value/scroll）与可选的 `cdp` DOM 子集，
+  按 Profile `fallback.on` 在注入前回退；错误分类、敏感字段与未支持动作见
+  `docs/cu-action-backends.md`。仍未实现：动作后语义 `element_state` 验证、真实
+  记事本/Office/Chrome/Edge 实机验收（任务 5.1/5.3）；不伪造能力。
 
 ## 4. 仓库结构（Go 重写）
 

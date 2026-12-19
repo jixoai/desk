@@ -97,8 +97,8 @@
 - 组合模式下每个 Provider 的 ref 前缀为 `<snapshot_id>:<provider>:`，例如 `snap_abc:uia:e1`、`snap_abc:cdp:e1`；因此同一快照内不同 Provider 的 ref 不会冲突。
 - 单 Provider 仍是 `<snapshot_id>:`（不改变既有契约/测试）。
 - ref 只在 `snapshot_id` 生命周期内有效；跨快照使用返回 `410 stale_snapshot`（`details.reason="stale_ref"`）。
-- v1 `elements` 只含首个贡献者的 ref；其余 Provider 的 ref 在 `provider_payloads` 与 `all_elements` 中。`act` 仍接受所有贡献 Provider 的 snapshot-scoped ref（按存储的 contributor parts 校验），并在 ref 动作未实现时返回属于该 ref 的 `details.provider`。
-- `act` 的 ref 会归属到具体 Provider：未实现的语义动作后端返回 `400 unsupported_capability`，`details.provider` 为 `cdp` 或 `uia`；显式 backend 请求同样优先按 ref 归属报错。若显式 backend 与 ref Provider 匹配但不在 `act` 链内，返回 `403 backend_not_allowed`（`details.backend` 与 `details.provider` 均标明）。
+- v1 `elements` 只含首个贡献者的 ref；其余 Provider 的 ref 在 `provider_payloads` 与 `all_elements` 中。`act` 仍接受所有贡献 Provider 的 snapshot-scoped ref（按存储的 contributor parts 校验），并按 ref 归属选择对应语义动作后端。
+- `act` 的 ref 会归属到具体 Provider：`uia` ref 使用 `uia_pattern`，`cdp` ref 使用 `cdp`；动作/后端无法表达时返回 `400 unsupported_capability`，`details.provider` 为 `cdp` 或 `uia`。显式 backend 请求同样优先按 ref 归属报错。若显式 backend 与 ref Provider 匹配但不在 `act` 链内，返回 `403 backend_not_allowed`（`details.backend` 与 `details.provider` 均标明）。实现与 Profile 回退规则见 `docs/cu-action-backends.md`。
 - 合并时对 ref 做去重；正常情况下命名空间保证唯一。若出现冲突，后续元素被丢弃并置 additive `any_truncated=true`/`all_complete=false`，不会把两个 Provider 的节点静默合并。
 
 ### 2.5 部分失败（无 fallback 猜测）
@@ -144,7 +144,7 @@
 6. 桌面 Provider 可用性：不可用 `503 backend_unavailable`（`details.provider="pixel"`）。
 7. Profile pin/版本/匹配：`409 profile_mismatch`；pin 版本与快照不一致 `410 stale_snapshot`（`profile_version_changed`）；目标不匹配 pin `409 profile_mismatch`。
 8. ref 命名空间：跨快照/无前缀 `410 stale_snapshot`（`stale_ref`）。
-9. 动作后端路由：显式后端不在链内 `403 backend_not_allowed`（ref 目标先按 ref 的 Provider 归属校验；请求的后端不属于该 Provider 时返回 `400 unsupported_capability` 并带 `details.provider`）；未实现/不匹配 `400 unsupported_capability`。
+9. 动作后端路由：显式后端不在链内 `403 backend_not_allowed`（ref 目标先按 ref 的 Provider 归属校验；请求的后端不属于该 Provider 时返回 `400 unsupported_capability` 并带 `details.provider`）；动作/后端不匹配 `400 unsupported_capability`。Profile 声明的回退在注入前按 `fallback.on` 触发，见 `docs/cu-action-backends.md`。
 10. 宏准备/几何规划：参数错误 `400`。
 11. 输入所有权与目标窗口：用户接管 `409 user_takeover`；窗口关闭 `410 window_closed`；几何变化 `410 geometry_changed`；前台条件不满足 `409 input_denied`。
 12. 注入、释放、before/after 与验证。
@@ -164,7 +164,7 @@
 - 本实现不提供“原地重锚定”或自动刷新：快照失效后必须重新 `observe`，得到新的 `snapshot_id`、新 ref 与新 generation。
 - 新 `observe` **不会**主动使旧快照失效；旧快照仍按契约在 30 秒 TTL、窗口几何/切换或 generation 变化时失效。未被这些条件触发的旧快照在 TTL 内仍可 act。
 - 旧 ref 在新快照中使用会返回 `410 stale_ref`（新快照的 ref 命名空间不含旧前缀）；旧快照自身只有在上述失效条件成立时才拒绝动作。
-- 窗口布局变化后使用旧快照的 bbox/point 目标会在 `prepareForeground` 返回 `410 geometry_changed`，不会按旧坐标点击。**ref 目标**当前会先在 `chooseBackend` 因语义动作后端未实现返回 `400 unsupported_capability`（尚未注入，也不会点击）；因此 ref 场景不承诺 `410`，但同样不会产生输入。
+- 窗口布局变化后使用旧快照的 bbox/point 目标会在 `prepareForeground` 返回 `410 geometry_changed`，不会按旧坐标点击。**ref 目标**在语义动作执行前也会用 `WindowByID` 校验窗口几何/DPI/scale，变化时返回 `410 geometry_changed`（零注入）；语义动作本身不抢焦点。若 Profile 声明回退到 `desk_input`，则该次回退仍按前台/几何规则处理。
 - 运行中任务固定 Profile 版本；重锚定不跨 Profile 版本，`act` 的 pin 校验仍先于 ref/后端路由。
 
 ## 4. 与旧行为的变化

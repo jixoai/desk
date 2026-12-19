@@ -150,6 +150,20 @@ func (s *semanticSnapshot) providerForRef(ref string) string {
 	return ""
 }
 
+// handleForProvider returns the stored provider handle used to re-check the
+// generation/action attachment without re-discovering the endpoint.
+func (s *semanticSnapshot) handleForProvider(provider string) *cdp.Handle {
+	if s == nil {
+		return nil
+	}
+	for _, part := range s.parts {
+		if part.Provider == provider && part.CDP != nil {
+			return part.CDP.Handle
+		}
+	}
+	return nil
+}
+
 // trim drops one bounded chunk of semantic data. It trims the last contributing
 // provider first so declaration-order providers keep priority, and returns true
 // when it changed the payload.

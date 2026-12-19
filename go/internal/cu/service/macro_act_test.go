@@ -165,9 +165,6 @@ func TestMacroActExecutesStepsVerifiesAndReplays(t *testing.T) {
 		if backend == "desk_macro" {
 			foundMacro = true
 		}
-		if backend == "uia_pattern" || backend == "cdp" {
-			t.Fatalf("unimplemented backend advertised: %+v", backends)
-		}
 	}
 	if !foundMacro {
 		t.Fatalf("desk_macro missing from capabilities: %+v", backends)

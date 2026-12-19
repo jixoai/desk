@@ -239,7 +239,7 @@ func (s *Server) storeAfter(record *snapshotRecord, pinned profile.PinnedProfile
 	}
 }
 
-func (s *Server) actionReceipt(record *snapshotRecord, pinned profile.PinnedProfile, backend string, action *actAction, plan *actionPlan, before, after map[string]any, verification actVerification, actionErr error, injected bool, elapsedMS int64, released bool) map[string]any {
+func (s *Server) actionReceipt(record *snapshotRecord, pinned profile.PinnedProfile, backend, provider string, action *actAction, plan *actionPlan, before, after map[string]any, verification actVerification, actionErr error, injected bool, elapsedMS int64, released bool) map[string]any {
 	receipt := s.baseActReceipt(record, pinned, backend, action, plan, before, after, verification, elapsedMS, released)
 	if actionErr != nil {
 		code, category, message, retryable := executionError(actionErr)
@@ -251,8 +251,19 @@ func (s *Server) actionReceipt(record *snapshotRecord, pinned profile.PinnedProf
 			"stage":    "after_injection",
 			"released": released,
 		}
-		if code == "backend_unavailable" || code == "unsupported_capability" {
-			errorDetails["provider"] = "desk_input"
+		var api *apiError
+		if errors.As(actionErr, &api) {
+			for key, value := range api.Details {
+				if _, exists := errorDetails[key]; !exists {
+					errorDetails[key] = value
+				}
+			}
+			if attributed, ok := api.Details["provider"].(string); ok && attributed != "" {
+				provider = attributed
+			}
+		}
+		if provider != "" && (code == "backend_unavailable" || code == "unsupported_capability" || code == "stale_snapshot") {
+			errorDetails["provider"] = provider
 		}
 		receipt["error"] = map[string]any{
 			"code":      code,
@@ -282,6 +293,10 @@ func (s *Server) actionReceipt(record *snapshotRecord, pinned profile.PinnedProf
 }
 
 func executionError(err error) (code, category, message string, retryable bool) {
+	var failure *apiError
+	if errors.As(err, &failure) {
+		return failure.Code, macroCategory(failure.Code, failure), failure.Message, failure.Retryable
+	}
 	switch {
 	case errors.Is(err, desktop.ErrInputDenied):
 		return "input_denied", "input_denied", "the operating system denied input injection", false
@@ -349,6 +364,25 @@ func (s *Server) baseActReceipt(record *snapshotRecord, pinned profile.PinnedPro
 	if verification.ok != nil {
 		verificationOK = *verification.ok
 	}
+	var ref any
+	if plan != nil && plan.ref != "" {
+		ref = plan.ref
+	}
+	detail := map[string]any{"released": released}
+	if plan != nil {
+		if plan.semanticProvider != "" {
+			detail["provider"] = plan.semanticProvider
+		}
+		if plan.semanticPattern != "" {
+			detail["pattern"] = plan.semanticPattern
+		}
+		if plan.sensitive {
+			detail["sensitive"] = true
+		}
+		if plan.frameID != "" {
+			detail["frame_id"] = plan.frameID
+		}
+	}
 	return map[string]any{
 		"ok":                true,
 		"request_id":        "",
@@ -362,7 +396,7 @@ func (s *Server) baseActReceipt(record *snapshotRecord, pinned profile.PinnedPro
 			"document_revision": pinned.DocumentRevision,
 		},
 		"target": map[string]any{
-			"ref":             nil,
+			"ref":             ref,
 			"bbox_normalized": bbox,
 			"resolved":        resolved,
 		},
@@ -379,7 +413,7 @@ func (s *Server) baseActReceipt(record *snapshotRecord, pinned profile.PinnedPro
 		"retryable":  false,
 		"elapsed_ms": elapsedMS,
 		"error":      nil,
-		"detail":     map[string]any{"released": released},
+		"detail":     detail,
 	}
 }
 
@@ -412,6 +446,10 @@ func actionEcho(action *actAction) map[string]any {
 		}
 	case "macro":
 		echo["name"] = macroName(action.Macro)
+	case "invoke":
+		if action.Pattern != "" {
+			echo["pattern"] = action.Pattern
+		}
 	}
 	return echo
 }

@@ -20,6 +20,8 @@ var (
 	procCoCreateInstance = ole32.NewProc("CoCreateInstance")
 	procVariantClear     = oleaut32.NewProc("VariantClear")
 	procSafeArrayDestroy = oleaut32.NewProc("SafeArrayDestroy")
+	procSysAllocString   = oleaut32.NewProc("SysAllocString")
+	procSysFreeString    = oleaut32.NewProc("SysFreeString")
 )
 
 // COM vtable slots. They are explicit constants (not magic numbers) so the
@@ -39,11 +41,24 @@ const (
 	cacheSetAutomationElementModeSlot = 11
 
 	// IUIAutomationElement: 4 GetRuntimeId, 10 GetCurrentPropertyValue,
-	// 12 GetCachedPropertyValue, 43 get_CurrentBoundingRectangle.
+	// 12 GetCachedPropertyValue, 16 GetCurrentPattern, 43
+	// get_CurrentBoundingRectangle.
 	elementGetRuntimeIDSlot            = 4
 	elementGetCurrentPropertyValueSlot = 10
 	elementGetCachedPropertyValueSlot  = 12
+	elementGetCurrentPatternSlot       = 16
 	elementCurrentBoundingRectSlot     = 43
+
+	// Pattern vtable slots (IUnknown is 0..2).
+	invokePatternInvokeSlot               = 3
+	valuePatternSetValueSlot              = 3
+	selectionItemPatternSelectSlot        = 3
+	togglePatternToggleSlot               = 3
+	expandCollapsePatternExpandSlot       = 3
+	expandCollapsePatternCollapseSlot     = 4
+	expandCollapsePatternCurrentStateSlot = 5
+	scrollPatternScrollSlot               = 3
+	scrollItemPatternScrollIntoViewSlot   = 3
 
 	// IUIAutomationTreeWalker: 3 GetParentElement, 4 GetFirstChildElement,
 	// 5 GetLastChildElement, 6 GetNextSiblingElement, 7 GetPreviousSibling,
@@ -115,6 +130,53 @@ var iidIUIAutomation = guid{
 	Data1: 0x30cbe57d, Data2: 0xd9d0, Data3: 0x452a,
 	Data4: [8]byte{0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee},
 }
+
+// Pattern interface IIDs used by the write path. They are explicit constants so
+// the layout is testable without a real Windows UIA provider.
+var (
+	iidInvokePattern = guid{
+		Data1: 0xfb377fbe, Data2: 0x8ea6, Data3: 0x46d5,
+		Data4: [8]byte{0x9c, 0x73, 0x64, 0x99, 0x64, 0x2d, 0x30, 0x59},
+	}
+	iidValuePattern = guid{
+		Data1: 0xa94cd8b1, Data2: 0x0844, Data3: 0x4cd6,
+		Data4: [8]byte{0x9d, 0x2d, 0x64, 0x05, 0x37, 0xab, 0x39, 0xe9},
+	}
+	iidSelectionItemPattern = guid{
+		Data1: 0xa8efa66a, Data2: 0x0fda, Data3: 0x421a,
+		Data4: [8]byte{0x91, 0x94, 0x38, 0x02, 0x1f, 0x35, 0x78, 0xea},
+	}
+	iidTogglePattern = guid{
+		Data1: 0x94cf8058, Data2: 0x9b8d, Data3: 0x4ab9,
+		Data4: [8]byte{0x8b, 0xfd, 0x4c, 0xd0, 0xa3, 0x3c, 0x8c, 0x70},
+	}
+	iidExpandCollapsePattern = guid{
+		Data1: 0x619be086, Data2: 0x1f4e, Data3: 0x4ee4,
+		Data4: [8]byte{0xba, 0xfa, 0x21, 0x01, 0x28, 0x73, 0x87, 0x30},
+	}
+	iidScrollPattern = guid{
+		Data1: 0x88f4d42a, Data2: 0xe881, Data3: 0x459d,
+		Data4: [8]byte{0xa7, 0x7c, 0x73, 0xbb, 0xbb, 0x7e, 0x02, 0xdc},
+	}
+	iidScrollItemPattern = guid{
+		Data1: 0xb17d6187, Data2: 0x0907, Data3: 0x464b,
+		Data4: [8]byte{0xa1, 0x68, 0x0e, 0xf1, 0x7a, 0x15, 0x72, 0xb1},
+	}
+)
+
+// UIA ScrollAmount values.
+const (
+	scrollAmountLargeDecrement = 1
+	scrollAmountSmallDecrement = 2
+	scrollAmountLargeIncrement = 4
+	scrollAmountSmallIncrement = 5
+)
+
+// UIA ExpandCollapseState values.
+const (
+	expandCollapseStateCollapsed = 0
+	expandCollapseStateExpanded  = 1
+)
 
 type rect32 struct {
 	Left   int32
@@ -488,4 +550,87 @@ func (e element) runtimeID() string {
 		parts[index] = fmt.Sprint(value)
 	}
 	return strings.Join(parts, ".")
+}
+
+// pattern is one live UIA Pattern interface pointer. Each wrapper is released
+// exactly once by the caller on the same COM thread.
+type pattern struct{ p unsafe.Pointer }
+
+func (p pattern) release() {
+	if p.p != nil {
+		comRelease(p.p)
+	}
+}
+
+// pattern acquires the current Pattern interface for the element. A missing
+// pattern is ErrNotSupported, not a generic protocol error.
+func (e element) pattern(iid *guid) (pattern, error) {
+	var out unsafe.Pointer
+	ret := comCall(e.p, elementGetCurrentPatternSlot, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
+	if failed(ret) || out == nil {
+		hr := hresult(ret)
+		if uint32(hr) == uiaEnotSupported || errors.Is(mapHRESULT(hr), ErrNoTarget) {
+			return pattern{}, fmt.Errorf("%w: pattern is not available (0x%08x)", ErrNotSupported, uint32(hr))
+		}
+		return pattern{}, mapHRESULT(hr)
+	}
+	return pattern{p: out}, nil
+}
+
+func (p pattern) invoke() error {
+	return patternCall(p.p, invokePatternInvokeSlot)
+}
+
+func (p pattern) setValue(value string) error {
+	encoded, err := syscall.UTF16FromString(value)
+	if err != nil {
+		return fmt.Errorf("%w: set_value text cannot be encoded", ErrProtocol)
+	}
+	bstr, _, _ := procSysAllocString.Call(uintptr(unsafe.Pointer(&encoded[0])))
+	if bstr == 0 {
+		return fmt.Errorf("%w: set_value allocation failed", ErrProtocol)
+	}
+	defer procSysFreeString.Call(bstr)
+	return patternCall(p.p, valuePatternSetValueSlot, bstr)
+}
+
+func (p pattern) selectItem() error {
+	return patternCall(p.p, selectionItemPatternSelectSlot)
+}
+
+func (p pattern) toggle() error {
+	return patternCall(p.p, togglePatternToggleSlot)
+}
+
+func (p pattern) expandCollapseState() (int32, error) {
+	var state int32
+	ret := comCall(p.p, expandCollapsePatternCurrentStateSlot, uintptr(unsafe.Pointer(&state)))
+	if failed(ret) {
+		return 0, mapHRESULT(hresult(ret))
+	}
+	return state, nil
+}
+
+func (p pattern) expand() error {
+	return patternCall(p.p, expandCollapsePatternExpandSlot)
+}
+
+func (p pattern) collapse() error {
+	return patternCall(p.p, expandCollapsePatternCollapseSlot)
+}
+
+func (p pattern) scroll(horizontal, vertical int32) error {
+	return patternCall(p.p, scrollPatternScrollSlot, uintptr(horizontal), uintptr(vertical))
+}
+
+func (p pattern) scrollIntoView() error {
+	return patternCall(p.p, scrollItemPatternScrollIntoViewSlot)
+}
+
+func patternCall(object unsafe.Pointer, slot int, args ...uintptr) error {
+	ret := comCall(object, slot, args...)
+	if failed(ret) {
+		return mapHRESULT(hresult(ret))
+	}
+	return nil
 }

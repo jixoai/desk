@@ -193,3 +193,43 @@ type Frame struct {
 	Error           string  `json:"error,omitempty"`
 	Scroll          *Scroll `json:"scroll,omitempty"`
 }
+
+// ActionIdentity is the element identity recorded in the snapshot. The DOM
+// action script re-walks the same document order, verifies role/name and then
+// acts. A mismatch fails closed instead of clicking a different element.
+type ActionIdentity struct {
+	Role      string
+	Name      string
+	Sensitive bool
+}
+
+// ActionRequest is one structured DOM action on a snapshot ref. It never asks
+// for screenshots or coordinates; the element is resolved in its own frame.
+type ActionRequest struct {
+	Handle Handle
+	// FrameID is the frame that minted the ref.
+	FrameID string
+	// Ref is the snapshot-scoped ref, for diagnostics only.
+	Ref string
+	// Ordinal is the zero-based element ordinal within FrameID, matching the
+	// observation order (visible elements, shadow roots included).
+	Ordinal int
+	// Action is the contract action type: click, invoke, set_value or scroll.
+	Action string
+	// Pattern is the optional invoke pattern.
+	Pattern   string
+	Text      string
+	Direction string
+	Amount    int
+	Expected  ActionIdentity
+}
+
+// ActionResult reports what the DOM action did. Injected is true once the
+// script started the action.
+type ActionResult struct {
+	Backend   string
+	Pattern   string
+	Injected  bool
+	Sensitive bool
+	Detail    map[string]any
+}

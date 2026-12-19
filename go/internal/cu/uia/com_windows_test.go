@@ -26,7 +26,17 @@ func TestCOMVtableSlotConstants(t *testing.T) {
 		"Element.GetRuntimeId":         {elementGetRuntimeIDSlot, 4},
 		"Element.GetCurrentProperty":   {elementGetCurrentPropertyValueSlot, 10},
 		"Element.GetCachedProperty":    {elementGetCachedPropertyValueSlot, 12},
+		"Element.GetCurrentPattern":    {elementGetCurrentPatternSlot, 16},
 		"Element.CurrentBoundingRect":  {elementCurrentBoundingRectSlot, 43},
+		"InvokePattern.Invoke":         {invokePatternInvokeSlot, 3},
+		"ValuePattern.SetValue":        {valuePatternSetValueSlot, 3},
+		"SelectionItem.Select":         {selectionItemPatternSelectSlot, 3},
+		"Toggle.Toggle":                {togglePatternToggleSlot, 3},
+		"ExpandCollapse.Expand":        {expandCollapsePatternExpandSlot, 3},
+		"ExpandCollapse.Collapse":      {expandCollapsePatternCollapseSlot, 4},
+		"ExpandCollapse.State":         {expandCollapsePatternCurrentStateSlot, 5},
+		"Scroll.Scroll":                {scrollPatternScrollSlot, 3},
+		"ScrollItem.ScrollIntoView":    {scrollItemPatternScrollIntoViewSlot, 3},
 		"TreeWalker.FirstChild":        {treeWalkerFirstChildSlot, 4},
 		"TreeWalker.NextSibling":       {treeWalkerNextSiblingSlot, 6},
 		"TreeWalker.FirstChildCached":  {treeWalkerFirstChildBuildSlot, 10},
@@ -71,6 +81,33 @@ func TestUIAPropertyIDConstants(t *testing.T) {
 	for name, property := range properties {
 		if property.got != property.want {
 			t.Fatalf("%s property id = %d, want %d", name, property.got, property.want)
+		}
+	}
+}
+
+// TestPatternIIDs pins the Pattern interface IDs. Asking
+// GetCurrentPattern for the wrong IID either fails or returns an unrelated
+// interface that cannot be invoked safely.
+func TestPatternIIDs(t *testing.T) {
+	type want struct {
+		got guid
+		d1  uint32
+		d2  uint16
+		d3  uint16
+		d4  [8]byte
+	}
+	values := map[string]want{
+		"Invoke":         {iidInvokePattern, 0xfb377fbe, 0x8ea6, 0x46d5, [8]byte{0x9c, 0x73, 0x64, 0x99, 0x64, 0x2d, 0x30, 0x59}},
+		"Value":          {iidValuePattern, 0xa94cd8b1, 0x0844, 0x4cd6, [8]byte{0x9d, 0x2d, 0x64, 0x05, 0x37, 0xab, 0x39, 0xe9}},
+		"SelectionItem":  {iidSelectionItemPattern, 0xa8efa66a, 0x0fda, 0x421a, [8]byte{0x91, 0x94, 0x38, 0x02, 0x1f, 0x35, 0x78, 0xea}},
+		"Toggle":         {iidTogglePattern, 0x94cf8058, 0x9b8d, 0x4ab9, [8]byte{0x8b, 0xfd, 0x4c, 0xd0, 0xa3, 0x3c, 0x8c, 0x70}},
+		"ExpandCollapse": {iidExpandCollapsePattern, 0x619be086, 0x1f4e, 0x4ee4, [8]byte{0xba, 0xfa, 0x21, 0x01, 0x28, 0x73, 0x87, 0x30}},
+		"Scroll":         {iidScrollPattern, 0x88f4d42a, 0xe881, 0x459d, [8]byte{0xa7, 0x7c, 0x73, 0xbb, 0xbb, 0x7e, 0x02, 0xdc}},
+		"ScrollItem":     {iidScrollItemPattern, 0xb17d6187, 0x0907, 0x464b, [8]byte{0xa1, 0x68, 0x0e, 0xf1, 0x7a, 0x15, 0x72, 0xb1}},
+	}
+	for name, expected := range values {
+		if expected.got.Data1 != expected.d1 || expected.got.Data2 != expected.d2 || expected.got.Data3 != expected.d3 || expected.got.Data4 != expected.d4 {
+			t.Fatalf("%s IID = %+v", name, expected.got)
 		}
 	}
 }

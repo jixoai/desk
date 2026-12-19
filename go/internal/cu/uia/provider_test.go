@@ -455,3 +455,124 @@ func assertFloat(t *testing.T, name string, got, want float64) {
 		t.Fatalf("%s = %f, want %f", name, got, want)
 	}
 }
+
+type fakeActionSource struct {
+	available bool
+	result    *ActionResult
+	err       error
+	block     bool
+	calls     int32
+	last      ActionRequest
+}
+
+func (f *fakeActionSource) ActionsAvailable() bool { return f.available }
+
+func (f *fakeActionSource) Execute(ctx context.Context, req ActionRequest) (*ActionResult, error) {
+	atomic.AddInt32(&f.calls, 1)
+	f.last = req
+	if f.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return f.result, f.err
+}
+
+func TestActionsAvailableRequiresActionSource(t *testing.T) {
+	observeOnly := newFakeProvider(t, &fakeSource{available: true, tree: sampleTree()})
+	if observeOnly.ActionsAvailable() {
+		t.Fatal("a tree-only source must not advertise Pattern actions")
+	}
+	provider, err := New(Config{
+		Source:       &fakeSource{available: true, tree: sampleTree()},
+		ActionSource: &fakeActionSource{available: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !provider.ActionsAvailable() {
+		t.Fatal("an action source must advertise Pattern actions")
+	}
+}
+
+func TestExecuteDelegatesPatternRequest(t *testing.T) {
+	source := &fakeActionSource{
+		available: true,
+		result:    &ActionResult{Backend: "uia_pattern", Pattern: "invoke", Injected: true},
+	}
+	provider, err := New(Config{
+		Source:       &fakeSource{available: true, tree: sampleTree()},
+		ActionSource: source,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := provider.Execute(context.Background(), ActionRequest{
+		WindowID: 4242,
+		Ref:      "snap_test:e2",
+		Index:    1,
+		Action:   "invoke",
+		Pattern:  "invoke",
+		Expected: ActionIdentity{Role: "button", Name: "Save"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || !result.Injected || result.Pattern != "invoke" {
+		t.Fatalf("result = %+v", result)
+	}
+	if source.last.WindowID != 4242 || source.last.Index != 1 || source.last.Expected.Name != "Save" {
+		t.Fatalf("request forwarded = %+v", source.last)
+	}
+}
+
+func TestExecuteTimeoutIsTypedAndDoesNotResetGate(t *testing.T) {
+	source := &fakeActionSource{available: true, block: true}
+	provider, err := New(Config{
+		Source:        &fakeSource{available: true, tree: sampleTree()},
+		ActionSource:  source,
+		ActionTimeout: 30 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = provider.Execute(context.Background(), ActionRequest{WindowID: 4242, Index: 0, Action: "click"})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+	if atomic.LoadInt32(&source.calls) != 1 {
+		t.Fatalf("calls = %d", source.calls)
+	}
+}
+
+func TestExecuteRejectsMissingWindowOrIndex(t *testing.T) {
+	source := &fakeActionSource{available: true}
+	provider, err := New(Config{
+		Source:       &fakeSource{available: true, tree: sampleTree()},
+		ActionSource: source,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Execute(context.Background(), ActionRequest{WindowID: 0, Action: "click"}); !errors.Is(err, ErrNoTarget) {
+		t.Fatalf("window err = %v", err)
+	}
+	if _, err := provider.Execute(context.Background(), ActionRequest{WindowID: 4242, Index: -1, Action: "click"}); !errors.Is(err, ErrNoTarget) {
+		t.Fatalf("index err = %v", err)
+	}
+	if atomic.LoadInt32(&source.calls) != 0 {
+		t.Fatal("invalid requests must not reach the action source")
+	}
+}
+
+func TestExecuteUnavailableNeverCallsSource(t *testing.T) {
+	provider, err := New(Config{
+		Source:       &fakeSource{available: false},
+		ActionSource: &fakeActionSource{available: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Execute(context.Background(), ActionRequest{WindowID: 4242, Action: "click"}); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("err = %v", err)
+	}
+}

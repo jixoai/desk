@@ -1469,6 +1469,55 @@ func TestActAXMapping(t *testing.T) {
 	}
 }
 
+func TestActAXPerformAndSetTextMapping(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.snapshots["snap-ax2"] = map[string]any{
+		"ok": true, "snapshot_id": "snap-ax2", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  nil,
+		"semantic": map[string]any{
+			"provider": "uia", "complete": true, "truncated": false, "nodes_observed": 1,
+			"elements": []any{
+				map[string]any{"ref": "e9", "role": "button", "name": "Send", "states": []any{"enabled"}},
+			},
+		},
+	}
+
+	perform := commandJSON(t, map[string]any{
+		"name": "act.ax.perform", "task_id": "task-ax2", "idempotency_key": "task-ax2:step-1:perform",
+		"element": map[string]any{"snapshot_id": "snap-ax2", "ref": "e9"}, "pattern": "toggle",
+	})
+	if code, stdout, _ := runCLIStdin(t, perform, "exec", "-"); code != 1 {
+		t.Fatalf("ax perform exit=%d stdout=%s", code, stdout)
+	}
+	call := desk.lastCallTo("/cu/v1/act")
+	if call.body == nil {
+		t.Fatalf("no act call: %+v", desk.callsSnapshot())
+	}
+	action, _ := call.body["action"].(map[string]any)
+	if action["type"] != "invoke" || action["pattern"] != "toggle" {
+		t.Fatalf("perform action = %+v", action)
+	}
+
+	setText := commandJSON(t, map[string]any{
+		"name": "act.ax.set_text", "task_id": "task-ax2", "idempotency_key": "task-ax2:step-2:set",
+		"element": map[string]any{"snapshot_id": "snap-ax2", "ref": "e9"}, "text": "hello",
+	})
+	if code, stdout, _ := runCLIStdin(t, setText, "exec", "-"); code != 1 {
+		t.Fatalf("ax set_text exit=%d stdout=%s", code, stdout)
+	}
+	call = desk.lastCallTo("/cu/v1/act")
+	action, _ = call.body["action"].(map[string]any)
+	if action["type"] != "set_value" || action["text"] != "hello" {
+		t.Fatalf("set_text action = %+v", action)
+	}
+	target, _ := action["target"].(map[string]any)
+	if target["kind"] != "ref" || target["ref"] != "e9" {
+		t.Fatalf("set_text target = %+v", target)
+	}
+}
+
 func TestEndpointValidationAndRedirects(t *testing.T) {
 	setAdapterEnv(t, "https://127.0.0.1:1234", "token")
 	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "vision", "task_id": "task"})

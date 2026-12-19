@@ -28,19 +28,22 @@ type fakeServiceCDP struct {
 	server *httptest.Server
 	wsBase string
 
-	mu               sync.Mutex
-	loaderID         string
-	evalElementCount int
-	evalElementName  string
-	frameTreeDelay   time.Duration
-	versionHits      int
-	listHits         int
-	wsHits           int
-	evalHits         int
-	methods          []string
-	contexts         map[int]string
-	nextContext      int
-	conns            []*websocket.Conn
+	mu                sync.Mutex
+	loaderID          string
+	evalElementCount  int
+	evalElementName   string
+	frameTreeDelay    time.Duration
+	actionOutcomes    map[string]map[string]any
+	actionError       string
+	actionExpressions []string
+	versionHits       int
+	listHits          int
+	wsHits            int
+	evalHits          int
+	methods           []string
+	contexts          map[int]string
+	nextContext       int
+	conns             []*websocket.Conn
 }
 
 func newFakeServiceCDP(t *testing.T) *fakeServiceCDP {
@@ -52,6 +55,7 @@ func newFakeServiceCDP(t *testing.T) *fakeServiceCDP {
 		evalElementName:  "Submit",
 		contexts:         map[int]string{},
 		nextContext:      10,
+		actionOutcomes:   map[string]map[string]any{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +94,24 @@ func (f *fakeServiceCDP) setLoaderID(id string) {
 	f.mu.Lock()
 	f.loaderID = id
 	f.mu.Unlock()
+}
+
+func (f *fakeServiceCDP) setActionOutcome(frameID string, outcome map[string]any) {
+	f.mu.Lock()
+	f.actionOutcomes[frameID] = outcome
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceCDP) setActionError(message string) {
+	f.mu.Lock()
+	f.actionError = message
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceCDP) actionCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.actionExpressions)
 }
 
 func (f *fakeServiceCDP) counts() (version, list, ws int) {
@@ -160,7 +182,8 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 			result = map[string]any{"executionContextId": contextID}
 		case "Runtime.evaluate":
 			var params struct {
-				ContextID int `json:"contextId"`
+				ContextID  int    `json:"contextId"`
+				Expression string `json:"expression"`
 			}
 			_ = json.Unmarshal(message.Params, &params)
 			f.mu.Lock()
@@ -168,7 +191,29 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 			count := f.evalElementCount
 			name := f.evalElementName
 			f.evalHits++
+			actionOutcome := f.actionOutcomes[frameID]
+			actionError := f.actionError
+			if strings.Contains(params.Expression, "DESK_CU_ACTION") {
+				f.actionExpressions = append(f.actionExpressions, params.Expression)
+			}
 			f.mu.Unlock()
+			if strings.Contains(params.Expression, "DESK_CU_ACTION") && actionError != "" {
+				errorResponse, _ := json.Marshal(map[string]any{
+					"id":    message.ID,
+					"error": map[string]any{"code": -32000, "message": actionError},
+				})
+				if err := conn.Write(context.Background(), websocket.MessageText, errorResponse); err != nil {
+					return
+				}
+				continue
+			}
+			if strings.Contains(params.Expression, "DESK_CU_ACTION") {
+				if actionOutcome == nil {
+					actionOutcome = map[string]any{"found": true, "matched": true, "injected": true, "ok": true, "pattern": "click"}
+				}
+				result = map[string]any{"result": map[string]any{"type": "object", "value": actionOutcome}}
+				break
+			}
 			result = map[string]any{"result": map[string]any{"type": "object", "value": serviceEvalFor(frameID, count, name)}}
 		}
 		response, _ := json.Marshal(map[string]any{"id": message.ID, "result": result})

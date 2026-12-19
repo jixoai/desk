@@ -210,7 +210,7 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(failure)
 		return
 	}
-	backend, failure := chooseBackend(record, pinned, request.Backend, request.Action)
+	candidates, failure := buildActionCandidates(record, pinned, request.Backend, request.Action)
 	if failure != nil {
 		abort(failure)
 		return
@@ -219,9 +219,9 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 	var (
 		macroDoc    *macro.Document
 		macroValues macro.Values
-		plan        *actionPlan
 	)
-	if backend == profile.ActDeskMacro {
+	primary := candidates[0].Backend
+	if primary == profile.ActDeskMacro {
 		if !s.input.Available() {
 			abort(backendUnavailable("desk_macro", "desk input is not available on this platform", errors.New("unsupported")))
 			return
@@ -233,8 +233,8 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		}
 		macroDoc = &document
 		macroValues = values
-	} else {
-		if backend == profile.ActDeskInput && !s.input.Available() {
+	} else if primary == profile.ActDeskInput {
+		if !s.input.Available() {
 			abort(backendUnavailable("desk_input", "desk input is not available on this platform", errors.New("unsupported")))
 			return
 		}
@@ -246,8 +246,7 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		plan, failure = planAction(record, request.Action)
-		if failure != nil {
+		if _, failure = planAction(record, request.Action); failure != nil {
 			abort(failure)
 			return
 		}
@@ -259,16 +258,6 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.ownership.ReleaseAI(holder)
-
-	windowActivated := false
-	if macroDoc == nil {
-		windowActivated, failure = s.prepareForeground(record, pinned, request.Action)
-		if failure != nil {
-			abort(failure)
-			return
-		}
-		plan.windowActivated = windowActivated
-	}
 
 	state := &actionState{}
 	execCtx, cancelExec := context.WithTimeout(r.Context(), time.Duration(timeoutMS)*time.Millisecond)
@@ -303,7 +292,7 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 			resultCh <- s.executeMacro(execCtx, record, pinned, *macroDoc, macroValues, request.Action, state, includeFrames)
 			return
 		}
-		resultCh <- s.executeAct(execCtx, record, pinned, backend, request.Action, plan, state, includeFrames)
+		resultCh <- s.executeCandidates(execCtx, record, pinned, candidates, request.Action, state, includeFrames)
 	}()
 
 	select {
@@ -453,73 +442,6 @@ func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (
 	return pinned, nil
 }
 
-func chooseBackend(record *snapshotRecord, pinned profile.PinnedProfile, requested string, action *actAction) (string, *apiError) {
-	requires := requiredBackend(action.Type)
-	if requires == "" {
-		return "", invalidArgument("unsupported action type " + action.Type)
-	}
-	if requested != "" && requested != "auto" {
-		// Explicit backend requests must also follow the ref's provider. A CDP
-		// ref cannot be attributed to uia_pattern/desk_input, and a UIA ref
-		// cannot be attributed to cdp.
-		if refProvider := refProviderForAction(record, action); refProvider != "" {
-			wanted := semanticBackendForProvider(refProvider)
-			if wanted == "" || requested != wanted {
-				return "", unsupportedCapability("the requested backend cannot express this ref target", refProvider)
-			}
-			if !containsString(pinned.Act, requested) {
-				failure := newAPIError(http.StatusForbidden, "backend_not_allowed", "the requested backend is not in the pinned profile act chain")
-				failure.Details["backend"] = requested
-				failure.Details["provider"] = refProvider
-				return "", failure
-			}
-			return requested, nil
-		}
-		if !containsString(pinned.Act, requested) {
-			failure := newAPIError(http.StatusForbidden, "backend_not_allowed", "the requested backend is not in the pinned profile act chain")
-			failure.Details["backend"] = requested
-			return "", failure
-		}
-		if requested != requires {
-			return "", unsupportedCapability("the requested backend cannot express this action", backendProvider(requested))
-		}
-		return requested, nil
-	}
-
-	// A ref target belongs to the semantic provider that minted it. The
-	// semantic action backends are not implemented in this slice, so the
-	// failure is attributed to that provider instead of guessing uia_pattern /
-	// desk_input from the high-level action type.
-	if refProvider := refProviderForAction(record, action); refProvider != "" {
-		return "", unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", refProvider)
-	}
-
-	switch requires {
-	case profile.ActDeskInput:
-		if containsString(pinned.Act, profile.ActDeskInput) {
-			return profile.ActDeskInput, nil
-		}
-		return "", unsupportedCapability("the pinned profile act chain does not include desk_input", "desk_input")
-	case profile.ActUIAPattern:
-		if !containsString(pinned.Observe, profile.ObserveUIA) {
-			return "", unsupportedCapability("uia_pattern requires the uia observer in the profile", "uia")
-		}
-		if !containsString(pinned.Act, profile.ActUIAPattern) {
-			return "", unsupportedCapability("the pinned profile act chain does not include uia_pattern", "uia")
-		}
-		return "", unsupportedCapability("the UIA action backend is not implemented in this slice", "uia")
-	case profile.ActCDP:
-		return "", unsupportedCapability("the CDP action backend is not implemented in this slice", "cdp")
-	case profile.ActDeskMacro:
-		if containsString(pinned.Act, profile.ActDeskMacro) {
-			return profile.ActDeskMacro, nil
-		}
-		return "", unsupportedCapability("the pinned profile act chain does not include desk_macro", "desk_macro")
-	default:
-		return "", unsupportedCapability("no action backend can express this action", requires)
-	}
-}
-
 func refProviderForAction(record *snapshotRecord, action *actAction) string {
 	if record == nil || record.Semantic == nil || action == nil || action.Target == nil || action.Target.Kind != "ref" {
 		return ""
@@ -650,8 +572,16 @@ func validateActAction(action *actAction) *apiError {
 			return invalidArgument("macro does not accept target, button, text, keys, direction, amount, from, to, duration_ms or pattern")
 		}
 	case "invoke":
-		// Parsed so the failure is a structured unsupported_capability rather
-		// than an unknown-action error.
+		if action.Target == nil || action.Target.Kind != "ref" {
+			return invalidArgument("invoke requires a ref target")
+		}
+		if action.Text != "" || len(action.Keys) > 0 || action.Direction != "" || action.Amount != nil ||
+			action.From != nil || action.To != nil || action.DurationMS != nil {
+			return invalidArgument("invoke does not accept text, keys, direction, amount, from, to or duration_ms")
+		}
+		if len(action.Pattern) > 64 {
+			return invalidArgument("invoke.pattern exceeds 64 characters")
+		}
 	default:
 		return invalidArgument("unknown action type " + action.Type)
 	}
@@ -699,10 +629,24 @@ type actionPlan struct {
 	to              *desktop.Point
 	dragDuration    time.Duration
 	windowActivated bool
+
+	// Semantic metadata. It never contains a secret value.
+	ref              string
+	semanticProvider string
+	semanticPattern  string
+	sensitive        bool
+	frameID          string
+	elementIndex     int
 }
 
 func planAction(record *snapshotRecord, action *actAction) (*actionPlan, *apiError) {
 	plan := &actionPlan{}
+	if action.Target != nil && action.Target.Kind == "ref" {
+		// The ref is echoed in the receipt; the physical rectangle is only used
+		// when a declared fallback selects the desk input backend.
+		plan.ref = action.Target.Ref
+		plan.semanticProvider = "desk_input"
+	}
 	switch action.Type {
 	case "click", "scroll":
 		resolved, bbox, failure := resolveTarget(record, action.Target)
@@ -779,13 +723,20 @@ func resolveTarget(record *snapshotRecord, target *actTarget) (*desktop.Rect, ma
 		if !record.Semantic.acceptsRef(target.Ref) {
 			return nil, nil, staleSnapshot("stale_ref")
 		}
-		provider := "uia"
-		if record.Semantic != nil {
-			if attributed := record.Semantic.providerForRef(target.Ref); attributed != "" {
-				provider = attributed
-			}
+		element, failure := semanticElementForRef(record, target.Ref)
+		if failure != nil {
+			return nil, nil, failure
 		}
-		return nil, nil, unsupportedCapability("ref targets require the semantic action backend, which is not implemented in this slice", provider)
+		if element.Bounds == nil {
+			failure := staleSnapshot("element_bounds_unavailable")
+			failure.Details["provider"] = element.Provider
+			return nil, nil, failure
+		}
+		rect, failure := resolveRect(record.CaptureBounds, "normalized_0_1", element.Bounds.X, element.Bounds.Y, element.Bounds.W, element.Bounds.H)
+		if failure != nil {
+			return nil, nil, failure
+		}
+		return &rect, nil, nil
 	default:
 		return nil, nil, invalidArgument("target.kind must be box, bbox or point")
 	}
@@ -924,36 +875,10 @@ type actExecution struct {
 	receipt map[string]any
 }
 
-func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned profile.PinnedProfile, backend string, action *actAction, plan *actionPlan, state *actionState, includeFrames bool) *actExecution {
-	started := s.now()
-	beforePixels, beforeBounds, captureErr := s.capturePixels(record.CaptureBounds)
-	before := map[string]any{
-		"snapshot_id":      record.ID,
-		"snapshot_version": record.Version,
-		"frame":            nil,
-	}
-	if includeFrames && record.Frame != nil && record.Frame.Mode == "file" {
-		before["frame"] = record.Frame.wire()
-	}
-	if captureErr != nil {
-		captureErr = fmt.Errorf("before capture: %w", captureErr)
-	}
-
-	if err := ctx.Err(); err != nil {
-		delivery := "not_delivered"
-		receipt := s.cancelledReceiptWith(record, pinned, backend, action, plan, cancellationReason(ctx, state), before, nil, captureErr, delivery, s.now().Sub(started).Milliseconds(), false)
-		return &actExecution{receipt: receipt}
-	}
-
-	// Kernel input must target the foreground window. Re-check immediately
-	// before the first injection because activation can be lost while the
-	// before-frame is captured or another window is opened.
-	if action.Type == "type_text" || action.Type == "press" || action.Type == "hotkey" {
-		if !s.desktop.IsForeground(record.Target.ID) {
-			return &actExecution{abort: inputDeniedForeground("the target window must remain foreground for keyboard input")}
-		}
-	}
-
+// injectDeskAction performs one keyboard/mouse/text/scroll/drag action. It
+// reports whether a side effect was injected so the caller can decide delivery
+// and never fall back after an injection point.
+func (s *Server) injectDeskAction(ctx context.Context, record *snapshotRecord, action *actAction, plan *actionPlan) (bool, error) {
 	var actionErr error
 	preInjected := false
 	switch action.Type {
@@ -1015,54 +940,7 @@ func (s *Server) executeAct(ctx context.Context, record *snapshotRecord, pinned 
 	if actionErr != nil {
 		injected = preInjected || desktop.InjectionOccurred(actionErr)
 	}
-	if injected {
-		state.markInjected()
-	}
-	releaseErr := s.input.ReleaseAll()
-	if releaseErr == nil {
-		state.markReleased()
-	}
-	elapsed := s.now().Sub(started).Milliseconds()
-
-	reason, injectedFlag, released := state.snapshot()
-	if reason == "" && ctx.Err() != nil {
-		reason = cancellationReason(ctx, state)
-	}
-	if reason != "" {
-		afterPixels, afterBounds, afterCaptureErr := s.capturePixels(record.CaptureBounds)
-		after := s.storeAfter(record, pinned, afterPixels, afterBounds, afterCaptureErr, includeFrames)
-		if afterCaptureErr != nil {
-			captureErr = combineCaptureErrors(captureErr, afterCaptureErr)
-		}
-		delivery := "not_delivered"
-		if injectedFlag {
-			delivery = "delivery_uncertain"
-		}
-		receipt := s.cancelledReceiptWith(record, pinned, backend, action, plan, reason, before, after, captureErr, delivery, elapsed, released)
-		attachReleaseError(receipt, releaseErr)
-		return &actExecution{receipt: receipt}
-	}
-	if actionErr != nil && !injectedFlag {
-		if failure := inputFailure(actionErr); failure != nil {
-			return &actExecution{abort: failure}
-		}
-		var injection *desktop.InjectionError
-		if errors.As(actionErr, &injection) {
-			return &actExecution{abort: invalidArgument(injection.Error())}
-		}
-		return &actExecution{abort: internalError("the action failed before injection")}
-	}
-
-	afterPixels, afterBounds, afterCaptureErr := s.capturePixels(record.CaptureBounds)
-	after := s.storeAfter(record, pinned, afterPixels, afterBounds, afterCaptureErr, includeFrames)
-	if afterCaptureErr != nil {
-		captureErr = combineCaptureErrors(captureErr, afterCaptureErr)
-	}
-
-	verification := verifyAction(s, record, pinned, action, beforePixels, afterPixels, beforeBounds, afterBounds, captureErr)
-	receipt := s.actionReceipt(record, pinned, backend, action, plan, before, after, verification, actionErr, injectedFlag, elapsed, released)
-	attachReleaseError(receipt, releaseErr)
-	return &actExecution{receipt: receipt}
+	return injected, actionErr
 }
 
 func attachReleaseError(receipt map[string]any, err error) {
