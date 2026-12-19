@@ -34,4 +34,4 @@
 - [x] 5.2 `openspec validate desk-ui-solid-glass --strict` 通过
 - [x] 5.3 README 更新：SG 消费/pin/gate/主题/工具链限制/打包许可/macOS 实机待办
 - [ ] 5.4 macOS 实机 `nsh check` / `nsh test` / `nsh build` 与截图（本机 Windows 无 NSH CLI，留 PR 后验证并记录）
-- [ ] 5.5 PR 打开（不合并），记录 PR number/head SHA/CI；worktree 干净
+- [x] 5.5 PR `jixoai/desk#32` 已打开（不合并）；branch `feat/desk-native-ui-solid-glass-wheat7`，worktree 干净

@@ -1,6 +1,7 @@
 {
   "change": "desk-ui-solid-glass",
   "issue": "jixoai/desk#31",
+  "pr": "jixoai/desk#32",
   "branch": "feat/desk-native-ui-solid-glass-wheat7",
   "date": "2026-12-20",
   "environment": {
