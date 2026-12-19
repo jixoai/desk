@@ -1,6 +1,24 @@
-import { effect, mount, Text, View } from "nsh";
+import { effect, mount, signal, Text, View } from "nsh";
 import { Application, Window, Tray } from "nsh/desktop";
-import { Button } from "nsh/base";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Dot,
+  Empty,
+  NativeShell,
+  Row,
+  Section,
+  Spinner,
+  text,
+} from "./src/ui/solid-glass";
+import type { ShellItem } from "./src/ui/solid-glass";
 import {
   MAIN_STEPS,
   STEP_META,
@@ -12,7 +30,7 @@ import {
   stepState,
 } from "./src/model";
 import type { PermissionId, StepState } from "./src/model";
-import { closeCoachWindow, openCoachWindow } from "./src/coach-window";
+import { openCoachWindow } from "./src/coach-window";
 import {
   bootstrap,
   codecPolicy,
@@ -41,90 +59,60 @@ import {
 } from "./src/shell";
 import { CodecChips } from "./src/CodecChips";
 import { laneStates } from "./src/codec-policy";
-
-// 状态要有颜色语义：一眼能分辨"已生效 / 等重启 / 还没做"。
-// 全灰的芯片等于没有信息。
-const CHIP: Record<StepState, { label: string; box: string; text: string; dot: string }> = {
-  granted: { label: "已授权", box: "bg-emerald-950", text: "text-emerald-300", dot: "bg-emerald-400" },
-  submitted: { label: "待重启生效", box: "bg-amber-950", text: "text-amber-300", dot: "bg-amber-400" },
-  pending: { label: "待授权", box: "bg-muted", text: "text-muted-foreground", dot: "bg-muted-foreground" },
-};
+import { PAGES, initialPage, routeFor } from "./src/ui-routing";
+import type { PageId } from "./src/ui-routing";
+import {
+  inputMonitoringPresentation,
+  servicePresentation,
+  stepPresentation,
+} from "./src/ui-state";
 
 function openUrl(url: string): void {
   void process.run("/usr/bin/open", [url]);
 }
 
-/** 主按钮：实心。Button 自身没有外观，外观由里面的 View 负责。 */
-function PrimaryButton(props: { label: string; onPress: () => void }) {
+function DeviceBadge() {
   return (
-    <Button onPress={props.onPress}>
-      <View class="px-4 py-2.5 rounded-lg bg-primary">
-        <Text class="text-sm font-medium text-primary-foreground">{props.label}</Text>
-      </View>
-    </Button>
+    <Badge
+      tone={device() !== null ? "outline" : "secondary"}
+      label={device() !== null ? "已注册设备" : "未注册"}
+    />
   );
 }
 
-/** 次按钮：描边。 */
-function SecondaryButton(props: { label: string; onPress: () => void }) {
-  return (
-    <Button onPress={props.onPress}>
-      <View class="px-4 py-2.5 rounded-lg border border-border">
-        <Text class="text-sm text-foreground">{props.label}</Text>
-      </View>
-    </Button>
-  );
+function ServiceBadge() {
+  const view = () => servicePresentation(serviceRunning(), serviceExternal());
+  return <Badge tone={view().badgeTone} dot label={view().label} />;
 }
 
-function StatusChip(props: { state: StepState }) {
-  return (
-    <View class={"px-2.5 py-1 rounded-md " + CHIP[props.state].box}>
-      <Text class={"text-xs " + CHIP[props.state].text}>{CHIP[props.state].label}</Text>
-    </View>
-  );
-}
-
+/** 授权步骤卡：整张卡可点，状态由 SG Badge/Dot 表达，不再手写芯片外观。 */
 function StepRow(props: { id: PermissionId; onPress: () => void }) {
   const state = (): StepState => stepState(probe(), submitted(), props.id);
+  const view = () => stepPresentation(state());
   const meta = STEP_META[props.id];
   return (
-    <Button onPress={props.onPress}>
-      <View class="flex flex-row items-center gap-4 p-4 rounded-xl border border-border bg-card">
-        <View class={"w-2.5 h-2.5 rounded-full " + CHIP[state()].dot} />
-        <View class="flex flex-col flex-1 gap-1">
-          <Text class="text-sm font-medium text-foreground">{meta.title}</Text>
-          <Text class="text-xs text-muted-foreground">{meta.what}</Text>
+    <Card
+      onPress={props.onPress}
+      accessibilityLabel={meta.title + "：" + view().label}
+    >
+      <CardContent style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <Dot tone={view().dot} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <CardTitle>{meta.title}</CardTitle>
+          <CardDescription>{meta.what}</CardDescription>
         </View>
-        <StatusChip state={state()} />
-        <Text class="text-xs text-muted-foreground">{state() === "granted" ? "查看 ›" : "去设置 ›"}</Text>
-      </View>
-    </Button>
+        <Badge tone={view().badgeTone} label={view().label} />
+        <Badge tone="outline" label={view().action} />
+      </CardContent>
+    </Card>
   );
 }
 
-function Header() {
-  const configured = (): boolean => device() !== null;
-  return (
-    <View class="flex flex-row items-center gap-3">
-      <View class="w-9 h-9 rounded-xl bg-primary items-center justify-center">
-        <Text class="text-base font-semibold text-primary-foreground">d</Text>
-      </View>
-      <View class="flex flex-col">
-        <Text class="text-base font-semibold text-foreground">fde2e desk</Text>
-        <Text class="text-xs text-muted-foreground">用浏览器远程控制这台 Mac</Text>
-      </View>
-      <View class="flex-1" />
-      <View class="px-2.5 py-1 rounded-md bg-muted">
-        <Text class="text-xs text-muted-foreground">{configured() ? "已注册设备" : "未注册"}</Text>
-      </View>
-    </View>
-  );
-}
-
-function Wizard() {
+function PermissionsPage() {
   const current = (): PermissionId | null => nextStepId(probe(), submitted());
   const resolved = (): boolean => allResolved(probe(), submitted());
   const restart = (): boolean => needsRestart(probe(), submitted());
+  const granted = (): boolean => allGranted(probe());
   // 待生效（已提交但探针还没看见）的那几项，用名字说清，别讲"新授权"这种含糊话
   const pendingTitles = (): string =>
     MAIN_STEPS.filter((id) => stepState(probe(), submitted(), id) === "submitted")
@@ -143,97 +131,99 @@ function Wizard() {
     if (nextStepId(probe(), submitted()) !== null) openCoachWindow();
   };
 
+  const headline = (): string => {
+    if (granted()) return "两项系统授权已完成";
+    return resolved() ? "还差重启一次" : "完成两步系统授权";
+  };
+  const subline = (): string => {
+    if (granted()) return "权限已全部生效。可以回到「服务」页启动或查看本机服务。";
+    if (resolved()) return pendingTitles() + " 的授权已提交，但 macOS 要在应用重启后才生效。";
+    return "屏幕画面与远程操作分别需要一项系统权限。勾完后重启一次即可。";
+  };
+  const monitoring = () => inputMonitoringPresentation(inputMonitoringGranted(probe()));
+
   return (
-    <View class="flex flex-col gap-5">
-      <View class="flex flex-col gap-2">
-        <Text class="text-2xl font-semibold text-foreground">
-          {resolved() ? "还差重启一次" : "完成两步系统授权"}
-        </Text>
-        <Text class="text-sm text-muted-foreground">
-          {resolved()
-            ? pendingTitles() + " 的授权已提交，但 macOS 要在应用重启后才生效。"
-            : "屏幕画面与远程操作分别需要一项系统权限。勾完后重启一次即可。"}
-        </Text>
-      </View>
+    <View style={{ gap: 20 }}>
+      <Section title={headline()} detail={subline()} />
 
       {/* 不放进度条：0% 时它只是一条横线，会被当成分割线；进度由每行的状态芯片表达。 */}
-
-      <View class="flex flex-col gap-3">
+      <View style={{ gap: 10 }}>
         {MAIN_STEPS.map((id) => (
           <StepRow id={id} onPress={() => { grant(id); }} />
         ))}
       </View>
 
       {current() !== null ? (
-        <View class="flex flex-col gap-4 p-5 rounded-xl border border-border bg-card">
-          <View class="flex flex-col gap-2">
-            <Text class="text-sm font-medium text-foreground">为什么需要{STEP_META[current() as PermissionId].title}</Text>
-            <Text class="text-sm text-muted-foreground">{STEP_META[current() as PermissionId].why}</Text>
-          </View>
-          {/* 实机结论：主动请求过的应用不一定出现在列表里，用户会找不到可勾的开关。
-              所以必须把"列表里有 / 没有"两条路径都写清楚，不能假设它已自动出现。 */}
-          <View class="flex flex-col gap-2 p-3 rounded-lg bg-muted">
-            <Text class="text-xs font-medium text-foreground">列表里已经有 fde2e desk：打开它右边的开关。</Text>
-            <View class="h-px bg-border" />
-            <Text class="text-xs font-medium text-foreground">列表里没有它（最常见）：</Text>
-            <Text class="text-xs text-muted-foreground">
-              · 点列表下方的「＋」，选择「应用程序」里的 fde2e desk；
+        <Card>
+          <CardHeader>
+            <CardTitle>为什么需要{STEP_META[current() as PermissionId].title}</CardTitle>
+            <CardDescription>{STEP_META[current() as PermissionId].why}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {/* 实机结论：主动请求过的应用不一定出现在列表里，用户会找不到可勾的开关。
+                所以必须把"列表里有 / 没有"两条路径都写清楚，不能假设它已自动出现。 */}
+            <Alert
+              tone="info"
+              title="列表里已经有 fde2e desk"
+              description="打开它右边的开关。"
+            />
+            <Alert
+              tone="warning"
+              title="列表里没有它（最常见）"
+              description="点列表下方的「＋」，选择「应用程序」里的 fde2e desk；或者点「在访达中显示」，把访达里的 fde2e desk 直接拖进列表。"
+            />
+            <Text style={{ fontSize: 12, lineHeight: 18, color: text.muted() }}>
+              点「打开系统设置」后会浮出一张引导卡，停在系统设置上方、不抢焦点；勾上后它会自己变绿。
             </Text>
-            <Text class="text-xs text-muted-foreground">
-              · 或者点「在访达中显示」，把访达里的 fde2e desk 直接拖进列表。
-            </Text>
-          </View>
-          <Text class="text-xs text-muted-foreground">
-            点「打开系统设置」后会浮出一张引导卡，停在系统设置上方、不抢焦点；勾上后它会自己变绿。
-          </Text>
-          <View class="flex flex-row gap-2">
-            <PrimaryButton label="打开系统设置" onPress={() => { grant(current() as PermissionId); }} />
-            <SecondaryButton label="在访达中显示" onPress={() => { void revealApp(); }} />
-            <SecondaryButton label="重新检测" onPress={() => { refreshProbe(); }} />
-          </View>
-        </View>
+          </CardContent>
+          <CardFooter justify="start">
+            <Button variant="primary" label="打开系统设置" onPress={() => { grant(current() as PermissionId); }} />
+            <Button variant="outline" label="在访达中显示" onPress={() => { void revealApp(); }} />
+            <Button variant="secondary" label="重新检测" onPress={() => { refreshProbe(); }} />
+          </CardFooter>
+        </Card>
       ) : null}
 
       {resolved() && restart() ? (
-        <View class="flex flex-col gap-4 p-5 rounded-xl border border-border bg-card">
-          <View class="flex flex-col gap-2">
-            <Text class="text-sm font-medium text-foreground">重启 fde2e desk 生效</Text>
-            <Text class="text-sm text-muted-foreground">
+        <Card>
+          <CardHeader>
+            <CardTitle>重启 fde2e desk 生效</CardTitle>
+            <CardDescription>
               已提交的授权在重启前探针看不见，所以这里不会假装已授权。重启后会自动复检。
-            </Text>
-            <Text class="text-xs text-muted-foreground">
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Text style={{ fontSize: 12, lineHeight: 18, color: text.muted() }}>
               若重启后仍未生效，多半是系统里那条记录绑的还是旧版本应用的签名：开关看着是开的，
               探针却读不到。点下面的「重置授权记录」清掉它，再重新勾一次即可。
             </Text>
-          </View>
-          <View class="flex flex-row gap-2">
-            <PrimaryButton label="退出并重新打开" onPress={() => { void restartApp(); }} />
-            <SecondaryButton label="重启后再检测" onPress={() => { void recheck(); }} />
-            <SecondaryButton label="重置授权记录" onPress={() => { void resetPermissions(); }} />
-          </View>
-        </View>
+          </CardContent>
+          <CardFooter justify="start">
+            <Button variant="primary" label="退出并重新打开" onPress={() => { void restartApp(); }} />
+            <Button variant="outline" label="重启后再检测" onPress={() => { void recheck(); }} />
+            <Button variant="secondary" label="重置授权记录" onPress={() => { void resetPermissions(); }} />
+          </CardFooter>
+        </Card>
       ) : null}
 
-      <View class="flex flex-row items-center gap-3 p-4 rounded-xl border border-border">
-        <View class={"w-2.5 h-2.5 rounded-full " + (inputMonitoringGranted(probe()) ? "bg-primary" : "bg-muted-foreground")} />
-        <View class="flex flex-col flex-1 gap-1">
-          <View class="flex flex-row items-center gap-2">
-            <Text class="text-sm text-muted-foreground">输入监控</Text>
-            <View class="px-1.5 py-0.5 rounded bg-muted">
-              <Text class="text-xs text-muted-foreground">可选</Text>
+      <Card>
+        <CardContent style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <Dot tone={monitoring().dot} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text style={{ fontSize: 14, fontWeight: "500", color: text.body() }}>{monitoring().label}</Text>
+              <Badge tone="outline" label="可选" />
             </View>
+            <Text style={{ fontSize: 12, lineHeight: 18, color: text.muted() }}>{monitoring().detail}</Text>
           </View>
-          <Text class="text-xs text-muted-foreground">
-            {inputMonitoringGranted(probe()) ? "已随面板授权，快捷键捕获可用。" : "未开启不影响远程操作，只是本机快捷键捕获不可用。"}
-          </Text>
-        </View>
-        <SecondaryButton label="去设置" onPress={() => { openPane("input_monitoring"); }} />
-      </View>
+          <Button variant="secondary" label="去设置" onPress={() => { openPane("input_monitoring"); }} />
+        </CardContent>
+      </Card>
     </View>
   );
 }
 
-function Ready() {
+function ServicePage(props: { onOpenPermissions: () => void }) {
   const info = (): ReturnType<typeof device> => device();
   const running = (): boolean => serviceRunning();
   const lines = (): string[] => serviceLines();
@@ -256,40 +246,46 @@ function Ready() {
     if (serviceExternal()) return "设备当前在线，但那个实例是手动起的。先停掉它，再从这里统一管理。";
     return "权限已确认。启动本机服务后，用浏览器打开控制地址即可接管。";
   };
-
   const viewerHost = (): string => {
     const current = info();
     return current !== null && current.viewerHost !== undefined ? current.viewerHost : "";
   };
 
   return (
-    <View class="flex flex-col gap-5">
-      <View class="flex flex-col gap-2">
-        <Text class="text-2xl font-semibold text-foreground">{headline()}</Text>
-        <Text class="text-sm text-muted-foreground">{subline()}</Text>
-      </View>
+    <View style={{ gap: 20 }}>
+      {!allGranted(probe()) ? (
+        <Empty
+          icon="lock"
+          title="先完成系统授权"
+          description="屏幕录制与辅助功能生效后，才能启动本机服务并让浏览器接管这台 Mac。"
+          action={<Button variant="primary" label="去授权" onPress={props.onOpenPermissions} />}
+        />
+      ) : (
+        <View style={{ gap: 20 }}>
+          <Section title={headline()} detail={subline()} />
 
-      <View class="flex flex-col gap-3 p-5 rounded-xl border border-border bg-card">
-        <View class="flex flex-row items-center justify-between">
-          <Text class="text-xs text-muted-foreground">设备</Text>
-          <Text class="text-sm text-foreground">{info() !== null && info()!.name !== undefined ? info()!.name! : "未注册"}</Text>
-        </View>
-        <View class="flex flex-row items-center justify-between">
-          <Text class="text-xs text-muted-foreground">内核</Text>
-          <Text class="text-sm text-foreground">{kernelLabel()}</Text>
-        </View>
-        <View class="flex flex-row items-center justify-between">
-          <Text class="text-xs text-muted-foreground">控制地址</Text>
-          <Text class="text-sm text-foreground">{viewerHost() === "" ? "注册后生成" : viewerHost()}</Text>
-        </View>
-      </View>
+      <Card>
+        <CardContent style={{ gap: 0 }}>
+          <Row label="设备" first>
+            <Text style={{ fontSize: 14, color: text.body() }}>
+              {info() !== null && info()!.name !== undefined ? info()!.name! : "未注册"}
+            </Text>
+          </Row>
+          <Row label="内核">
+            <Text style={{ fontSize: 14, color: text.body() }}>{kernelLabel()}</Text>
+          </Row>
+          <Row label="控制地址">
+            <Text style={{ fontSize: 14, color: text.body() }}>{viewerHost() === "" ? "注册后生成" : viewerHost()}</Text>
+          </Row>
+        </CardContent>
+      </Card>
 
       {serviceExternal() ? (
-        <View class="flex flex-row items-start gap-2 p-3 rounded-lg border border-amber-900 bg-amber-950/40">
-          <Text class="text-xs leading-5 text-amber-300">
-            有手动启动的实例在运行（终端 desk up -d 或上次没停干净），它不受系统托管。要在本窗口统一管理，先停掉它再点启动。
-          </Text>
-        </View>
+        <Alert
+          tone="warning"
+          title="有手动启动的实例在运行"
+          description="终端 desk up -d 或上次没停干净，它不受系统托管。要在本窗口统一管理，先停掉它再点启动。"
+        />
       ) : null}
 
       <CodecChips
@@ -298,39 +294,61 @@ function Ready() {
         onCycle={(id) => { void cycleCodec(id); }}
       />
 
-      <View class="flex flex-row gap-2">
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {running() ? (
-          <PrimaryButton label="停止并取消自启" onPress={() => { stopService(); }} />
+          <Button variant="primary" label="停止并取消自启" onPress={() => { stopService(); }} />
         ) : (
-          <PrimaryButton label="启动本机服务" onPress={() => { startService(); }} />
+          <Button variant="primary" label="启动本机服务" onPress={() => { startService(); }} />
         )}
-        <SecondaryButton
+        <Button
+          variant="outline"
           label="打开控制台"
           onPress={() => {
             const url = viewerHost();
             if (url !== "") openUrl(url);
           }}
         />
-        <SecondaryButton label="重新检测权限" onPress={() => { refreshProbe(); }} />
+        <Button variant="secondary" label="重新检测权限" onPress={() => { refreshProbe(); }} />
       </View>
 
       {lines().length > 0 ? (
-        <View class="flex flex-col gap-1 p-4 rounded-xl border border-border bg-card">
-          {lines().slice(-8).map((line) => (
-            <Text class="text-xs text-muted-foreground">{line}</Text>
-          ))}
-        </View>
+        <Card>
+          <CardContent style={{ gap: 2 }}>
+            {lines().slice(-8).map((line) => (
+              <Text style={{ fontSize: 11, lineHeight: 16, color: text.muted() }}>{line}</Text>
+            ))}
+          </CardContent>
+        </Card>
       ) : null}
 
-      <Text class="text-xs text-muted-foreground">
+      <Text style={{ fontSize: 12, lineHeight: 18, color: text.muted() }}>
         服务交给系统托管：关闭窗口不会停止服务，崩溃会自动重启，登录后自动运行。
       </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function LoadingPage() {
+  return (
+    <View style={{ alignItems: "center", justifyContent: "center", gap: 12, paddingVertical: 80 }}>
+      <Spinner accessibilityLabel="正在检查系统权限" />
+      <Text style={{ fontSize: 13, color: text.muted() }}>正在检查系统权限…</Text>
     </View>
   );
 }
 
 function App() {
-  const ready = (): boolean => allGranted(probe());
+  const page = signal<PageId>(initialPage(allGranted(probe())));
+  let previousGranted = allGranted(probe());
+  // 权限全绿/被重置时切换页面；用户手动回授权页复查则保持不动。
+  effect(() => {
+    const now = allGranted(probe());
+    const next = routeFor(page(), now, previousGranted);
+    previousGranted = now;
+    if (next !== page()) page.set(next);
+  });
   // 服务状态以系统实况为准，所以定时重读：外部实例启停、桥重启都能反映出来。
   effect(() => {
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -344,19 +362,35 @@ function App() {
     });
     return () => { if (timer !== undefined) clearInterval(timer); };
   });
+
+  const items: ShellItem[] = PAGES.map((meta) => ({
+    id: meta.id,
+    title: meta.title,
+    icon: meta.id === "permissions" ? "shield" : "play",
+    group: "fde2e desk",
+    detail: meta.detail,
+  }));
+
   return (
-    <View class="flex-1 bg-background items-center justify-center p-8">
-      <View class="flex flex-col gap-6 w-full" style={{ maxWidth: 720 }}>
-        <Header />
-        {restoring() ? (
-          <Text class="text-sm text-muted-foreground">正在检查系统权限…</Text>
-        ) : ready() ? (
-          <Ready />
-        ) : (
-          <Wizard />
-        )}
-      </View>
-    </View>
+    <NativeShell
+      items={items}
+      activeId={page()}
+      onNavigate={(id) => {
+        if (id === "permissions" || id === "service") page.set(id);
+      }}
+      brand={{ name: "fde2e desk", subtitle: "用浏览器远程控制这台 Mac", glyph: "d" }}
+      headerMeta={<DeviceBadge />}
+      headerActions={<ServiceBadge />}
+      contentMaxWidth={760}
+    >
+      {restoring() ? (
+        <LoadingPage />
+      ) : page() === "service" ? (
+        <ServicePage onOpenPermissions={() => { page.set("permissions"); }} />
+      ) : (
+        <PermissionsPage />
+      )}
+    </NativeShell>
   );
 }
 
@@ -371,12 +405,6 @@ void bootstrap().then(() => {
  * 结束进程会让设备掉线，所以退出方式是显式的：托盘常驻，用户主动选「退出」才结束。
  * 服务的启停也不由这个进程的生死决定——它交给 launchd，应用退出服务照旧在跑。
  */
-function trayTitle(): string {
-  if (serviceRunning()) return "在线";
-  if (serviceExternal()) return "无主实例";
-  return "未启动";
-}
-
 function showMainWindow(): void {
   const ref = Window.get("main");
   if (ref === null) return;
