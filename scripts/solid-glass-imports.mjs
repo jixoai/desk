@@ -1,42 +1,44 @@
 #!/usr/bin/env node
 // solid-glass-imports.mjs — the one door to the vendored Solid Glass layer.
 //
-// `third_party/nsh-solid-glass` is a git submodule at the repo root, pinned to
-// a public tag (see INTEGRATION.md §2). Its public entry is `src/sg/index.ts`,
-// and `apps/fde2e-desk/src/ui/solid-glass.ts` is the consumer's only barrel.
+// Policy: app source must not use Node/CommonJS module loaders at all. The
+// gate is a strict, simple allowlist, not a JS loader-alias model:
 //
-// Detection uses the TypeScript compiler API: every scanned file is parsed in
-// a Program (`ts.createProgram` + `checker.getSymbolAtLocation`) so lexical
-// scopes, shadowed names and aliases are resolved instead of matched by text.
+//   1. Every scanned file is parsed in a TypeScript Program with forced module
+//      detection (`moduleDetection: Force`) and walked as an AST.
+//   2. Node/CJS loader mechanisms are forbidden in app source:
+//        - any identifier named `require` or `createRequire` — references,
+//          declarations, parameters, type references and property names
+//          (including `foo.require`);
+//        - any string literal exactly `"require"` or `"createRequire"`
+//          (e.g. `module["require"]`, `{ "createRequire": ... }`);
+//        - any import/export whose module specifier is `node:module` or
+//          `module`, and any `import x = require(...)`;
+//        - `module.require`, `globalThis.require`, `global.require`,
+//          `new require`, `require(...)`, aliases, destructuring, returned
+//          values and parameter passing are all covered by the identifier ban.
+//   3. Static `import`/`export` specifiers resolve against the vendor root and
+//      `nsh/base` and are rejected on reach. Dynamic `import()` is allowed
+//      only with a single static constant string resolving to an app-local
+//      path that is neither vendor SG nor `nsh/base`; non-static, ambiguous,
+//      unknown or out-of-app arguments fail closed.
+//   4. Any constant-evaluated string/template/binary-concat/conditional
+//      expression whose runtime values reach vendor SG or `nsh/base` is
+//      rejected regardless of use. Unknown branches, assignments or call
+//      results poison the value to UNKNOWN and never collapse to a known
+//      local path.
+//   5. Style tokens are checked on AST string/template text and evaluated
+//      constant concatenations/conditionals (comments ignored); named and
+//      arbitrary colour/shadow/radius/literal-colour tokens are rejected while
+//      non-colour arbitrary sizes such as `text-[13px]` stay clean.
 //
-//   1. Only the barrel may reach `third_party/nsh-solid-glass/src/sg/**`, and
-//      the barrel must be exactly one static `export * from` of the public
-//      index (no extra `nsh/base` or demo export). Every constant string,
-//      template, binary concat and conditional result is checked wherever it
-//      appears — imports/exports, `import()`, require loaders, object values,
-//      template interpolations, JSX and literals — against the vendor root and
-//      `nsh/base`, regardless of how it is used.
-//   2. Loader invocations (`import()`, `require`, `module.require`,
-//      `require.resolve`, `require.call/apply/bind/[...]`, `require?.()`,
-//      `createRequire`, and aliases through imports/default/namespace,
-//      destructuring, objects, returned functions and `globalThis.require`)
-//      are resolved as values. A loader call is allowed only with a single
-//      static constant relative/absolute path inside the app that does not
-//      reach vendor SG or `nsh/base`; non-static arguments fail closed.
-//      `createRequire` calls and indirect `call`/`apply`/`bind`/`[...]`
-//      invocations are always rejected. Property methods such as
-//      `holder.require(...)`/`obj.require(...)` and locally shadowed
-//      `require`/alias names are not loaders and stay clean.
-//   3. Consumer files must not carry old shadcn/Tailwind colour utilities
-//      (named, or arbitrary colour/shadow values), rounding utilities or
-//      literal colours. Style tokens are checked on AST string/template text
-//      and evaluated constant concatenations (comments ignored). Arbitrary
-//      non-colour sizes such as `text-[13px]` are allowed.
-//
-// All `src/**` code files are scanned, including hidden dirs and any
-// `vendor`/`third_party` subdirectory; only `.nsh`, `node_modules`, `dist` and
-// `.git` are skipped. `App.*` entries including `App.ts` are scanned too.
-// Parse errors fail closed.
+// Exact scope: this gate does NOT claim to cover arbitrary obfuscation such as
+// `eval`, `Function`, or dynamically computed property keys that avoid the
+// loader identifiers/strings; those are outside this policy. Scan scope:
+// `src/**` (including hidden dirs and vendor/third_party dirs; only `.nsh`,
+// `node_modules`, `dist`, `.git` skipped) plus `App.*` entries including
+// `App.ts`. Parse errors fail closed. The barrel must be exactly one static
+// `export * from` statement.
 //
 // Usage (cwd-independent):
 //   node <repo>/scripts/solid-glass-imports.mjs --app apps/fde2e-desk
@@ -63,6 +65,7 @@ const DEFAULT_VENDOR_SG_ABS = path.resolve(ROOT, VENDOR_SG);
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 const APP_ENTRIES = ["App.tsx", "App.ts", "App.jsx", "App.js", "App.mjs", "App.cjs", "App.mts", "App.cts"];
 const NODE_MODULE_SPECIFIERS = new Set(["node:module", "module"]);
+const FORBIDDEN_LOADER_NAMES = new Set(["require", "createRequire"]);
 
 const COLOR =
   "black|white|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|primary|secondary|muted|foreground|background|card|popover|border|input|ring|destructive|accent|success|warning|info";
@@ -96,12 +99,8 @@ const LEGACY_STYLE = [
 // build/cache dirs are skipped.
 const SKIP_DIRS = new Set([".nsh", "node_modules", "dist", ".git"]);
 
-const LOADER_KIND = {
-  REQUIRE: "require",
-  REQUIRE_RESOLVE: "requireResolve",
-  REQUIRE_INDIRECT: "requireIndirect",
-  CREATE_REQUIRE: "createRequire",
-};
+const UNKNOWN = Symbol("unknown");
+const NO_VALUE = Symbol("no_value");
 
 function walk(dir, files = []) {
   let entries;
@@ -143,7 +142,7 @@ function reachesVendor(file, specifier, vendorSgAbs) {
   return normalized.includes(VENDOR_SG);
 }
 
-function isAllowedLocalLoaderSpecifier(file, specifier, appDir, vendorSgAbs) {
+function isAllowedLocalImportSpecifier(file, specifier, appDir, vendorSgAbs) {
   if (isNshBase(specifier) || reachesVendor(file, specifier, vendorSgAbs)) return false;
   const clean = specifier.split(/[?#]/)[0].replaceAll("\\", "/");
   const pathLike = clean.startsWith(".") || clean.startsWith("/") || /^[A-Za-z]:\//.test(clean);
@@ -191,98 +190,29 @@ function unwrapExpression(node) {
 }
 
 // ---------------------------------------------------------------------------
-// Semantic value evaluation
+// Constant string evaluation with explicit unknown/no-value propagation
 
-function loaderValue(loader, callResult = null) {
-  return { type: "loader", loader, callResult };
+function dedupeStrings(values) {
+  return [...new Set(values)].slice(0, 64);
 }
 
-function stringsValue(values) {
-  return { type: "strings", values: [...new Set(values)] };
-}
-
-const MODULE_VALUE = { type: "module" };
-const GLOBAL_VALUE = { type: "global" };
-
-function stringValuesOf(value) {
-  return value && value.type === "strings" ? value.values : null;
-}
-
-function mergeValues(a, b) {
-  if (!a) return b ?? null;
-  if (!b) return a;
-  if (a.type === "loader" || b.type === "loader") {
-    if (a.type === "loader" && b.type === "loader") {
-      if (a.loader === b.loader) return a;
-      return loaderValue(a.loader, a.callResult ?? b.callResult);
-    }
-    return a.type === "loader" ? a : b;
-  }
-  if (a.type === "strings" && b.type === "strings") return stringsValue([...a.values, ...b.values]);
-  if (a.type === "object" && b.type === "object") {
-    const props = new Map(a.props);
-    for (const [key, value] of b.props) props.set(key, mergeValues(props.get(key), value));
-    return { type: "object", props };
-  }
-  if (a.type === "function" && b.type === "function") {
-    return { type: "function", returns: mergeValues(a.returns, b.returns) };
-  }
-  if (a.type === "module" || b.type === "module") return MODULE_VALUE;
-  if (a.type === "global" || b.type === "global") return GLOBAL_VALUE;
-  if (a.type === "array" && b.type === "array") {
-    const length = Math.max(a.items.length, b.items.length);
-    const items = [];
-    for (let i = 0; i < length; i++) items.push(mergeValues(a.items[i] ?? null, b.items[i] ?? null));
-    return { type: "array", items };
-  }
-  return a;
-}
-
-function mergeMany(values) {
-  let merged = null;
-  for (const value of values) merged = mergeValues(merged, value);
-  return merged;
-}
-
-function concatStringSets(left, right) {
-  const values = [];
+function concatStrings(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right)) return UNKNOWN;
+  const out = [];
   for (const a of left) {
-    for (const b of right) values.push(a + b);
+    for (const b of right) out.push(a + b);
   }
-  return values.slice(0, 64);
+  return dedupeStrings(out);
 }
 
-function resolvePropertyValue(source, key) {
-  if (!source) return null;
-  if (source.type === "loader") {
-    if (key === "resolve") return loaderValue(LOADER_KIND.REQUIRE_RESOLVE);
-    return loaderValue(
-      LOADER_KIND.REQUIRE_INDIRECT,
-      loaderValue(LOADER_KIND.REQUIRE_INDIRECT, null),
-    );
+/** Alternatives (conditional/logical): any unknown/no-value branch poisons. */
+function unionAlternatives(values) {
+  const out = [];
+  for (const value of values) {
+    if (!Array.isArray(value)) return UNKNOWN;
+    out.push(...value);
   }
-  if (source.type === "module") {
-    if (key === "require") return loaderValue(LOADER_KIND.REQUIRE);
-    if (key === "createRequire") {
-      return loaderValue(LOADER_KIND.CREATE_REQUIRE, loaderValue(LOADER_KIND.REQUIRE));
-    }
-    if (key === null) return loaderValue(LOADER_KIND.REQUIRE_INDIRECT, loaderValue(LOADER_KIND.REQUIRE_INDIRECT));
-    return null;
-  }
-  if (source.type === "global") {
-    if (key === "require") return loaderValue(LOADER_KIND.REQUIRE);
-    if (key === "module") return MODULE_VALUE;
-    if (key === "createRequire") {
-      return loaderValue(LOADER_KIND.CREATE_REQUIRE, loaderValue(LOADER_KIND.REQUIRE));
-    }
-    return null;
-  }
-  if (source.type === "object") return key !== null ? source.props.get(key) ?? null : null;
-  if (source.type === "array" && key !== null) {
-    const index = Number(key);
-    if (Number.isInteger(index)) return source.items[index] ?? null;
-  }
-  return null;
+  return dedupeStrings(out);
 }
 
 function createSemanticContext(sf, checker) {
@@ -307,188 +237,64 @@ function createSemanticContext(sf, checker) {
   return { sf, checker, symbolValues, resolvingSymbols, assignmentsBySymbol };
 }
 
-function findImportDeclaration(node) {
-  let current = node;
-  while (current) {
-    if (ts.isImportDeclaration(current)) return current;
-    current = current.parent;
-  }
-  return null;
-}
-
-function importBindingValue(declaration, ctx) {
-  const importDecl = findImportDeclaration(declaration);
-  if (!importDecl || !ts.isStringLiteral(importDecl.moduleSpecifier)) return null;
-  const source = importDecl.moduleSpecifier.text;
-  if (ts.isNamespaceImport(declaration)) {
-    return NODE_MODULE_SPECIFIERS.has(source) ? MODULE_VALUE : null;
-  }
-  if (ts.isImportClause(declaration)) {
-    return NODE_MODULE_SPECIFIERS.has(source) ? MODULE_VALUE : null;
-  }
-  if (ts.isImportSpecifier(declaration)) {
-    const importedName = declaration.propertyName ? declaration.propertyName.text : declaration.name.text;
-    if (importedName === "createRequire") {
-      return loaderValue(LOADER_KIND.CREATE_REQUIRE, loaderValue(LOADER_KIND.REQUIRE));
-    }
-    if (NODE_MODULE_SPECIFIERS.has(source) && importedName === "default") return MODULE_VALUE;
-    if (NODE_MODULE_SPECIFIERS.has(source) && importedName === "require") return loaderValue(LOADER_KIND.REQUIRE);
-  }
-  return null;
-}
-
-function propertyKeyName(name, ctx) {
-  if (!name) return null;
-  if (
-    ts.isIdentifier(name) ||
-    ts.isStringLiteral(name) ||
-    ts.isNoSubstitutionTemplateLiteral(name) ||
-    ts.isNumericLiteral(name)
-  ) {
-    return name.text;
-  }
-  if (ts.isComputedPropertyName(name)) {
-    const values = stringValuesOf(evaluateExpression(name.expression, ctx));
-    return values && values.length === 1 ? values[0] : null;
-  }
-  return null;
-}
-
-function valueFromBindingPattern(pattern, source, targetSymbol, ctx) {
-  if (!pattern) return null;
-  if (ts.isObjectBindingPattern(pattern)) {
-    for (const element of pattern.elements) {
-      if (ts.isOmittedExpression(element)) continue;
-      const key = element.propertyName
-        ? propertyKeyName(element.propertyName, ctx)
-        : ts.isIdentifier(element.name)
-          ? element.name.text
-          : null;
-      const propertyValue = resolvePropertyValue(source, key);
-      if (ts.isIdentifier(element.name)) {
-        const symbol = ctx.checker.getSymbolAtLocation(element.name);
-        if (symbol === targetSymbol) return propertyValue;
-      } else if (ts.isObjectBindingPattern(element.name) || ts.isArrayBindingPattern(element.name)) {
-        const nested = valueFromBindingPattern(element.name, propertyValue, targetSymbol, ctx);
-        if (nested) return nested;
-      }
-    }
-    return null;
-  }
-  if (ts.isArrayBindingPattern(pattern)) {
-    const items = source && source.type === "array" ? source.items : null;
-    if (!items) return null;
-    let index = 0;
-    for (const element of pattern.elements) {
-      if (ts.isOmittedExpression(element)) {
-        index += 1;
-        continue;
-      }
-      const item = items[index++] ?? null;
-      if (ts.isIdentifier(element.name)) {
-        const symbol = ctx.checker.getSymbolAtLocation(element.name);
-        if (symbol === targetSymbol) return item;
-      } else if (ts.isObjectBindingPattern(element.name) || ts.isArrayBindingPattern(element.name)) {
-        const nested = valueFromBindingPattern(element.name, item, targetSymbol, ctx);
-        if (nested) return nested;
-      }
-    }
-  }
-  return null;
-}
-
-function evaluateFunctionReturns(fn, ctx) {
-  const body = fn.body;
-  if (!body) return null;
-  if (!ts.isBlock(body)) return evaluateExpression(body, ctx);
-  let returned = null;
-  function collectReturns(node) {
-    if (node !== fn && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
-    if (ts.isReturnStatement(node)) {
-      if (node.expression) returned = mergeValues(returned, evaluateExpression(node.expression, ctx));
-      return;
-    }
-    ts.forEachChild(node, collectReturns);
-  }
-  collectReturns(body);
-  return returned;
-}
-
 function resolveSymbolValue(symbol, ctx) {
-  if (!symbol) return null;
+  if (!symbol) return NO_VALUE;
   if (ctx.symbolValues.has(symbol)) return ctx.symbolValues.get(symbol);
-  if (ctx.resolvingSymbols.has(symbol)) return null;
+  if (ctx.resolvingSymbols.has(symbol)) return UNKNOWN;
   ctx.resolvingSymbols.add(symbol);
-  let value = null;
-  const declarations = symbol.declarations ?? [];
-  for (const declaration of declarations) {
-    let candidate = null;
-    if (ts.isVariableDeclaration(declaration)) {
-      if (ts.isIdentifier(declaration.name)) {
-        if (declaration.initializer) candidate = evaluateExpression(declaration.initializer, ctx);
-      } else if (ts.isObjectBindingPattern(declaration.name) || ts.isArrayBindingPattern(declaration.name)) {
-        const source = declaration.initializer ? evaluateExpression(declaration.initializer, ctx) : null;
-        candidate = valueFromBindingPattern(declaration.name, source, symbol, ctx);
+  const known = [];
+  let unknown = false;
+  let sawDeclaration = false;
+  for (const declaration of symbol.declarations ?? []) {
+    if (ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name)) {
+      sawDeclaration = true;
+      if (declaration.initializer) {
+        const value = evaluateExpression(declaration.initializer, ctx);
+        if (Array.isArray(value)) known.push(...value);
+        else unknown = true;
       }
-    } else if (ts.isBindingElement(declaration)) {
-      const pattern = declaration.parent;
-      if (
-        pattern &&
-        (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern)) &&
-        pattern.parent &&
-        ts.isVariableDeclaration(pattern.parent) &&
-        pattern.parent.initializer
-      ) {
-        const source = evaluateExpression(pattern.parent.initializer, ctx);
-        candidate = valueFromBindingPattern(pattern, source, symbol, ctx);
-      }
-    } else if (ts.isFunctionDeclaration(declaration)) {
-      candidate = { type: "function", returns: evaluateFunctionReturns(declaration, ctx) };
-    } else if (
-      ts.isImportSpecifier(declaration) ||
-      ts.isImportClause(declaration) ||
-      ts.isNamespaceImport(declaration)
-    ) {
-      candidate = importBindingValue(declaration, ctx);
+      continue;
     }
-    if (candidate) value = mergeValues(value, candidate);
+    unknown = true;
   }
-  for (const rhs of ctx.assignmentsBySymbol.get(symbol) ?? []) {
-    value = mergeValues(value, evaluateExpression(rhs, ctx));
+  if (ctx.assignmentsBySymbol.has(symbol)) {
+    for (const rhs of ctx.assignmentsBySymbol.get(symbol)) {
+      const value = evaluateExpression(rhs, ctx);
+      if (Array.isArray(value)) known.push(...value);
+      else unknown = true;
+    }
   }
+  let result;
+  if (unknown) result = UNKNOWN;
+  else if (known.length > 0) result = dedupeStrings(known);
+  else if (sawDeclaration) result = NO_VALUE;
+  else result = NO_VALUE;
   ctx.resolvingSymbols.delete(symbol);
-  ctx.symbolValues.set(symbol, value);
-  return value;
+  ctx.symbolValues.set(symbol, result);
+  return result;
 }
 
 function evaluateExpression(node, ctx) {
   const expr = unwrapExpression(node);
-  if (!expr) return null;
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    return stringsValue([expr.text]);
-  }
-  if (ts.isNumericLiteral(expr)) return stringsValue([expr.text]);
-  if (expr.kind === ts.SyntaxKind.TrueKeyword) return stringsValue(["true"]);
-  if (expr.kind === ts.SyntaxKind.FalseKeyword) return stringsValue(["false"]);
+  if (!expr) return NO_VALUE;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return [expr.text];
   if (ts.isTemplateExpression(expr)) {
     let values = [expr.head.text];
     for (const span of expr.templateSpans) {
-      const spanValues = stringValuesOf(evaluateExpression(span.expression, ctx));
-      if (!spanValues) return null;
+      const spanValue = evaluateExpression(span.expression, ctx);
+      if (!Array.isArray(spanValue)) return UNKNOWN;
       const next = [];
       for (const prefix of values) {
-        for (const part of spanValues) next.push(prefix + part + span.literal.text);
+        for (const part of spanValue) next.push(prefix + part + span.literal.text);
       }
-      values = [...new Set(next)].slice(0, 64);
+      values = dedupeStrings(next);
     }
-    return stringsValue(values);
+    return values;
   }
   if (ts.isBinaryExpression(expr)) {
     const operator = expr.operatorToken.kind;
     if (operator === ts.SyntaxKind.PlusToken) {
-      const left = stringValuesOf(evaluateExpression(expr.left, ctx));
-      const right = stringValuesOf(evaluateExpression(expr.right, ctx));
-      return left && right ? stringsValue(concatStringSets(left, right)) : null;
+      return concatStrings(evaluateExpression(expr.left, ctx), evaluateExpression(expr.right, ctx));
     }
     if (operator === ts.SyntaxKind.CommaToken) return evaluateExpression(expr.right, ctx);
     if (
@@ -496,111 +302,28 @@ function evaluateExpression(node, ctx) {
       operator === ts.SyntaxKind.QuestionQuestionToken ||
       operator === ts.SyntaxKind.AmpersandAmpersandToken
     ) {
-      return mergeValues(evaluateExpression(expr.left, ctx), evaluateExpression(expr.right, ctx));
+      return unionAlternatives([evaluateExpression(expr.left, ctx), evaluateExpression(expr.right, ctx)]);
     }
     if (operator === ts.SyntaxKind.EqualsToken) return evaluateExpression(expr.right, ctx);
-    return null;
+    return UNKNOWN;
   }
   if (ts.isConditionalExpression(expr)) {
-    return mergeValues(evaluateExpression(expr.whenTrue, ctx), evaluateExpression(expr.whenFalse, ctx));
+    return unionAlternatives([evaluateExpression(expr.whenTrue, ctx), evaluateExpression(expr.whenFalse, ctx)]);
   }
   if (ts.isIdentifier(expr)) {
     const symbol = ctx.checker.getSymbolAtLocation(expr);
     if (symbol && symbol.declarations && symbol.declarations.length > 0) {
       return resolveSymbolValue(symbol, ctx);
     }
-    if (expr.text === "require") return loaderValue(LOADER_KIND.REQUIRE);
-    if (expr.text === "createRequire") {
-      return loaderValue(LOADER_KIND.CREATE_REQUIRE, loaderValue(LOADER_KIND.REQUIRE));
-    }
-    if (expr.text === "module") return MODULE_VALUE;
-    if (expr.text === "globalThis") return GLOBAL_VALUE;
-    return null;
+    return UNKNOWN;
   }
-  if (ts.isPropertyAccessExpression(expr)) {
-    const objectValue = evaluateExpression(expr.expression, ctx);
-    return resolvePropertyValue(objectValue, expr.name.text);
-  }
-  if (ts.isElementAccessExpression(expr)) {
-    const objectValue = evaluateExpression(expr.expression, ctx);
-    const keyValues = stringValuesOf(evaluateExpression(expr.argumentExpression, ctx));
-    const key = keyValues && keyValues.length === 1 ? keyValues[0] : null;
-    return resolvePropertyValue(objectValue, key);
-  }
-  if (ts.isCallExpression(expr)) {
-    if (expr.expression.kind === ts.SyntaxKind.ImportKeyword) return null;
-    const calleeValue = evaluateExpression(expr.expression, ctx);
-    if (!calleeValue) return null;
-    if (calleeValue.type === "loader") return calleeValue.callResult ?? null;
-    if (calleeValue.type === "function") return calleeValue.returns ?? null;
-    if (calleeValue.type === "module") return loaderValue(LOADER_KIND.REQUIRE);
-    return null;
-  }
-  if (ts.isObjectLiteralExpression(expr)) {
-    const props = new Map();
-    for (const property of expr.properties) {
-      if (ts.isPropertyAssignment(property)) {
-        const key = propertyKeyName(property.name, ctx);
-        if (key !== null) props.set(key, evaluateExpression(property.initializer, ctx));
-      } else if (ts.isShorthandPropertyAssignment(property)) {
-        const key = property.name.text;
-        const symbol = ctx.checker.getSymbolAtLocation(property.name);
-        let value = null;
-        if (symbol && symbol.declarations && symbol.declarations.length > 0) value = resolveSymbolValue(symbol, ctx);
-        else if (key === "require") value = loaderValue(LOADER_KIND.REQUIRE);
-        props.set(key, value);
-      } else if (ts.isMethodDeclaration(property)) {
-        const key = propertyKeyName(property.name, ctx);
-        if (key !== null) {
-          props.set(key, { type: "function", returns: evaluateFunctionReturns(property, ctx) });
-        }
-      } else if (ts.isSpreadAssignment(property)) {
-        const spread = evaluateExpression(property.expression, ctx);
-        if (spread && spread.type === "object") {
-          for (const [key, value] of spread.props) props.set(key, value);
-        }
-      }
-    }
-    return { type: "object", props };
-  }
-  if (ts.isArrayLiteralExpression(expr)) {
-    return { type: "array", items: expr.elements.map((element) => evaluateExpression(element, ctx)) };
-  }
-  if (
-    ts.isArrowFunction(expr) ||
-    ts.isFunctionExpression(expr) ||
-    ts.isFunctionDeclaration(expr) ||
-    ts.isMethodDeclaration(expr)
-  ) {
-    return { type: "function", returns: evaluateFunctionReturns(expr, ctx) };
-  }
-  return null;
+  return UNKNOWN;
 }
 
-function staticSpecifier(arg, ctx) {
+function staticImportSpecifier(arg, ctx) {
   if (!arg) return null;
-  const values = stringValuesOf(evaluateExpression(arg, ctx));
-  return values && values.length === 1 ? values[0] : null;
-}
-
-function isAliasLoaderCallee(callee, ctx) {
-  const unwrapped = unwrapExpression(callee);
-  if (!unwrapped || !ts.isIdentifier(unwrapped)) return false;
-  if (unwrapped.text === "require" || unwrapped.text === "createRequire") {
-    const symbol = ctx.checker.getSymbolAtLocation(unwrapped);
-    if (!symbol || !symbol.declarations || symbol.declarations.length === 0) return false;
-  }
-  return true;
-}
-
-function loaderCallReason(callee, kind, aliasCall, detail) {
-  let base;
-  if (kind === LOADER_KIND.REQUIRE) base = aliasCall ? "require alias call" : "require()";
-  else if (kind === LOADER_KIND.REQUIRE_RESOLVE) base = "require.resolve()";
-  else if (kind === LOADER_KIND.REQUIRE_INDIRECT) {
-    base = "require indirect call (call/apply/bind/[...]/alias)";
-  } else base = "createRequire()";
-  return `${base} is not allowed — ${detail} — import the Solid Glass barrel statically`;
+  const value = evaluateExpression(arg, ctx);
+  return Array.isArray(value) && value.length === 1 ? value[0] : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +340,7 @@ function createProgram(files) {
       noLib: true,
       skipLibCheck: true,
       types: [],
+      moduleDetection: ts.ModuleDetectionKind.Force,
       target: ts.ScriptTarget.ESNext,
       module: ts.ModuleKind.ESNext,
       jsx: ts.JsxEmit.Preserve,
@@ -730,90 +454,75 @@ function scan(appDir, vendorSgAbs = DEFAULT_VENDOR_SG_ABS) {
         add(node, `legacy local style "${match}" — use Solid Glass materials/tones, not hand-picked colours or radii`);
       }
     };
-    const checkStringValue = (node, value) => {
-      for (const text of value.values) {
+    const checkStringValues = (node, value) => {
+      for (const text of value) {
         checkStyle(node, text);
         reportString(node, text);
       }
     };
 
     function visit(node) {
-      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-        const specifier = node.moduleSpecifier;
-        if (specifier && (ts.isNoSubstitutionTemplateLiteral(specifier) || ts.isTemplateExpression(specifier))) {
-          add(node, "template-literal specifier is not allowed — use a static string for the Solid Glass barrel");
-        }
-      }
-      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-        add(node, "require() is not allowed — import the Solid Glass barrel statically");
+      if (ts.isIdentifier(node) && FORBIDDEN_LOADER_NAMES.has(node.text)) {
+        add(
+          node,
+          `uses forbidden Node/CJS loader identifier "${node.text}" — app source must not use Node/CommonJS loaders`,
+        );
       }
 
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        if (FORBIDDEN_LOADER_NAMES.has(node.text)) {
+          add(
+            node,
+            `contains forbidden Node/CJS loader name "${node.text}" — app source must not use Node/CommonJS loaders`,
+          );
+        }
         checkStyle(node, node.text);
         reportString(node, node.text);
       } else if (ts.isTemplateExpression(node)) {
         checkStyle(node.head, node.head.text);
         for (const span of node.templateSpans) checkStyle(span.literal, span.literal.text);
         const value = evaluateExpression(node, ctx);
-        if (value && value.type === "strings") checkStringValue(node, value);
-      } else if (
-        ts.isBinaryExpression(node) ||
-        ts.isConditionalExpression(node) ||
-        ts.isObjectLiteralExpression(node) ||
-        ts.isArrayLiteralExpression(node)
-      ) {
+        if (Array.isArray(value)) checkStringValues(node, value);
+      } else if (ts.isBinaryExpression(node) || ts.isConditionalExpression(node)) {
         const value = evaluateExpression(node, ctx);
-        if (value && value.type === "strings") checkStringValue(node, value);
+        if (Array.isArray(value)) checkStringValues(node, value);
       }
 
-      if (ts.isCallExpression(node)) {
-        const callee = node.expression;
-        if (callee.kind === ts.SyntaxKind.ImportKeyword) {
-          const arg = node.arguments[0];
-          const specifier = arg ? staticSpecifier(arg, ctx) : null;
-          if (!arg || specifier === null) {
-            add(
-              node,
-              "dynamic import() with a non-constant specifier is rejected (fail closed) — import the Solid Glass barrel statically",
-            );
-          } else if (!isAllowedLocalLoaderSpecifier(file, specifier, appDir, vendorSgAbs)) {
-            add(
-              node,
-              `dynamic import() targeting "${specifier}" is not allowed — import the Solid Glass barrel statically`,
-            );
-          }
-        } else {
-          const calleeValue = evaluateExpression(callee, ctx);
-          if (calleeValue && calleeValue.type === "module") {
-            add(
-              node,
-              "module namespace/default import call is not allowed — import the Solid Glass barrel statically",
-            );
-          } else if (calleeValue && calleeValue.type === "loader") {
-            const kind = calleeValue.loader;
-            const aliasCall = isAliasLoaderCallee(callee, ctx);
-            if (kind === LOADER_KIND.CREATE_REQUIRE) {
-              add(node, loaderCallReason(callee, kind, aliasCall, "creating module loaders is not allowed"));
-            } else if (kind === LOADER_KIND.REQUIRE_INDIRECT) {
-              add(node, loaderCallReason(callee, kind, aliasCall, "indirect loader calls are not allowed"));
-            } else {
-              const arg = node.arguments[0];
-              const specifier = arg ? staticSpecifier(arg, ctx) : null;
-              if (!arg || specifier === null) {
-                add(
-                  node,
-                  loaderCallReason(
-                    callee,
-                    kind,
-                    aliasCall,
-                    "non-constant specifier is rejected (fail closed)",
-                  ),
-                );
-              } else if (!isAllowedLocalLoaderSpecifier(file, specifier, appDir, vendorSgAbs)) {
-                add(node, loaderCallReason(callee, kind, aliasCall, `targeting "${specifier}" is not allowed`));
-              }
-            }
-          }
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const specifier = node.moduleSpecifier;
+        if (specifier && (ts.isNoSubstitutionTemplateLiteral(specifier) || ts.isTemplateExpression(specifier))) {
+          add(node, "template-literal specifier is not allowed — use a static string for the Solid Glass barrel");
+        }
+        if (
+          specifier &&
+          (ts.isStringLiteral(specifier) || ts.isNoSubstitutionTemplateLiteral(specifier)) &&
+          NODE_MODULE_SPECIFIERS.has(specifier.text)
+        ) {
+          add(
+            node,
+            `imports/exports "${specifier.text}" — Node/CJS loader module is forbidden in app source`,
+          );
+        }
+      }
+      if (ts.isImportEqualsDeclaration(node)) {
+        add(node, "import = require is forbidden — app source must not use Node/CJS loaders");
+      }
+
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg = node.arguments[0];
+        const specifier = arg ? staticImportSpecifier(arg, ctx) : null;
+        if (!arg || specifier === null) {
+          add(
+            node,
+            "dynamic import() with a non-constant or unknown specifier is rejected (fail closed) — import the Solid Glass barrel statically",
+          );
+        } else if (NODE_MODULE_SPECIFIERS.has(specifier)) {
+          add(node, `dynamic import() of "${specifier}" — Node/CJS loader module is forbidden in app source`);
+        } else if (!isAllowedLocalImportSpecifier(file, specifier, appDir, vendorSgAbs)) {
+          add(
+            node,
+            `dynamic import() targeting "${specifier}" is not allowed — only static app-local non-vendor paths are allowed`,
+          );
         }
       }
 
@@ -825,9 +534,9 @@ function scan(appDir, vendorSgAbs = DEFAULT_VENDOR_SG_ABS) {
 }
 
 // ---------------------------------------------------------------------------
-// --self-test: the negative control. Every bypass the review reproduced is in
-// the fixture; the clean twin must pass, and removing the bad files must restore
-// a clean scan.
+// --self-test: the negative control. Every rule and previously reproduced
+// bypass is in the fixture; the clean twin must pass, and removing the bad
+// files must restore a clean scan.
 
 function runSelfTest() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solid-glass-imports-"));
@@ -862,13 +571,8 @@ function runSelfTest() {
     [
       'import { Badge } from "./solid-glass";',
       "export const ok = Badge;",
-      "const holder = { require: (value) => value };",
-      "export const holderRequire = holder.require;",
-      'export const holderCall = holder.require("./solid-glass");',
-      'const obj = { require: (value) => value };',
-      "export const objRequire = obj.require;",
-      'export const objCall = obj.require("./other");',
-      "export function cleanRequireName() { const require = 1; return require; }",
+      "export const globalRef = globalThis;",
+      'export const label = "required";',
     ].join("\n"),
   );
   write(
@@ -881,19 +585,12 @@ function runSelfTest() {
     ].join("\n"),
   );
   write(
-    path.join(ui, "good-local-require.ts"),
-    'const require = (value) => value;\nexport const x = require("./not-vendor");',
-  );
-  write(
-    path.join(ui, "good-shadowed-alias.ts"),
-    'const load = require;\nexport function f() {\n  const load = (value) => value;\n  return load("./not-vendor");\n}\nexport const x = f();',
-  );
-  write(
-    path.join(ui, "good-static-loader.ts"),
+    path.join(ui, "good-dynamic-import.ts"),
     [
-      'export const a = require("./local-helper");',
-      'export const b = require.resolve("./local-helper");',
-      'export const c = import("./local-helper");',
+      'const target = "./local-helper";',
+      'export const loadLocal = () => import("./local-helper");',
+      'export const loadLocalConcat = () => import("./local" + "-helper");',
+      "export const loadLocalConst = () => import(target);",
     ].join("\n"),
   );
   write(path.join(screens, "comment.ts"), '// legacy bg-emerald-950 #ff0000 rounded-xl is only prose\nexport const ok = 1;');
@@ -914,6 +611,18 @@ function runSelfTest() {
     "bad.jsx": `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
     "bad-dynamic.ts": `export const load = () => import("${VENDOR_REL}/ui");`,
     "bad-dynamic-var.ts": 'declare const target: string;\nexport const load = () => import(target);',
+    "bad-dynamic-multiple.ts":
+      'declare const flag: boolean;\nexport const load = () => import(flag ? "./local-a" : "./local-b");',
+    "bad-dynamic-conditional-unknown.ts":
+      'declare const cond: boolean;\ndeclare function getPath(): string;\nexport const load = () => import(cond ? "./local-helper" : getPath());',
+    "bad-dynamic-conditional-no-value.ts":
+      'declare const cond: boolean;\ndeclare let dyn: string;\nexport const load = () => import(cond ? "./local-helper" : dyn);',
+    "bad-dynamic-call-unknown.ts":
+      'declare function getPath(): string;\nconst target = getPath();\nexport const load = () => import(target);',
+    "bad-dynamic-assignment-unknown.ts":
+      'let target = "./local-helper";\ndeclare let dyn: string;\ntarget = dyn;\nexport const load = () => import(target);',
+    "bad-dynamic-call-assignment-unknown.ts":
+      'let target = "./local-helper";\ndeclare function getPath(): string;\ntarget = getPath();\nexport const load = () => import(target);',
     "bad-require.ts": `const x = require("${VENDOR_REL}/ui");\nexport const bad = x;`,
     "bad-require-dynamic.ts": 'declare const target: string;\nexport const bad = require(target);',
     "bad-require-resolve.ts": `export const p = require.resolve("${VENDOR_REL}/ui");`,
@@ -924,6 +633,16 @@ function runSelfTest() {
     "bad-require-optional.ts": `export const bad = require?.("${VENDOR_REL}/ui");`,
     "bad-require-element-resolve.ts": `export const bad = require["resolve"]("${VENDOR_REL}/ui");`,
     "bad-require-bind.ts": `export const bad = require.bind(null)("${VENDOR_REL}/ui");`,
+    "bad-require-return-call.ts": 'const get = () => require;\nget.call(null)("./local-helper");',
+    "bad-require-return-bind.ts": 'const get = () => require;\nget.bind(null)("./local-helper");',
+    "bad-require-new.ts": 'export const bad = new require("./local-helper");',
+    "bad-require-global.ts": 'export const bad = global.require("./local-helper");',
+    "bad-require-parameter.ts":
+      'function call(fn) {\n  return fn("./local-helper");\n}\nexport const bad = call(require);',
+    "bad-require-parameter-name.ts": 'export function f(require) {\n  return require("./local-helper");\n}',
+    "bad-declare-require.ts":
+      'declare const require: (specifier: string) => unknown;\nexport const bad = require("./local-helper");',
+    "bad-static-local-require.ts": 'export const bad = require("./local-helper");',
     "bad-create-require.ts": `import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport const bad = req("${VENDOR_REL}/ui");`,
     "bad-namespace-create-require.ts":
       'import * as nodeModule from "node:module";\nconst req = nodeModule.createRequire(import.meta.url);\ndeclare const target: string;\nexport const bad = req(target);',
@@ -931,16 +650,24 @@ function runSelfTest() {
       'import nodeModule from "node:module";\nconst req = nodeModule.createRequire(import.meta.url);\ndeclare const target: string;\nexport const bad = req(target);',
     "bad-module-element-create-require.ts":
       'const req = module["createRequire"](import.meta.url);\ndeclare const target: string;\nexport const bad = req(target);',
+    "bad-module-element-require.ts": 'export const bad = module["require"];',
+    "bad-string-require-key.ts": 'const o = { "require": 1 };\nexport const bad = o;',
+    "bad-node-module-import.ts": 'import builtins from "node:module";\nexport const bad = builtins;',
+    "bad-module-export.ts": 'export { builtinModules } from "module";',
+    "bad-import-equals-require.ts": 'import fs = require("fs");\nexport const bad = fs;',
+    "bad-reexport-node-module.ts": 'export { createRequire } from "node:module";',
+    "bad-cross-file-alias.ts": "export const r = require;",
+    "bad-cross-file-consumer.ts": 'import { r } from "./bad-cross-file-alias";\nexport const bad = r("./local-helper");',
     "bad-destructure-module-require.ts":
       "const { require: r } = module;\ndeclare const target: string;\nexport const bad = r(target);",
     "bad-destructure-require-resolve.ts":
       "const { resolve } = require;\ndeclare const target: string;\nexport const bad = resolve(target);",
     "bad-object-alias-require.ts":
       "const o = { r: require };\ndeclare const target: string;\nexport const bad = o.r(target);",
-    "bad-return-alias-require.ts":
-      "const get = () => require;\ndeclare const target: string;\nexport const bad = get()(target);",
     "bad-object-method-require.ts":
       "const o = { r() { return require; } };\ndeclare const target: string;\nexport const bad = o.r()(target);",
+    "bad-return-alias-require.ts":
+      "const get = () => require;\ndeclare const target: string;\nexport const bad = get()(target);",
     "bad-global-this-require.ts":
       "declare const target: string;\nexport const bad = globalThis.require?.(target);",
     "bad-template.ts": `export const load = () => import(\`${VENDOR_REL}/ui\`);`,
@@ -981,6 +708,22 @@ function runSelfTest() {
   const expect = (label, predicate) => {
     if (!bad.some(predicate)) problems.push(`missing violation: ${label}`);
   };
+  const expectFile = (label, suffix) => {
+    expect(label, (v) => v.file.endsWith(suffix));
+  };
+  const expectLoader = (label, suffix) => {
+    expect(label, (v) => v.file.endsWith(suffix) && /Node\/CJS loader/i.test(v.reason));
+  };
+  const expectDynamic = (label, suffix, extra) => {
+    expect(
+      label,
+      (v) =>
+        v.file.endsWith(suffix) &&
+        v.reason.includes("dynamic import") &&
+        (extra === undefined || v.reason.includes(extra)),
+    );
+  };
+
   expect("direct vendor import", (v) => v.file.endsWith("bad-direct.tsx") && v.reason.includes("vendored"));
   expect("normalized ./ vendor path", (v) => v.file.endsWith("bad-dot.ts") && v.reason.includes("vendored"));
   expect(
@@ -991,88 +734,55 @@ function runSelfTest() {
   expect("multi-line import", (v) => v.file.endsWith("bad-multiline.tsx") && v.reason.includes("vendored"));
   expect(".jsx import", (v) => v.file.endsWith("bad.jsx") && v.reason.includes("vendored"));
   expect("dynamic import", (v) => v.file.endsWith("bad-dynamic.ts") && v.reason.includes("dynamic import"));
-  expect(
-    "dynamic import non-constant",
-    (v) => v.file.endsWith("bad-dynamic-var.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect("require", (v) => v.file.endsWith("bad-require.ts") && v.reason.includes("require()"));
-  expect(
-    "require non-constant",
-    (v) => v.file.endsWith("bad-require-dynamic.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect("require.resolve", (v) => v.file.endsWith("bad-require-resolve.ts") && v.reason.includes("require.resolve()"));
-  expect("aliased require", (v) => v.file.endsWith("bad-require-alias.ts") && v.reason.includes("require alias"));
-  expect(
-    "module.require alias",
-    (v) => v.file.endsWith("bad-require-module-alias.ts") && v.reason.includes("require alias"),
-  );
-  expect(
-    "parenthesized require alias",
-    (v) => v.file.endsWith("bad-require-paren-alias.ts") && v.reason.includes("require alias"),
-  );
-  expect(
-    "require.call",
-    (v) => v.file.endsWith("bad-require-call.ts") && v.reason.includes("require indirect"),
-  );
-  expect("require?.()", (v) => v.file.endsWith("bad-require-optional.ts") && v.reason.includes("require()"));
-  expect(
-    "require['resolve']",
-    (v) => v.file.endsWith("bad-require-element-resolve.ts") && v.reason.includes("require.resolve()"),
-  );
-  expect(
-    "require.bind()()",
-    (v) => v.file.endsWith("bad-require-bind.ts") && v.reason.includes("require indirect"),
-  );
-  expect("createRequire", (v) => v.file.endsWith("bad-create-require.ts") && v.reason.includes("createRequire()"));
-  expect(
-    "namespace import createRequire non-constant",
-    (v) => v.file.endsWith("bad-namespace-create-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "default import createRequire non-constant",
-    (v) => v.file.endsWith("bad-default-create-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "module['createRequire'] non-constant",
-    (v) => v.file.endsWith("bad-module-element-create-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "destructured module.require non-constant",
-    (v) => v.file.endsWith("bad-destructure-module-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "destructured require.resolve non-constant",
-    (v) => v.file.endsWith("bad-destructure-require-resolve.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "object alias require non-constant",
-    (v) => v.file.endsWith("bad-object-alias-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "returned require alias non-constant",
-    (v) => v.file.endsWith("bad-return-alias-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "object method require alias non-constant",
-    (v) => v.file.endsWith("bad-object-method-require.ts") && v.reason.includes("non-constant specifier"),
-  );
-  expect(
-    "globalThis.require non-constant",
-    (v) => v.file.endsWith("bad-global-this-require.ts") && v.reason.includes("non-constant specifier"),
-  );
+  expectDynamic("dynamic import non-constant", "bad-dynamic-var.ts", "non-constant");
+  expectDynamic("dynamic import multiple static", "bad-dynamic-multiple.ts", "non-constant");
+  expectDynamic("dynamic import conditional unknown", "bad-dynamic-conditional-unknown.ts", "non-constant");
+  expectDynamic("dynamic import conditional no-value", "bad-dynamic-conditional-no-value.ts", "non-constant");
+  expectDynamic("dynamic import call result unknown", "bad-dynamic-call-unknown.ts", "non-constant");
+  expectDynamic("dynamic import assignment unknown", "bad-dynamic-assignment-unknown.ts", "non-constant");
+  expectDynamic("dynamic import call assignment unknown", "bad-dynamic-call-assignment-unknown.ts", "non-constant");
+  expectLoader("require", "bad-require.ts");
+  expectLoader("require non-constant", "bad-require-dynamic.ts");
+  expectLoader("require.resolve", "bad-require-resolve.ts");
+  expectLoader("aliased require", "bad-require-alias.ts");
+  expectLoader("module.require alias", "bad-require-module-alias.ts");
+  expectLoader("parenthesized require alias", "bad-require-paren-alias.ts");
+  expectLoader("require.call", "bad-require-call.ts");
+  expectLoader("require?.()", "bad-require-optional.ts");
+  expectLoader("require['resolve']", "bad-require-element-resolve.ts");
+  expectLoader("require.bind()()", "bad-require-bind.ts");
+  expectLoader("returned require .call", "bad-require-return-call.ts");
+  expectLoader("returned require .bind", "bad-require-return-bind.ts");
+  expectLoader("new require", "bad-require-new.ts");
+  expectLoader("global.require", "bad-require-global.ts");
+  expectLoader("parameter passing require", "bad-require-parameter.ts");
+  expectLoader("parameter named require", "bad-require-parameter-name.ts");
+  expectLoader("declare const require", "bad-declare-require.ts");
+  expectLoader("static local require banned", "bad-static-local-require.ts");
+  expectLoader("createRequire", "bad-create-require.ts");
+  expectLoader("namespace import createRequire", "bad-namespace-create-require.ts");
+  expectLoader("default import createRequire", "bad-default-create-require.ts");
+  expectLoader("module['createRequire']", "bad-module-element-create-require.ts");
+  expectLoader("module['require']", "bad-module-element-require.ts");
+  expectLoader("string require key", "bad-string-require-key.ts");
+  expectLoader("node:module import", "bad-node-module-import.ts");
+  expectLoader("module export", "bad-module-export.ts");
+  expectLoader("import = require", "bad-import-equals-require.ts");
+  expectLoader("re-export node:module createRequire", "bad-reexport-node-module.ts");
+  expectLoader("cross-file alias require", "bad-cross-file-alias.ts");
+  expectLoader("destructured module.require", "bad-destructure-module-require.ts");
+  expectLoader("destructured require.resolve", "bad-destructure-require-resolve.ts");
+  expectLoader("object alias require", "bad-object-alias-require.ts");
+  expectLoader("object method require alias", "bad-object-method-require.ts");
+  expectLoader("returned require alias", "bad-return-alias-require.ts");
+  expectLoader("globalThis.require", "bad-global-this-require.ts");
   expect("template dynamic import", (v) => v.file.endsWith("bad-template.ts") && v.reason.includes("dynamic import"));
   expect("template static specifier", (v) => v.file.endsWith("bad-template-static.ts") && v.reason.includes("template-literal"));
-  expect(
-    "template interpolation loader",
-    (v) => v.file.endsWith("bad-template-interpolation.ts") && v.reason.includes("require()"),
-  );
-  expect(
-    "template regex interpolation loader",
-    (v) => v.file.endsWith("bad-template-regex-interp.ts") && v.reason.includes("require()"),
-  );
-  expect("regex literal quote", (v) => v.file.endsWith("bad-regex-quote.ts") && v.reason.includes("require()"));
-  expect("JSX apostrophe .tsx", (v) => v.file.endsWith("bad-jsx-apostrophe.tsx") && v.reason.includes("require()"));
-  expect("JSX apostrophe .jsx", (v) => v.file.endsWith("bad-jsx-apostrophe.jsx") && v.reason.includes("require()"));
+  expectLoader("template interpolation loader", "bad-template-interpolation.ts");
+  expectLoader("template regex interpolation loader", "bad-template-regex-interp.ts");
+  expectLoader("regex literal quote", "bad-regex-quote.ts");
+  expectLoader("JSX apostrophe .tsx", "bad-jsx-apostrophe.tsx");
+  expectLoader("JSX apostrophe .jsx", "bad-jsx-apostrophe.jsx");
   expect("binary concat vendor", (v) => v.file.endsWith("bad-concat-vendor.ts") && v.reason.includes("vendored"));
   expect(
     "template concat vendor",
@@ -1103,14 +813,8 @@ function runSelfTest() {
     "arbitrary gradient colour",
     (v) => v.file.endsWith("bad-arbitrary-colours.tsx") && v.reason.includes("bg-[linear-gradient(red,blue)]"),
   );
-  expect(
-    "binary concat style",
-    (v) => v.file.endsWith("bad-style-concat.tsx") && v.reason.includes("bg-red-500"),
-  );
-  expect(
-    "template concat style",
-    (v) => v.file.endsWith("bad-style-template.tsx") && v.reason.includes("bg-red-500"),
-  );
+  expect("binary concat style", (v) => v.file.endsWith("bad-style-concat.tsx") && v.reason.includes("bg-red-500"));
+  expect("template concat style", (v) => v.file.endsWith("bad-style-template.tsx") && v.reason.includes("bg-red-500"));
   expect(
     "conditional concat style",
     (v) => v.file.endsWith("bad-style-conditional.tsx") && v.reason.includes("bg-red-500"),
@@ -1145,7 +849,7 @@ function runSelfTest() {
     return 1;
   }
   console.log(
-    "solid-glass-imports: self-test PASS — TypeScript Program + TypeChecker: vendor/nsh-base constant string/template/concat reach, import/export/import()/require/module.require/require.resolve/require.call/require?./require[...]/require.bind/createRequire/namespace+default+destructuring+object+return+globalThis aliases, template interpolation and regex/JSX edge cases, App.ts/src vendor/src third_party/src hidden, named/arbitrary compound colour+gradient+shadow and concat/template/conditional styles, barrel drift are rejected; clean twin (incl. holder.require/obj.require/shadowed local require/static local loader/text-[13px] concat) passes",
+    "solid-glass-imports: self-test PASS — strict Node/CJS loader ban: require/createRequire identifiers, strings, node:module/module imports/exports, import = require, aliases/destructuring/return/parameter/new/global/globalThis, static + dynamic import vendor/nsh-base reach, unknown conditional/assignment/call propagation, hidden/vendor dirs, concat/template/conditional styles and barrel drift rejected; clean twin (static app-local dynamic import, text-[13px] concat, globalThis reference) passes",
   );
   return 0;
 }
