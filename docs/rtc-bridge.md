@@ -75,16 +75,29 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
   不会被永久锁死。同一 session 的 claim 幂等；不同 session 并发 claim 返回 409，不会出现
   两个远程 owner。续租按 session 并行执行，单轮总等待上限 2 秒（小于租约），一个慢
   store/lock 不会拖住其它 session；首 claim 前即启动续租循环，claim 成功后立即唤醒一轮。
-  超过单轮上限仍未完成的 session 会立刻关闭输入转发（不需要等卡住的 store 返回），下一轮
-  再清理其声明，避免“租约已过期但 viewer 仍可注入”的窗口。
+  超过单轮上限仍未完成的 session 会立刻关闭输入转发（不需要等卡住的 store 返回）；该续租
+  返回时会发现 gate 已关并自行清理声明，若 store 调用永不返回则由 3 秒租约过期兜底，避免
+  “租约已过期但 viewer 仍可注入”的窗口。每个 session 同时最多一个
+  续租 goroutine：store 永久挂起时后续轮次跳过该 session，不会每个 tick 累积一个协程。
+  注意 2 秒是「本轮开始」到上限，而非距上次成功续租：正常单 owner 从最后一次成功续租到
+  关闭转发最多约 2.75 秒；极端多 target/慢盘下理论可能略超 3 秒租约（desk-cu 会先按租约
+  过期释放所有权，桥随后 fail closed），属已知残余。
 - 释放顺序固定为「先关闭引擎输入转发，再删除声明」：释放先把 `wantInput` 置否并摘除
-  输入连接，数据通道从这一刻起不再转发记录（即使旧回调仍在），然后最多等待 1 秒完成
-  在途记录写入，再用 `CloseNow` 直接断开引擎流，最后删除声明。这样避开了 WebSocket
-  关闭握手最坏 5 秒写 + 5 秒读、超过 3 秒租约的问题。session 被删除、reap、peer 断开或
-  桥正常退出时只释放自己持有的声明；释放他人的声明是 no-op。没有声明（只读 viewer）的
-  release/close 不读写 store，store 不可用时也不会返回 503。
+  输入连接，数据通道从这一刻起不再转发记录（即使旧回调仍在），随即用 `CloseNow` 中止
+  引擎流以打断卡住的在途写（teardown 路径使用受跟踪的异步关闭，`Server.Close` 会等待），
+  再最多等 1 秒确认转发协程离开；最后删除声明。引擎客户端的
+  写锁获取可被 context 取消，pump ACK 写另有 2 秒上限，所以释放不会被 10 秒的 WebSocket
+  写超时拖住，也避开了关闭握手最坏 5 秒写 + 5 秒读、超过 3 秒租约的问题。声明删除失败时
+  保留内部 ownership 标记：会话仍在时心跳会重试清理，会话关闭时则由租约过期兜底
+  （fail closed）。关闭类路径（DELETE/reap/peer 断开/进程退出）先关 gate/连接再做有界
+  drain；若 `remoteMu` 被卡住的续租持有，teardown 最多等 1 秒后放弃清理声明，交给租约。
+  显式 release 仍可能等待正在进行的续租 store 调用（正常受 1 秒锁超时约束），但输入在等待
+  之前就已关闭。session 被删除、reap、peer 断开或桥正常退出时只释放自己持有的声明；
+  释放他人的声明是 no-op。没有声明（只读 viewer）的 release/close 不读写 store，store
+  不可用时也不会返回 503。
 - 只有 `wantInput` 为真且当前引擎连接确实是输入模式时，桥才转发 16 字节输入记录；
-  只读/旧连接不会吸收记录。claim 的 store 写锁默认最多等 1 秒，claim 写失败立即关闭输入。
+  只读/旧连接不会吸收记录。claim 的 store 锁在本机锁与文件锁上各自默认最多等 1 秒
+  （极端合计约 2 秒）；claim 写失败立即关闭输入转发，输入 gate/连接在清理声明前就已关闭。
 - 本地用户物理输入与 `desk-cu stop` 始终优先：本地接管后 `act` 返回 `user_takeover`，
   stop 闸门返回 `stopped`。`desk-cu resume` 只清本地接管/停止闸门；若远程声明仍有效，
   后续 `act` 继续 `input_denied ownership:"remote"`，若已释放则恢复为 `none`。
@@ -101,8 +114,12 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
 - agent 会显式传 `--state-dir`；若旧版 `desk-rtc` 不认识该参数，桥会启动失败并回退
   WebSocket，而不是隔裂地写错目录。
 - 心跳/claim 的写入在 Windows 上会经过 `icacls` 目录保护；失败时桥立即关闭输入（fail closed），
-  不会保持“有输入、无 claim”的状态。单条输入记录写入最多等 1 秒；释放会先关闭转发闸门，
-  因此即使引擎连接回收在极端情况下滞后，也不再接受新记录。
+  不会保持“有输入、无 claim”的状态。单条输入记录写入（含等待引擎客户端写锁）最多等 1 秒，
+  帧 pump 的 ACK 写最多等 2 秒；释放会先关闭转发闸门并 `CloseNow`，因此即使引擎连接回收在
+  极端情况下滞后，也不再接受新记录。残余：若 store 调用本身永久挂起（非正常 I/O；正常实现
+  受 1 秒锁超时约束），每个 session 最多留下一个等待中的续租 goroutine；teardown 会在 1 秒
+  后放弃等待 `remoteMu`，但若挂起发生在 teardown 自己的 `Release` 调用上，Close 仍会等待它。
+  租约过期仍会让 `desk-cu` 恢复，不会永久锁死输入。
 
 ## 媒体
 

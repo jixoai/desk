@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/jixoai/desk/go/internal/nsli"
 )
 
 // The engine rejects any /stream target whose flags are not strictly ascending, so the
@@ -177,4 +180,113 @@ func TestClipboardHTTPUsesEngineAPIAndBearerToken(t *testing.T) {
 	if err := SetClipboard(ctx, Options{Port: port, Token: "secret"}, "local text"); err != nil {
 		t.Fatalf("SetClipboard() = %v", err)
 	}
+}
+
+// A write waiting for the pump's ACK lock must honour its caller's deadline.
+// Ownership releases budget one second; inheriting the websocket write timeout
+// (10s) would make the remote-input fail-closed bound fictional.
+func TestWriteLockAcquisitionHonoursContext(t *testing.T) {
+	client := &Client{}
+	// Simulate a pump ACK holding the write lock with a wedged socket.
+	if err := client.writeLock.lock(context.Background()); err != nil {
+		t.Fatalf("prime write lock: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := client.write(ctx, []byte{1})
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("write acquired a held lock after its context expired")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("write error = %v, want context deadline", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("write waited %s for the lock, want a context-bounded wait", elapsed)
+	}
+	client.writeLock.unlock()
+
+	// A timed-out acquisition must not consume the token.
+	if err := client.writeLock.lock(context.Background()); err != nil {
+		t.Fatalf("lock after cancelled acquisition: %v", err)
+	}
+	client.writeLock.unlock()
+}
+
+// Concurrent engine reads and DataChannel-driven input writes share the
+// generation field. Run under -race in CI: the first generation-bearing frame
+// lands while SendInput is already reading the (not yet known) generation.
+func TestConcurrentReadAndSendInputIsRaceFree(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	accepted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"nsl1"}})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "test complete")
+		close(accepted)
+		<-releaseFirst
+		if err := conn.Write(r.Context(), websocket.MessageBinary,
+			nsli.New(nsli.TypeVideo, 0, 42, 1, make([]byte, 12))); err != nil {
+			return
+		}
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := Dial(ctx, Options{Port: listener.Addr().(*net.TCPAddr).Port, View: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseNow()
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			if _, err := client.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+	<-accepted
+
+	record := make([]byte, nsli.InputRecordSize)
+	record[0] = nsli.InputKeyDown
+	close(releaseFirst)
+	// Hammer generation reads while the first frame lands. Errors before the
+	// generation is learned are expected; the call still reads the field Read
+	// is concurrently setting. Keep hammering until the CAS happened rather
+	// than relying on a fixed sleep.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_ = client.SendInput(ctx, record)
+		if _, ok := client.Generation(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("engine generation was not learned")
+		}
+	}
+	if generation, ok := client.Generation(); !ok || generation != 42 {
+		t.Fatalf("generation = %d ok=%v, want 42", generation, ok)
+	}
+	client.CloseNow()
+	<-readDone
 }

@@ -64,7 +64,9 @@ jobs:
       - name: Test
         run: go test ./...
       # The bridge tests exercise ICE/RTP/DataChannel ownership paths; run them
-      # with the race detector on Linux so the remote-input lifecycle stays clean.
+      # with the race detector on Linux so the remote-input lifecycle stays
+      # clean. The engine client is included because the pump writes its
+      # generation field while DataChannel callbacks read it.
       - name: Race test ownership paths (Linux)
         if: runner.os == 'Linux'
-        run: go test -race ./internal/bridge ./internal/cu/service ./internal/cu/remotestate
+        run: go test -race ./internal/bridge ./internal/engine ./internal/cu/service ./internal/cu/remotestate
