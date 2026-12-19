@@ -23,6 +23,7 @@ func buildActionScript(req ActionRequest) string {
 		"__AMOUNT__", fmt.Sprintf("%d", req.Amount),
 		"__EXPECTED_ROLE__", string(role),
 		"__EXPECTED_NAME__", string(name),
+		"__EXPECTED_SENSITIVE__", fmt.Sprintf("%t", req.Expected.Sensitive),
 		"__TEXT__", string(text),
 	).Replace(actionScriptTemplate)
 	return script
@@ -47,6 +48,7 @@ const actionScriptTemplate = `(function () {
   var AMOUNT = __AMOUNT__;
   var EXPECTED_ROLE = __EXPECTED_ROLE__;
   var EXPECTED_NAME = __EXPECTED_NAME__;
+  var EXPECTED_SENSITIVE = __EXPECTED_SENSITIVE__;
   var TEXT = __TEXT__;
   var MAX_TEXT = 512;
   var SKIP = {SCRIPT:1,STYLE:1,META:1,LINK:1,HEAD:1,TITLE:1,NOSCRIPT:1,TEMPLATE:1,BR:1,SVG:1,PATH:1,CLIPPATH:1,DEFS:1,LINEARGRADIENT:1,STOP:1};
@@ -161,7 +163,17 @@ const actionScriptTemplate = `(function () {
       return true;
     }
     if (tag === 'SELECT') {
-      el.value = TEXT;
+      var match = null;
+      var options = el.options || [];
+      for (var optionIndex = 0; optionIndex < options.length; optionIndex++) {
+        var option = options[optionIndex];
+        if (option.value === TEXT || clean(option.textContent) === TEXT) {
+          match = option;
+          break;
+        }
+      }
+      if (!match) return false;
+      el.value = match.value;
       dispatch(el, 'input');
       dispatch(el, 'change');
       return true;
@@ -169,6 +181,7 @@ const actionScriptTemplate = `(function () {
     if (el.isContentEditable) {
       el.textContent = TEXT;
       dispatch(el, 'input');
+      dispatch(el, 'change');
       return true;
     }
     return false;
@@ -206,11 +219,6 @@ const actionScriptTemplate = `(function () {
           el.scrollIntoView({block: 'center', inline: 'center'});
           return {ok: true, pattern: 'scroll_into_view'};
         }
-        if (pattern === 'set_value') {
-          if (el.disabled || el.readOnly) return {ok: false, reason: 'readonly'};
-          if (!setNativeValue(el)) return {ok: false, reason: 'unsupported'};
-          return {ok: true, pattern: 'set_value'};
-        }
         return {ok: false, reason: 'unsupported'};
       case 'scroll':
         var amount = AMOUNT > 0 ? AMOUNT : 1;
@@ -222,8 +230,13 @@ const actionScriptTemplate = `(function () {
         else if (DIRECTION === 'left') left = -step;
         else if (DIRECTION === 'right') left = step;
         else return {ok: false, reason: 'unsupported'};
-        if (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1) {
-          el.scrollBy({left: left, top: top, behavior: 'auto'});
+        var target = el;
+        while (target && target.nodeType === 1 &&
+               !(target.scrollHeight > target.clientHeight + 1 || target.scrollWidth > target.clientWidth + 1)) {
+          target = target.parentElement;
+        }
+        if (target && target.nodeType === 1 && typeof target.scrollBy === 'function') {
+          target.scrollBy({left: left, top: top, behavior: 'auto'});
         } else {
           window.scrollBy({left: left, top: top, behavior: 'auto'});
         }
@@ -237,10 +250,11 @@ const actionScriptTemplate = `(function () {
   var role = roleOf(el);
   if (role.length > 64) role = role.slice(0, 64);
   var name = nameOf(el);
+  var sensitive = !!(el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password');
   var matched = true;
   if (EXPECTED_ROLE && role !== EXPECTED_ROLE) matched = false;
   if (EXPECTED_NAME && name !== EXPECTED_NAME) matched = false;
-  var sensitive = !!(el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password');
+  if (sensitive !== EXPECTED_SENSITIVE) matched = false;
   if (!matched) return {found: true, matched: false, injected: false, ok: false, reason: 'element_changed', role: role, name: name};
   var outcome;
   try {

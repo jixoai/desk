@@ -1,6 +1,7 @@
-// Package cdp implements the read-only Chrome DevTools Protocol observation
-// provider. It never injects input, never captures screenshots, never calls a
-// model and never probes UIA or OCR.
+// Package cdp implements the Chrome DevTools Protocol semantic provider. The
+// observation path is read-only; the optional action path (task 4.3) performs a
+// structured DOM subset on snapshot refs. Neither path injects coordinates,
+// captures screenshots, calls a model, or probes UIA/OCR.
 package cdp
 
 import "time"
@@ -125,6 +126,12 @@ type Element struct {
 	States  []string       `json:"states,omitempty"`
 	Actions []string       `json:"actions,omitempty"`
 	Scroll  *ElementScroll `json:"scroll,omitempty"`
+	// Ordinal is the provider-internal zero-based index of this element in the
+	// frame's visible DOM walk. It is preserved even when an earlier element is
+	// dropped from the snapshot (for example because bounds normalization
+	// failed), so an action never targets a shifted element. It is never
+	// serialized.
+	Ordinal int `json:"-"`
 }
 
 // Bounds is a normalized_0_1 rectangle relative to capture_bounds.

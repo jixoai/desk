@@ -170,6 +170,6 @@ CDP 只覆盖**网页内容**。以下操作不在 DOM 内，`semantic` 永远�
 ## 8. 验证与后续
 
 - 单测/集成测试使用本机 fake CDP HTTP/WebSocket 端点，覆盖：浏览器 Profile 返回 tabs/frames/scroll/refs/bounds；default/微信/未匹配 Profile 零 CDP 请求；Chrome/Edge 双端口按 exe 选择；title/URL/domain hint 双向匹配与不匹配 fail-closed；active tab；iframe frame-local bounds；CDP 不可用/超时/协议错误/redirect/payload-too-large；主框架 DOM 失败 semantic=null；导航后 generation 失效与端口关闭 fail-closed；ref 跨快照 410；负载/响应/语义总内存裁剪；未变化快照 act 成功；混合链按声明顺序合并、单 Provider 失败 partial、所有贡献 Provider generation 均复查、未声明时零调用；真实 `snapshotScript` 在 Node fake DOM 上执行。
-- 动作写路径（任务 4.3）只实现结构化 DOM 子集（click/invoke/set_value/scroll），在 ref 所属 frame 内按 ordinal + role/name 校验后执行；不截图、不 OCR、不用坐标。仅在 Profile `act` 链显式包含 `cdp` 且 ref 来自 CDP 快照时可用，详见 `docs/cu-action-backends.md`。
+- 动作写路径（任务 4.3）只实现结构化 DOM 子集（click/invoke/set_value/scroll），在 ref 所属 frame 内按原始 visible-DOM ordinal + role/name/sensitive 校验后执行；仅左键单击可表达，disabled/readonly 返回 typed `unsupported`，select 无匹配 option 时报错而不是清空。不截图、不 OCR、不用坐标。仅在 Profile `act` 链显式包含 `cdp` 且 ref 来自 CDP 快照时可用，详见 `docs/cu-action-backends.md`。
 - Chrome/Edge 真实实机验收（多标签、iframe 偏移、文件弹窗回退、滚动/缩放/DPI）属于任务 5.1，尚未完成；本切片不启动可见浏览器、不做真实桌面输入。
 - 共享契约 `docs/cu-contract.md` 未做修改；本文件的 CDP 补充字段与行为属于实现细节，消费方应忽略未知字段。

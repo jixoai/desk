@@ -442,13 +442,6 @@ func (s *Server) actProfile(taskID, assertedID string, record *snapshotRecord) (
 	return pinned, nil
 }
 
-func refProviderForAction(record *snapshotRecord, action *actAction) string {
-	if record == nil || record.Semantic == nil || action == nil || action.Target == nil || action.Target.Kind != "ref" {
-		return ""
-	}
-	return record.Semantic.providerForRef(action.Target.Ref)
-}
-
 func semanticBackendForProvider(provider string) string {
 	switch provider {
 	case profile.ObserveUIA:
@@ -509,6 +502,9 @@ func validateActAction(action *actAction) *apiError {
 		}
 		if action.Text == "" {
 			return invalidArgument("set_value requires text")
+		}
+		if len(action.Text) > 64<<10 {
+			return invalidArgument("set_value text exceeds 64 KiB")
 		}
 	case "type_text":
 		if action.Text == "" {
@@ -582,6 +578,9 @@ func validateActAction(action *actAction) *apiError {
 		if len(action.Pattern) > 64 {
 			return invalidArgument("invoke.pattern exceeds 64 characters")
 		}
+		if strings.EqualFold(strings.TrimSpace(action.Pattern), "set_value") {
+			return invalidArgument("invoke.pattern set_value is not supported; use the set_value action")
+		}
 	default:
 		return invalidArgument("unknown action type " + action.Type)
 	}
@@ -636,7 +635,6 @@ type actionPlan struct {
 	semanticPattern  string
 	sensitive        bool
 	frameID          string
-	elementIndex     int
 }
 
 func planAction(record *snapshotRecord, action *actAction) (*actionPlan, *apiError) {

@@ -576,3 +576,41 @@ func TestExecuteUnavailableNeverCallsSource(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestHungActionFailsObservationClosed documents the shared single-flight gate:
+// a hung Pattern call cannot be force-cancelled, but later observation fails
+// closed at its own timeout instead of accumulating goroutines.
+func TestHungActionFailsObservationClosed(t *testing.T) {
+	source := &fakeActionSource{available: true, block: true}
+	provider, err := New(Config{
+		Source:         &fakeSource{available: true, tree: sampleTree()},
+		ActionSource:   source,
+		ActionTimeout:  10 * time.Second,
+		ObserveTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = provider.Execute(ctx, ActionRequest{WindowID: 4242, Index: 0, Action: "click"})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&source.calls) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if atomic.LoadInt32(&source.calls) == 0 {
+		t.Fatal("action did not start")
+	}
+	if _, err := provider.Observe(context.Background(), sampleRequest()); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("observe while action is hung = %v, want ErrTimeout", err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("hung action did not release the gate after cancel")
+	}
+}

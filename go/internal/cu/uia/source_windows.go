@@ -10,10 +10,11 @@ import (
 	"fmt"
 	"hash"
 	"runtime"
-	"strings"
 )
 
-// windowsSource is the COM-backed, read-only UIA tree reader.
+// windowsSource is the COM-backed UIA tree reader and Pattern executor. The
+// observation path is read-only; Execute uses the separate ActionSource write
+// path and never injects keyboard/mouse input.
 //
 // Threading contract:
 //   - Every call locks its goroutine to one OS thread and initializes an MTA
@@ -85,309 +86,57 @@ func (*windowsSource) Execute(ctx context.Context, req ActionRequest) (*ActionRe
 	if !identityMatches(node, req.Expected) {
 		return nil, fmt.Errorf("%w: the element at the recorded position no longer matches the snapshot", ErrNoTarget)
 	}
-	return executePattern(ctx, node, target, req)
+	return executePattern(ctx, node, windowsPatternAccess{target: target}, req)
 }
+
+// windowsPatternAccess resolves one Pattern interface for the target element.
+// Acquisition is not a side effect; executePattern sets Injected only once a
+// Pattern method is about to be invoked.
+type windowsPatternAccess struct {
+	target element
+}
+
+func (a windowsPatternAccess) acquire(name string) (patternDriver, error) {
+	var iid *guid
+	switch name {
+	case "invoke":
+		iid = &iidInvokePattern
+	case "select":
+		iid = &iidSelectionItemPattern
+	case "toggle":
+		iid = &iidTogglePattern
+	case "expand_collapse":
+		iid = &iidExpandCollapsePattern
+	case "scroll_into_view":
+		iid = &iidScrollItemPattern
+	case "set_value":
+		iid = &iidValuePattern
+	case "scroll":
+		iid = &iidScrollPattern
+	default:
+		return nil, fmt.Errorf("%w: pattern %q is not supported", ErrNotSupported, name)
+	}
+	driver, err := a.target.pattern(iid)
+	if err != nil {
+		return nil, err
+	}
+	return driver, nil
+}
+
+var _ patternDriver = pattern{}
+var _ patternAccess = windowsPatternAccess{}
 
 // findNthElement walks the same control-view DFS order as observation (root is
 // not counted) and returns the element at the zero-based ordinal. Every
 // non-target element is released on all paths; the returned element is owned by
 // the caller.
 func findNthElement(ctx context.Context, walker treeWalker, cache *cacheRequest, root element, index int) (element, error) {
-	if index < 0 {
-		return element{}, fmt.Errorf("%w: invalid element index", ErrNoTarget)
-	}
-	count := 0
-	var found element
-	var visit func(parent element, depth int) (bool, error)
-	visit = func(parent element, depth int) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		child, err := walker.firstChild(parent, cache)
-		if err != nil {
-			return false, err
-		}
-		for child.valid() {
-			if err := ctx.Err(); err != nil {
-				child.release()
-				return false, err
-			}
-			if count == index {
-				found = child
-				return true, nil
-			}
-			count++
-			if depth < maxDepth {
-				stop, walkErr := visit(child, depth+1)
-				if walkErr != nil {
-					child.release()
-					return false, walkErr
-				}
-				if stop {
-					child.release()
-					return true, nil
-				}
-			}
-			next, nextErr := walker.nextSibling(child, cache)
-			child.release()
-			child = element{}
-			if nextErr != nil {
-				if errors.Is(nextErr, ErrNoTarget) {
-					// The sibling chain vanished mid-walk; the target cannot be
-					// proven present.
-					return false, nextErr
-				}
-				return false, nextErr
-			}
-			child = next
-		}
-		return false, nil
-	}
-	if _, err := visit(root, 1); err != nil {
-		return element{}, err
-	}
-	if !found.valid() {
-		return element{}, fmt.Errorf("%w: the element at the recorded position is missing", ErrNoTarget)
-	}
-	return found, nil
-}
-
-// identityMatches requires the role to agree and at least one stable identity
-// field (automation id, name or class) to match. Snapshot elements lacking all
-// stable fields are not actionable rather than guessed by position alone.
-func identityMatches(node Node, expected ActionIdentity) bool {
-	if expected.Role == "" || node.Role != expected.Role {
-		return false
-	}
-	if node.Sensitive != expected.Sensitive {
-		return false
-	}
-	if expected.AutomationID != "" {
-		return truncateText(node.AutomationID, maxTextChars) == expected.AutomationID
-	}
-	if expected.Name == "" && expected.ClassName == "" {
-		return false
-	}
-	if expected.Name != "" && truncateText(node.Name, maxTextChars) != expected.Name {
-		return false
-	}
-	if expected.ClassName != "" && truncateText(node.ClassName, maxTextChars) != expected.ClassName {
-		return false
-	}
-	return true
-}
-
-// executePattern maps the contract action to one UIA Pattern call. Injected is
-// set before the first Pattern method call so a failed call is never retried or
-// silently rewritten as another backend.
-func executePattern(ctx context.Context, node Node, target element, req ActionRequest) (*ActionResult, error) {
-	actions := actionSet(node.Actions)
-	result := &ActionResult{
-		Backend:   "uia_pattern",
-		Sensitive: node.Sensitive,
-		Detail:    map[string]any{},
-	}
-	switch req.Action {
-	case "click":
-		switch {
-		case actions["invoke"]:
-			result.Pattern = "invoke"
-		case actions["select"]:
-			result.Pattern = "select"
-		default:
-			return nil, fmt.Errorf("%w: the element exposes no invoke/select pattern", ErrNotSupported)
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result.Injected = true
-		if err := callPattern(target, result.Pattern, req.Text, ""); err != nil {
-			return result, err
-		}
-		return result, nil
-	case "set_value":
-		if !actions["set_value"] {
-			return nil, fmt.Errorf("%w: the element exposes no writable value pattern", ErrNotSupported)
-		}
-		result.Pattern = "set_value"
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result.Injected = true
-		if err := callPattern(target, "set_value", req.Text, ""); err != nil {
-			return result, err
-		}
-		return result, nil
-	case "invoke":
-		patternName := strings.ToLower(strings.TrimSpace(req.Pattern))
-		if patternName == "" {
-			patternName = "invoke"
-		}
-		switch patternName {
-		case "invoke":
-			if !actions["invoke"] {
-				return nil, fmt.Errorf("%w: the element exposes no invoke pattern", ErrNotSupported)
-			}
-		case "select":
-			if !actions["select"] {
-				return nil, fmt.Errorf("%w: the element exposes no selection item pattern", ErrNotSupported)
-			}
-		case "toggle":
-			if !actions["toggle"] {
-				return nil, fmt.Errorf("%w: the element exposes no toggle pattern", ErrNotSupported)
-			}
-		case "expand_collapse":
-			if !actions["expand_collapse"] {
-				return nil, fmt.Errorf("%w: the element exposes no expand/collapse pattern", ErrNotSupported)
-			}
-		case "scroll_into_view":
-			if !actions["scroll_into_view"] {
-				return nil, fmt.Errorf("%w: the element exposes no scroll item pattern", ErrNotSupported)
-			}
-		case "set_value":
-			if !actions["set_value"] {
-				return nil, fmt.Errorf("%w: the element exposes no writable value pattern", ErrNotSupported)
-			}
-		default:
-			return nil, fmt.Errorf("%w: pattern %q is not supported", ErrNotSupported, patternName)
-		}
-		result.Pattern = patternName
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result.Injected = true
-		switch patternName {
-		case "expand_collapse":
-			if err := toggleExpandCollapse(target); err != nil {
-				return result, err
-			}
-		default:
-			if err := callPattern(target, patternName, req.Text, ""); err != nil {
-				return result, err
-			}
-		}
-		return result, nil
-	case "scroll":
-		if !actions["scroll"] {
-			return nil, fmt.Errorf("%w: the element exposes no scroll pattern", ErrNotSupported)
-		}
-		horizontal, vertical, err := scrollAmounts(req.Direction)
-		if err != nil {
-			return nil, err
-		}
-		steps := req.Amount
-		if steps < 1 {
-			steps = 1
-		}
-		if steps > 50 {
-			steps = 50
-		}
-		result.Pattern = "scroll"
-		result.Injected = true
-		for step := 0; step < steps; step++ {
-			if err := ctx.Err(); err != nil {
-				return result, err
-			}
-			if err := callScroll(target, horizontal, vertical); err != nil {
-				return result, err
-			}
-		}
-		result.Detail["steps"] = steps
-		result.Detail["direction"] = req.Direction
-		return result, nil
-	default:
-		return nil, fmt.Errorf("%w: action %q is not supported by the UIA backend", ErrNotSupported, req.Action)
-	}
-}
-
-func callPattern(target element, name, text, direction string) error {
-	switch name {
-	case "invoke":
-		p, err := target.pattern(&iidInvokePattern)
-		if err != nil {
-			return err
-		}
-		defer p.release()
-		return p.invoke()
-	case "select":
-		p, err := target.pattern(&iidSelectionItemPattern)
-		if err != nil {
-			return err
-		}
-		defer p.release()
-		return p.selectItem()
-	case "toggle":
-		p, err := target.pattern(&iidTogglePattern)
-		if err != nil {
-			return err
-		}
-		defer p.release()
-		return p.toggle()
-	case "scroll_into_view":
-		p, err := target.pattern(&iidScrollItemPattern)
-		if err != nil {
-			return err
-		}
-		defer p.release()
-		return p.scrollIntoView()
-	case "set_value":
-		p, err := target.pattern(&iidValuePattern)
-		if err != nil {
-			return err
-		}
-		defer p.release()
-		return p.setValue(text)
-	default:
-		return fmt.Errorf("%w: pattern %q is not supported", ErrNotSupported, name)
-	}
-}
-
-func toggleExpandCollapse(target element) error {
-	p, err := target.pattern(&iidExpandCollapsePattern)
-	if err != nil {
-		return err
-	}
-	defer p.release()
-	state, err := p.expandCollapseState()
-	if err != nil {
-		return err
-	}
-	if state == expandCollapseStateExpanded {
-		return p.collapse()
-	}
-	return p.expand()
-}
-
-func callScroll(target element, horizontal, vertical int32) error {
-	p, err := target.pattern(&iidScrollPattern)
-	if err != nil {
-		return err
-	}
-	defer p.release()
-	return p.scroll(horizontal, vertical)
-}
-
-func scrollAmounts(direction string) (horizontal, vertical int32, err error) {
-	switch direction {
-	case "up":
-		return 0, scrollAmountSmallDecrement, nil
-	case "down":
-		return 0, scrollAmountSmallIncrement, nil
-	case "left":
-		return scrollAmountSmallDecrement, 0, nil
-	case "right":
-		return scrollAmountSmallIncrement, 0, nil
-	default:
-		return 0, 0, fmt.Errorf("%w: scroll direction %q is not supported", ErrNotSupported, direction)
-	}
-}
-
-func actionSet(actions []string) map[string]bool {
-	out := make(map[string]bool, len(actions))
-	for _, action := range actions {
-		out[action] = true
-	}
-	return out
+	return walkToNth(ctx, nthOps[element]{
+		first:   func(parent element) (element, error) { return walker.firstChild(parent, cache) },
+		next:    func(current element) (element, error) { return walker.nextSibling(current, cache) },
+		release: func(current element) { current.release() },
+		valid:   func(current element) bool { return current.valid() },
+	}, root, index)
 }
 
 func (*windowsSource) Observe(ctx context.Context, req Request) (*Tree, error) {

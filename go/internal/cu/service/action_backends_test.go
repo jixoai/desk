@@ -144,6 +144,302 @@ func receiptError(receipt map[string]any) (code, category, delivery string) {
 
 // --- UIA action tests -------------------------------------------------------
 
+func TestActBackgroundActivationDoesNotSatisfyPixelExpectation(t *testing.T) {
+	s, fake, input := startObserveActServer(t)
+	token := s.token(t)
+	status, observed, _ := s.request(t, http.MethodPost, "/cu/v1/observe", token, observeBody("task-activation"), nil)
+	if status != 200 {
+		t.Fatalf("observe = %d %+v", status, observed)
+	}
+	fake.mu.Lock()
+	fake.foreground = false
+	fake.activateFn = func() { fake.bump() }
+	fake.mu.Unlock()
+	input.mu.Lock()
+	input.noClickPixelChange = true
+	input.mu.Unlock()
+
+	body := actBody("a61f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c91", "task-activation", "task-activation:step-1", observed["snapshot_id"].(string), int64(observed["snapshot_version"].(float64)))
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != false {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	failure, _ := receipt["error"].(map[string]any)
+	if failure["code"] != "verification_failed" {
+		t.Fatalf("error = %+v", failure)
+	}
+	if receipt["delivery"] != "delivery_uncertain" {
+		t.Fatalf("activation alone satisfied the expectation: %+v", receipt)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 1 {
+		t.Fatalf("clicks = %d", input.clicks)
+	}
+}
+
+func TestActUIAMissingElementDoesNotFallbackToDeskInput(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setAction(nil, fmt.Errorf("%w: gone", uia.ErrNoTarget))
+	s, _, input := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, &profile.Fallback{
+		On:  []string{"element_missing"},
+		Act: []string{"desk_input"},
+	})
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-no-fallback")
+	body := withPixelExpectation(refActBody("f31f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c92", "task-uia-no-fallback", "task-uia-no-fallback:step-1", snapshotID, version, "click", snapshotID+":e2"))
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusGone || errorCode(receipt) != "stale_snapshot" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 0 {
+		t.Fatalf("element_missing fell back to old coordinates: %d", input.clicks)
+	}
+}
+
+func TestActSemanticClickRejectsNonLeftAndRepeatedClicks(t *testing.T) {
+	cases := []map[string]any{
+		{"button": "right"},
+		{"click_count": 2},
+	}
+	for _, overrides := range cases {
+		fake := newFakeServiceUIA()
+		s, _, _ := startUIAServer(t, fake, nil)
+		installUIActionProfile(t, s, []string{"uia_pattern"}, nil)
+		token := s.token(t)
+		snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-click-contract")
+		body := refActBody("f41f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c93", "task-uia-click-contract", "task-uia-click-contract:step-1", snapshotID, version, "click", snapshotID+":e2")
+		for key, value := range overrides {
+			body["action"].(map[string]any)[key] = value
+		}
+		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+		if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+			t.Fatalf("%+v: act = %d %+v", overrides, status, receipt)
+		}
+		details, _ := receipt["error"].(map[string]any)["details"].(map[string]any)
+		if details["provider"] != "uia" {
+			t.Fatalf("details = %+v", details)
+		}
+		if calls, _ := fake.actions(); calls != 0 {
+			t.Fatalf("non-left/repeated click reached the backend: %d", calls)
+		}
+	}
+}
+
+func TestActInvokeSetValuePatternIsRejected(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, _ := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern"}, nil)
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-invoke-set")
+	body := refActBody("f51f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c94", "task-uia-invoke-set", "task-uia-invoke-set:step-1", snapshotID, version, "invoke", snapshotID+":e1")
+	body["action"].(map[string]any)["pattern"] = "set_value"
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest || errorCode(receipt) != "invalid_argument" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	if calls, _ := fake.actions(); calls != 0 {
+		t.Fatalf("invoke set_value reached the backend: %d", calls)
+	}
+}
+
+func TestActSetValueRejectsOversizedText(t *testing.T) {
+	fake := newFakeServiceUIA()
+	s, _, _ := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern"}, nil)
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-big-text")
+	body := refActBody("f61f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c95", "task-uia-big-text", "task-uia-big-text:step-1", snapshotID, version, "set_value", snapshotID+":e1")
+	body["action"].(map[string]any)["text"] = strings.Repeat("x", 64<<10+1)
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest || errorCode(receipt) != "invalid_argument" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+}
+
+func TestActFallbackAttemptsSurviveAbortEnvelope(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setAction(nil, fmt.Errorf("%w: down", uia.ErrUnavailable))
+	s, _, input := startUIAServer(t, fake, nil)
+	input.failClick = &desktop.InjectionError{
+		Err:      fmt.Errorf("%w: denied", desktop.ErrInputDenied),
+		Injected: false,
+	}
+	installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, &profile.Fallback{
+		On:  []string{"uia_blocked"},
+		Act: []string{"desk_input"},
+	})
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-attempts")
+	body := refActBody("f71f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c96", "task-uia-attempts", "task-uia-attempts:step-1", snapshotID, version, "click", snapshotID+":e2")
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusConflict || errorCode(receipt) != "input_denied" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	details, _ := receipt["error"].(map[string]any)["details"].(map[string]any)
+	attempts, _ := details["attempts"].([]any)
+	if len(attempts) != 1 {
+		t.Fatalf("details.attempts = %+v", details)
+	}
+	first, _ := attempts[0].(map[string]any)
+	if first["backend"] != "uia_pattern" || first["category"] != "uia_blocked" {
+		t.Fatalf("attempt = %+v", first)
+	}
+}
+
+func TestActFallbackUsesActTailWhenFallbackChainEmpty(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setAction(nil, fmt.Errorf("%w: down", uia.ErrUnavailable))
+	s, _, input := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, &profile.Fallback{
+		On:      []string{"uia_blocked"},
+		Observe: []string{"pixel"},
+	})
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-tail")
+	body := withPixelExpectation(refActBody("f81f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c97", "task-uia-tail", "task-uia-tail:step-1", snapshotID, version, "click", snapshotID+":e2"))
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != true || receipt["backend"] != "desk_input" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 1 {
+		t.Fatalf("clicks = %d", input.clicks)
+	}
+}
+
+func TestActUndeclaredFallbackCategoryDoesNotFallback(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setAction(nil, fmt.Errorf("%w: down", uia.ErrUnavailable))
+	s, _, input := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, &profile.Fallback{
+		On:  []string{"timeout"},
+		Act: []string{"desk_input"},
+	})
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-undeclared")
+	body := refActBody("f91f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c98", "task-uia-undeclared", "task-uia-undeclared:step-1", snapshotID, version, "invoke", snapshotID+":e2")
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusServiceUnavailable || errorCode(receipt) != "backend_unavailable" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 0 {
+		t.Fatalf("undeclared category fell back: %d", input.clicks)
+	}
+}
+
+func TestActSemanticTimeoutDoesNotFallback(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.mu.Lock()
+	fake.actionBlock = true
+	fake.mu.Unlock()
+	s, _, input := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, &profile.Fallback{
+		On:  []string{"timeout"},
+		Act: []string{"desk_input"},
+	})
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-timeout")
+	body := refActBody("fa1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c99", "task-uia-timeout", "task-uia-timeout:step-1", snapshotID, version, "invoke", snapshotID+":e2")
+	body["timeout_ms"] = 100
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	code, category, delivery := receiptError(receipt)
+	if code != "timeout" || category != "timeout" || delivery != "delivery_uncertain" {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 0 {
+		t.Fatalf("timeout fell back to pointer input: %d", input.clicks)
+	}
+}
+
+func TestActSemanticStopAndTakeoverMidAction(t *testing.T) {
+	cases := []struct {
+		name   string
+		stop   bool
+		reason string
+	}{
+		{"stop", true, "stopped"},
+		{"takeover", false, "user_takeover"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeServiceUIA()
+			fake.mu.Lock()
+			fake.actionBlock = true
+			fake.mu.Unlock()
+			s, _, _ := startUIAServer(t, fake, nil)
+			installUIActionProfile(t, s, []string{"uia_pattern"}, nil)
+			token := s.token(t)
+			snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-"+tc.name)
+			body := refActBody("fb1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c9a", "task-uia-"+tc.name, "task-uia-"+tc.name+":step-1", snapshotID, version, "invoke", snapshotID+":e2")
+			results := make(chan map[string]any, 1)
+			go func() {
+				_, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+				results <- receipt
+			}()
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				if calls, _ := fake.actions(); calls > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("action did not start")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if tc.stop {
+				if _, err := s.server.StopAI(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				s.server.handleUserInput()
+			}
+			select {
+			case receipt := <-results:
+				code, _, delivery := receiptError(receipt)
+				if code != tc.reason || delivery != "delivery_uncertain" {
+					t.Fatalf("receipt = %+v", receipt)
+				}
+				detail, _ := receipt["detail"].(map[string]any)
+				if detail["released"] != true {
+					t.Fatalf("released = %+v", detail)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("stopped action did not return")
+			}
+		})
+	}
+}
+
+func TestActCDPDisabledIsUnsupported(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	s, _, _ := startCDPServer(t, fake)
+	fake.setActionOutcome("F-main", map[string]any{"found": true, "matched": true, "injected": false, "ok": false, "reason": "disabled"})
+	installCDPActionProfile(t, s, []string{"cdp"}, nil)
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "chrome.exe", "task-cdp-disabled")
+	body := refActBody("fc1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c9b", "task-cdp-disabled", "task-cdp-disabled:step-1", snapshotID, version, "click", snapshotID+":e1")
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	details, _ := receipt["error"].(map[string]any)["details"].(map[string]any)
+	if details["provider"] != "cdp" {
+		t.Fatalf("details = %+v", details)
+	}
+}
+
 func TestActUIAInvokeUsesPatternWithoutPointerInput(t *testing.T) {
 	fake := newFakeServiceUIA()
 	fake.setAction(&uia.ActionResult{Backend: "uia_pattern", Pattern: "invoke", Injected: true}, nil)

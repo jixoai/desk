@@ -192,6 +192,8 @@ type fakeInput struct {
 	failType    error
 	releaseErr  error
 	keyError    error
+	// noClickPixelChange lets tests model a click that has no visual effect.
+	noClickPixelChange bool
 }
 
 func newFakeInput(fake *fakeDesktop) *fakeInput {
@@ -210,8 +212,11 @@ func (f *fakeInput) Click(point desktop.Point, button string, count int) error {
 	f.clicks += count
 	f.calls = append(f.calls, "click")
 	f.lastPoint = point
+	noPixelChange := f.noClickPixelChange
 	f.mu.Unlock()
-	f.desktop.bump()
+	if !noPixelChange {
+		f.desktop.bump()
+	}
 	return nil
 }
 func (f *fakeInput) TypeText(ctx context.Context, text string) error {

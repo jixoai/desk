@@ -19,9 +19,10 @@ var defaultLimitations = []string{
 	"password_values_masked",
 }
 
-// Provider is the read-only UIA observer. It is lazy: constructing it never
-// touches COM. Observe is only called for Profiles whose observe chain
-// explicitly contains "uia".
+// Provider is the UIA observer and optional Pattern action executor. It is
+// lazy: constructing it never touches COM. Observe is called only for Profiles
+// whose observe chain contains "uia"; Execute is called only when the pinned
+// act chain contains "uia_pattern".
 type Provider struct {
 	cfg     Config
 	source  TreeSource

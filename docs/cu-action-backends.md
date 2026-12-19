@@ -22,10 +22,10 @@
 
 | 契约动作 | UIA Pattern | 说明 |
 |---|---|---|
-| `invoke` | `Invoke`（默认）、`SelectionItem.Select`、`Toggle`、`ExpandCollapse`、`ScrollItem.ScrollIntoView`、`Value.SetValue` | `action.pattern` 选择具体 Pattern；缺省 `invoke`。未知 Pattern 返回 `unsupported`。 |
-| `click`（ref） | `Invoke`，退而 `SelectionItem.Select` | CLI `act.ax.click`；**不**转为坐标点击。 |
-| `set_value` | `Value.SetValue` | 只对可写 Value Pattern 生效；`readonly` 元素返回 `unsupported`。 |
-| `scroll`（ref） | `Scroll.Scroll` | `direction` 映射 SmallIncrement/SmallDecrement，`amount` 为重复次数（1..50，带 context 检查）。无 Scroll Pattern 时返回 `unsupported`，由 Profile 决定是否回退键鼠。 |
+| `invoke` | `Invoke`（默认）、`SelectionItem.Select`、`Toggle`、`ExpandCollapse`、`ScrollItem.ScrollIntoView` | `action.pattern` 选择具体 Pattern；缺省 `invoke`。`set_value` 必须使用独立动作，`invoke.pattern="set_value"` 被拒绝，避免无文本清空字段。未知 Pattern 返回 `unsupported`。 |
+| `click`（ref） | `Invoke`，退而 `SelectionItem.Select` | CLI `act.ax.click`；仅左键单击可表达；右键/中键/多击返回结构化 `unsupported`，**不**转为坐标点击或静默降级。 |
+| `set_value` | `Value.SetValue` | 只对可写 Value Pattern 生效；`readonly` 元素返回 `unsupported`；文本上限 64 KiB。 |
+| `scroll`（ref） | `Scroll.Scroll` | `direction` 映射 SmallDecrement/SmallIncrement，未用轴严格使用 `NoAmount=2`（枚举实际值 0..4），`amount` 为重复次数（1..50，带 context 检查）。无 Scroll Pattern 时返回 `unsupported`，由 Profile 决定是否回退键鼠。 |
 
 `type_text`/`press`/`hotkey` 不以 UIA 后端执行：它们本质是键盘输入，仍走 `desk_input`；`type_text` 带 ref 保持结构化 `unsupported`，不伪造 UIA 键盘能力。
 
@@ -33,7 +33,7 @@
 
 - 观测按 Control View DFS 顺序给元素编号（root=e0，其后 e1..eN）。动作时 Provider 在同一目标 HWND 上重新遍历同一顺序，取 `eN` 对应的 ordinal，再校验快照中记录的 identity：
   - `role` 必须一致；
-  - `automation_id` 优先，其次 `name`/`class_name` 至少一项一致；
+  - `automation_id` 优先；否则快照中出现的 `name`/`class_name` 必须各自一致（至少存在一项），没有稳定身份字段的元素 fail closed；
   - `sensitive` 必须一致。
 - 没有任何稳定 identity 字段的元素视为不可安全定位，直接 `ErrNoTarget`，不会仅凭位置猜元素。
 - 元素缺失、树变化、窗口关闭 → `ErrNoTarget`；服务返回 `410 stale_snapshot`（`details.reason="element_unavailable"`，`details.provider="uia"`），零注入。
@@ -50,7 +50,7 @@
 ### 2.4 COM 线程模型与并发
 
 - 每次动作 `runtime.LockOSThread()`，在同一线程 `CoInitializeEx(COINIT_MULTITHREADED)`、创建/使用/释放全部 COM 对象，结束后 `CoUninitialize`（沿用既有 MTA/`RPC_E_CHANGED_MODE` 规则）。
-- 与观测共用容量 1 的 single-flight gate；动作和观测不会并发调用 COM。滞后的调用在自己的超时内 fail closed，不会累积无限 goroutine。
+- 与观测共用容量 1 的 single-flight gate；动作和观测不会并发调用 COM。Provider 在动作自己的超时后返回 `timeout`；若底层 COM 调用永久挂起，它仍会持有 gate，后续 UIA 观测/动作会在各自超时内 fail closed（不会累积无限 goroutine）。WIN32/UIA 无法强制中断同步 COM 调用，这是与观测路径相同的固有边界。
 - Provider 默认动作超时 5s（`uia.DefaultActionTimeout`），服务 `act` 超时仍为最终上限；超时后因无法确认 Pattern 是否已执行，按 `delivery_uncertain` 处理，不重试、不回退。
 - 每次 Pattern 调用前检查 context；`scroll` 的每个重复步之间再检查一次。所有 Pattern 接口指针用 `Release()` 恰好释放一次；`SetValue` 的 BSTR 由 `SysAllocString`/`SysFreeString` 管理。
 
@@ -61,6 +61,7 @@
 - `IUIAutomationElement::GetCurrentPattern` = slot 16；
 - `IUIAutomationInvokePattern.Invoke` = 3；`IUIAutomationValuePattern.SetValue` = 3；`IUIAutomationSelectionItemPattern.Select` = 3；`IUIAutomationTogglePattern.Toggle` = 3；`IUIAutomationExpandCollapsePattern` Expand/Collapse/State = 3/4/5；`IUIAutomationScrollPattern.Scroll` = 3；`IUIAutomationScrollItemPattern.ScrollIntoView` = 3；
 - Pattern IID 常量见 `com_windows.go`，由 `com_windows_test.go` 固定。
+- `GetCurrentPattern` 的 16 字节 `PATTERNID` GUID 按架构分别传递：windows/amd64 走指针（Win64 复合参数约定）；windows/arm64 拆成两个 64-bit word 按值传入（x1/x2），out 指针在 x3；windows/386 走四个 32-bit 栈参数。`guidWords` 有跨平台单测，`GOOS=windows GOARCH=arm64` 编译纳入验证。
 
 非 Windows：`ActionsAvailable()` 为 false，动作返回类型化 `unsupported`；观测行为不变。
 
@@ -69,15 +70,15 @@
 实现：`go/internal/cu/cdp`（观测保持不变；写路径为 `Provider.Execute`）。
 
 - 只接受快照存储的 loopback `ws://` 页面目标；重新校验 loopback，不跟随跨主机。
-- 在 ref 所属 frame 创建独立 world，执行一次自包含 DOM 脚本；脚本按与观测相同的文档顺序/可见性规则取 frame-local ordinal，校验 `role`/`name`，再执行动作。元素缺失/identity 变化/disabled/readonly → `ErrNoTarget`；脚本明确不支持 → `ErrNotSupported`。
+- 在 ref 所属 frame 创建独立 world，执行一次自包含 DOM 脚本；脚本按与观测相同的文档顺序/可见性规则取 provider 记录的原始 ordinal，校验 `role`/`name`/`sensitive`，再执行动作。即使观测阶段因 bounds 归一化失败丢弃了前面的元素，后续 ref 仍保留原始 ordinal，不会错位；此时快照 `complete=false`。元素缺失/identity 变化 → `ErrNoTarget`（`element_missing`）；disabled/readonly/明确不支持 → `ErrNotSupported`。
 - 支持的动作：
-  - `click`：`element.click()`；
-  - `invoke`：`action.pattern` 为空/`invoke`/`click` 时 click；`focus`、`select`、`toggle`、`expand_collapse`、`scroll_into_view` 按 DOM 语义执行；`set_value` 走原生 value setter + `input`/`change`；
-  - `set_value`：input/textarea 使用原生 setter，select 设值，contenteditable 设文本，并派发事件；
-  - `scroll`：对可滚动元素或窗口按 `direction`/`amount`（50px × amount）`scrollBy`。
+  - `click`：`element.click()`（仅左键单击；重复/非左键在路由层拒绝）；
+  - `invoke`：`action.pattern` 为空/`invoke`/`click` 时 click；`focus`、`select`、`toggle`、`expand_collapse`、`scroll_into_view` 按 DOM 语义执行；不再接受 `set_value`（必须用独立动作）；
+  - `set_value`：input/textarea 使用原生 setter，select 只有在匹配到 value/text 的 option 时才写入（否则 `unsupported`，不清空），contenteditable 设文本并派发 `input`+`change`；
+  - `scroll`：优先滚动元素自身或最近的滚动祖先，找不到滚动容器时才 `window.scrollBy`；按 `direction`/`amount`（50px × amount）滚动。
 - **不**截图、不 OCR、不使用坐标、不写剪贴板、不调用 `Page.captureScreenshot`。
 - 密码输入框只返回 `sensitive=true`，不返回值/文本；错误与回执不含 `text`。
-- 超时/连接断开：若动作 evaluation 已发出，按 `delivery_uncertain` 处理，不重试、不回退；`cdp_unavailable` 用于动作前无法连接/frame 不可用/协议失败。
+- 超时/连接断开/表达式已发送后的协议或解析失败：按 `delivery_uncertain` 处理，不重试、不回退。表达式未发送（例如 ref 所属 frame 已不存在、无法建立独立 world）→ `element_missing`；动作前无法连接调试端点 → `cdp_unavailable`。
 - CDP 只覆盖网页 DOM：文件对话框、原生弹窗、浏览器 chrome 仍由 `docs/cu-cdp-provider.md` 的 limitations 说明，需回退像素 + 键鼠/宏。
 
 ## 4. 错误分类与 Profile 回退
@@ -101,20 +102,22 @@
 - 仅 `backend:"auto"` 且 **未跨过注入点**（`delivery=not_delivered`）的失败，且 `category` 在 pin 的 `fallback.on` 中，才尝试下一个后端。
 - 回退链：`fallback.act`（若声明）；未声明时取 pin 的 `act` 链中 primary 之后的后端。只保留当前动作可表达的后端：
   - UIA/CDP ref 动作只能回退到能表达它的后端；`set_value`/`invoke` 不会回退成键鼠；
-  - `click`/`scroll`（以及契约允许的 ref `type_text`）可在 ref 有可靠 bounds 时回退到 `desk_input`，使用快照 bounds 换算坐标，不猜坐标；
+  - `click`/`scroll` 可在 ref 有可靠 bounds 时回退到 `desk_input`，使用快照 bounds 换算坐标，不猜坐标；
+  - **`element_missing`（ref 元素缺失/identity 变化）禁止回退到 `desk_input`**：元素已经变化，旧 bounds 可能指向别的控件；必须重新 `observe`；
   - `desk_macro` 只表达 `macro` 动作。
 - **禁止回退**：已投递（`delivered_verified`/`delivered_unverified`）、`delivery_uncertain`（含超时/取消后无法判断）、`verification_failed`、停止/用户接管、权限/前台拒绝、Profile/版本/快照/generation/stale ref 等注入前校验失败。
-- 回退尝试写入最终回执的 `detail.attempts[]`（仅 `backend`/`code`/`category`/`provider`，不含参数或文本）。最终回执只来自真正结束链路的尝试。
+- 回退尝试写入最终回执的 `detail.attempts[]`（仅 `backend`/`code`/`category`/`provider`，不含参数或文本）；若链路最终以注入前 4xx/5xx 结束，同一数组放在 `error.details.attempts`。最终回执只来自真正结束链路的尝试。
+- `fallback.observe` 仍参与 Profile 校验/pin，但本切片**不执行自动 re-observe**：快照/元素失效时 caller 必须显式重新 `observe`；`element_missing` 不会用旧快照坐标回退。
 - 同一 `idempotency_key` 重放返回缓存回执，不会重复执行任一后端；首次执行若已投递，后续不再回退/重试。
 
 ## 5. 结果、before/after 与验证
 
 - 语义动作同样返回 `backend`、`target.ref`、`before`/`after`、`verification`、`effect`、`delivery`、`retryable`、`elapsed_ms`、`error` 与 `detail.provider/pattern/frame_id/sensitive`。
-- 语义动作**不抢焦点**：只校验目标窗口仍存在且几何/DPI/scale 未变；`constraints.foregroundOnly=true` 时要求前台。回退到 `desk_input` 时按既有前台/激活规则处理。
+- 语义动作**不抢焦点**：只校验目标窗口仍存在且几何/DPI/scale 未变；`constraints.foregroundOnly=true` 时要求前台。回退到 `desk_input` 时按既有前台/激活规则处理；`desk_input` 的 before 帧在 `prepareForeground`/激活**之后**捕获，避免 Desk 自己的激活满足 `pixel_changed`。
 - `expectation` 支持既有的 `pixel_changed`/`window_changed`；失败返回 `verification_failed`、`delivery_uncertain`，不回退。
 - UIA/CDP 动作没有键鼠按住状态；`detail.released=true`。回退到 `desk_input` 时仍调用 `ReleaseAll()` 并在回执标记。
 
 ## 6. 测试与未完成
 
-- 单测/集成测试：fake UIA tree + fake Pattern source（覆盖 invoke/click/set_value/scroll、missing/unsupported/blocked、敏感文本不泄漏、stale generation/ref 零动作、stop/takeover/cancel、回退与不回退、幂等重放）；fake CDP HTTP/WS 端点（覆盖 click/set_value/unsupported/missing、cdp_unavailable 回退、幂等、无截图）；CLI `act.ax.click`→`click`、`act.ax.set_text`→`set_value`、`act.ax.perform`→`invoke(pattern)`；Windows-only COM slot/IID 常量测试。
+- 单测/集成测试：fake UIA tree + fake Pattern access（覆盖 invoke/click/set_value/scroll/expand_collapse、精确注入标志、ScrollAmount 枚举、missing/unsupported/blocked、敏感文本不泄漏、stale generation/ref 零动作、stop/takeover/cancel、回退与不回退、fallback.act 尾部、未声明 category、timeout 不回退、abort 保留 attempts、幂等重放）；fake CDP HTTP/WS 端点（覆盖 click/set_value/unsupported/disabled/missing、cdp_unavailable 回退、malformed result possibly-injected、幂等、无截图）；真实 Node fake DOM 执行 action script（ordinal/identity/sensitive/select/contenteditable/scroll ancestor/disabled）；CLI `act.ax.click`→`click`、`act.ax.set_text`→`set_value`、`act.ax.perform`→`invoke(pattern)`；Windows-only COM slot/IID 常量、`walkToNth` 与 ARM64 GUID word packing 测试；`GOOS=windows GOARCH=arm64` 编译验证。
 - 不启动真实 Windows 桌面应用、不做 UAC/管理员/真实键鼠注入；真实记事本/Office（5.3）与 Chrome/Edge（5.1）验收仍未完成，不能声称已实机验证。

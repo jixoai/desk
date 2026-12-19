@@ -122,6 +122,21 @@ func TestUIAPatternRequiresUIAObservation(t *testing.T) {
 	}
 }
 
+func TestCDPActionsRequireCDPObservation(t *testing.T) {
+	invalid := documentJSON("[" + appJSON(`{"observe":["pixel"],"act":["cdp","desk_input"]}`) + "]")
+	if _, err := ParseDocument([]byte(invalid)); err == nil {
+		t.Fatal("cdp act without cdp observation must be rejected")
+	}
+	invalidFallback := documentJSON("[" + appJSON(`{"observe":["pixel"],"act":["desk_input"],"fallback":{"on":["cdp_unavailable"],"act":["cdp"]}}`) + "]")
+	if _, err := ParseDocument([]byte(invalidFallback)); err == nil {
+		t.Fatal("fallback cdp without cdp observation must be rejected")
+	}
+	valid := documentJSON("[" + appJSON(`{"observe":["cdp"],"act":["cdp","desk_input"],"fallback":{"on":["cdp_unavailable"],"act":["desk_input"]}}`) + "]")
+	if _, err := ParseDocument([]byte(valid)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFallbackCannotEnableUIAWithoutObservation(t *testing.T) {
 	invalid := documentJSON("[" + appJSON(`{"fallback":{"on":["element_missing"],"act":["uia_pattern"]}}`) + "]")
 	if _, err := ParseDocument([]byte(invalid)); err == nil {

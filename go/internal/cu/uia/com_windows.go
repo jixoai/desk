@@ -114,13 +114,6 @@ const (
 	sFalse                 = 1
 )
 
-type guid struct {
-	Data1 uint32
-	Data2 uint16
-	Data3 uint16
-	Data4 [8]byte
-}
-
 var clsidCUIAutomation = guid{
 	Data1: 0xff48dba4, Data2: 0x60ef, Data3: 0x4201,
 	Data4: [8]byte{0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e},
@@ -162,20 +155,6 @@ var (
 		Data1: 0xb17d6187, Data2: 0x0907, Data3: 0x464b,
 		Data4: [8]byte{0xa1, 0x68, 0x0e, 0xf1, 0x7a, 0x15, 0x72, 0xb1},
 	}
-)
-
-// UIA ScrollAmount values.
-const (
-	scrollAmountLargeDecrement = 1
-	scrollAmountSmallDecrement = 2
-	scrollAmountLargeIncrement = 4
-	scrollAmountSmallIncrement = 5
-)
-
-// UIA ExpandCollapseState values.
-const (
-	expandCollapseStateCollapsed = 0
-	expandCollapseStateExpanded  = 1
 )
 
 type rect32 struct {
@@ -566,10 +545,10 @@ func (p pattern) release() {
 // pattern is ErrNotSupported, not a generic protocol error.
 func (e element) pattern(iid *guid) (pattern, error) {
 	var out unsafe.Pointer
-	ret := comCall(e.p, elementGetCurrentPatternSlot, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
+	ret := callGetCurrentPattern(e.p, iid, &out)
 	if failed(ret) || out == nil {
 		hr := hresult(ret)
-		if uint32(hr) == uiaEnotSupported || errors.Is(mapHRESULT(hr), ErrNoTarget) {
+		if uint32(hr) == uiaEnotSupported {
 			return pattern{}, fmt.Errorf("%w: pattern is not available (0x%08x)", ErrNotSupported, uint32(hr))
 		}
 		return pattern{}, mapHRESULT(hr)

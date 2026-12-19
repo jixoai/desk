@@ -36,6 +36,7 @@ type fakeCDP struct {
 	redirectList   string
 	rawList        []byte
 	actionOutcomes map[string]map[string]any
+	actionRaws     map[string]json.RawMessage
 	versionHits    int
 	listHits       int
 	wsHits         int
@@ -58,6 +59,7 @@ func newFakeCDP(t *testing.T, frameTree frameTree, evals map[string]evalResult) 
 		focused:        map[string]bool{},
 		errorMethods:   map[string]string{},
 		actionOutcomes: map[string]map[string]any{},
+		actionRaws:     map[string]json.RawMessage{},
 	}
 	fake.tabs = []targetInfo{{
 		ID: "tab-1", Title: "Example App", URL: "https://example.com/app", Type: "page",
@@ -199,6 +201,12 @@ func (f *fakeCDP) setActionOutcome(frameID string, outcome map[string]any) {
 	f.mu.Unlock()
 }
 
+func (f *fakeCDP) setActionRaw(frameID string, raw json.RawMessage) {
+	f.mu.Lock()
+	f.actionRaws[frameID] = raw
+	f.mu.Unlock()
+}
+
 func (f *fakeCDP) counts() (version, list, ws int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -288,8 +296,13 @@ func (f *fakeCDP) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			frameID := f.contexts[params.ContextID]
 			eval := evals[frameID]
 			action := f.actionOutcomes[frameID]
+			actionRaw := f.actionRaws[frameID]
 			f.mu.Unlock()
 			if strings.Contains(params.Expression, "DESK_CU_ACTION") {
+				if actionRaw != nil {
+					result = map[string]any{"result": map[string]any{"type": "object", "value": actionRaw}}
+					break
+				}
 				result = map[string]any{"result": map[string]any{"type": "object", "value": action}}
 				break
 			}
@@ -891,6 +904,56 @@ func TestExecuteRejectsNonLoopbackWebSocketAndMissingFrame(t *testing.T) {
 	}
 }
 
+func TestExecuteMalformedResultIsPossiblyInjected(t *testing.T) {
+	fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+	fake.setActionRaw("F-main", json.RawMessage(`"not-an-object"`))
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := provider.Execute(context.Background(), ActionRequest{
+		Handle:   Handle{Endpoint: fake.endpoint(), TargetID: "tab-1", WebSocketURL: fake.wsBase + "/devtools/page/tab-1"},
+		FrameID:  "F-main",
+		Ref:      "snap:e1",
+		Action:   "click",
+		Expected: ActionIdentity{Role: "button", Name: "Submit"},
+	})
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("err = %v", err)
+	}
+	if result == nil || !result.Injected {
+		t.Fatalf("malformed result must be possibly injected: %+v", result)
+	}
+}
+
+func TestExecuteDisabledAndReadonlyAreUnsupported(t *testing.T) {
+	for _, reason := range []string{"disabled", "readonly"} {
+		t.Run(reason, func(t *testing.T) {
+			fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+			fake.setActionOutcome("F-main", map[string]any{
+				"found": true, "matched": true, "injected": false, "ok": false, "reason": reason,
+			})
+			provider, err := New(Config{Endpoint: fake.endpoint()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := provider.Execute(context.Background(), ActionRequest{
+				Handle:   Handle{Endpoint: fake.endpoint(), TargetID: "tab-1", WebSocketURL: fake.wsBase + "/devtools/page/tab-1"},
+				FrameID:  "F-main",
+				Ref:      "snap:e1",
+				Action:   "click",
+				Expected: ActionIdentity{Role: "button", Name: "Submit"},
+			})
+			if !errors.Is(err, ErrNotSupported) {
+				t.Fatalf("err = %v", err)
+			}
+			if result == nil || result.Injected {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
 func TestActionScriptEmbedsTextSafelyAndMarksItself(t *testing.T) {
 	script := buildActionScript(ActionRequest{
 		Ordinal:  3,
@@ -903,6 +966,53 @@ func TestActionScriptEmbedsTextSafelyAndMarksItself(t *testing.T) {
 	}
 	if !strings.Contains(script, `"a\"b"`) {
 		t.Fatalf("text was not JSON-escaped: %s", script)
+	}
+}
+
+func TestObservePreservesOrdinalAfterDroppedElement(t *testing.T) {
+	evals := map[string]evalResult{
+		"F-main": {
+			Title: "Example App",
+			URL:   "https://example.com/app",
+			Metrics: evalMetrics{
+				ScreenX: 0, ScreenY: 0, OuterWidth: 400, OuterHeight: 320,
+				InnerWidth: 400, InnerHeight: 300, DevicePixelRatio: 1,
+			},
+			Elements: []evalElement{
+				{Role: "button", Name: "Save", Rect: evalRect{X: -5000, Y: 10, Width: 100, Height: 20}},
+				{Role: "button", Name: "Save", Rect: evalRect{X: 20, Y: 20, Width: 100, Height: 20}},
+			},
+		},
+	}
+	// Only the main frame is returned.
+	tree := frameTree{Frame: frameNode{ID: "F-main", LoaderID: "L1", URL: "https://example.com/app", Name: "main"}}
+	fake := newFakeCDP(t, tree, evals)
+	provider, err := New(Config{Endpoint: fake.endpoint()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := provider.Observe(context.Background(), Request{
+		SnapshotID: "snap_ord", CaptureX: 0, CaptureY: 0, CaptureW: 400, CaptureH: 300, MaxNodes: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Elements) != 1 {
+		t.Fatalf("elements = %+v", snapshot.Elements)
+	}
+	element := snapshot.Elements[0]
+	if element.Ordinal != 1 {
+		t.Fatalf("ordinal = %d, want the original visible-DOM index 1", element.Ordinal)
+	}
+	if element.Ref != "snap_ord:e1" || element.Role != "button" || element.Name != "Save" {
+		t.Fatalf("element = %+v", element)
+	}
+	if snapshot.Complete {
+		t.Fatal("dropping a visible element must not report complete=true")
+	}
+	script := buildActionScript(ActionRequest{Ordinal: element.Ordinal, Action: "click", Expected: ActionIdentity{Role: element.Role, Name: element.Name}})
+	if !strings.Contains(script, "var ORDINAL = 1;") {
+		t.Fatalf("action script did not use the preserved ordinal: %s", script)
 	}
 }
 

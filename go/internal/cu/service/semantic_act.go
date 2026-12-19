@@ -93,7 +93,7 @@ func semanticElementForRef(record *snapshotRecord, ref string) (*semanticRefElem
 			}
 			for _, element := range part.CDP.Elements {
 				if element.Ref == ref {
-					return cdpSemanticElement(part, element), nil
+					return cdpSemanticElement(element), nil
 				}
 			}
 		}
@@ -101,17 +101,7 @@ func semanticElementForRef(record *snapshotRecord, ref string) (*semanticRefElem
 	return nil, staleSnapshot("stale_ref")
 }
 
-func cdpSemanticElement(part semanticPart, element cdp.Element) *semanticRefElement {
-	// The CDP ordinal must be frame-local to match the per-frame action script.
-	ordinal := 0
-	for _, candidate := range part.CDP.Elements {
-		if candidate.Ref == element.Ref {
-			break
-		}
-		if candidate.FrameID == element.FrameID {
-			ordinal++
-		}
-	}
+func cdpSemanticElement(element cdp.Element) *semanticRefElement {
 	return &semanticRefElement{
 		Provider:  profile.ObserveCDP,
 		Ref:       element.Ref,
@@ -120,7 +110,10 @@ func cdpSemanticElement(part semanticPart, element cdp.Element) *semanticRefElem
 		FrameID:   element.FrameID,
 		Bounds:    normalizedFromCDP(element.Bounds),
 		Sensitive: hasState(element.States, "sensitive"),
-		Ordinal:   ordinal,
+		// The provider preserves the original visible-DOM ordinal even when an
+		// earlier element was dropped from the snapshot, so the action script
+		// cannot drift to a different element.
+		Ordinal: element.Ordinal,
 	}
 }
 
@@ -293,14 +286,16 @@ func backendCanExpress(record *snapshotRecord, pinned profile.PinnedProfile, bac
 		case profile.ActUIAPattern:
 			return refProvider == profile.ObserveUIA &&
 				containsString(pinned.Observe, profile.ObserveUIA) &&
-				semanticActionSupported(action.Type, true)
+				semanticActionSupported(action.Type) &&
+				semanticClickSupported(action)
 		case profile.ActCDP:
 			return refProvider == profile.ObserveCDP &&
 				containsString(pinned.Observe, profile.ObserveCDP) &&
-				semanticActionSupported(action.Type, false)
+				semanticActionSupported(action.Type) &&
+				semanticClickSupported(action)
 		case profile.ActDeskInput:
 			switch action.Type {
-			case "click", "scroll", "type_text":
+			case "click", "scroll":
 			default:
 				return false
 			}
@@ -329,13 +324,31 @@ func backendCanExpress(record *snapshotRecord, pinned profile.PinnedProfile, bac
 // Keyboard text on a ref deliberately stays structured-unsupported: the UIA
 // backend does not inject keyboard input and the CDP backend does not pretend
 // that a DOM value edit is keyboard typing.
-func semanticActionSupported(actionType string, uiaBackend bool) bool {
+func semanticActionSupported(actionType string) bool {
 	switch actionType {
 	case "click", "invoke", "set_value", "scroll":
 		return true
 	default:
 		return false
 	}
+}
+
+// semanticClickSupported enforces the pointer-click contract on a semantic
+// backend: only a left single click can be represented as Invoke/DOM click.
+// Right/middle and repeated clicks must not silently degrade to a left single
+// click, so they stay structured-unsupported (a caller can use desk_input for
+// coordinate-based pointer actions).
+func semanticClickSupported(action *actAction) bool {
+	if action.Type != "click" {
+		return true
+	}
+	if action.Button != "" && action.Button != "left" {
+		return false
+	}
+	if action.ClickCount != nil && *action.ClickCount != 1 {
+		return false
+	}
+	return true
 }
 
 func (s *Server) fallbackAllowed(pinned profile.PinnedProfile, category string) bool {
@@ -350,23 +363,44 @@ func (s *Server) fallbackAllowed(pinned profile.PinnedProfile, category string) 
 	return false
 }
 
+// fallbackTargetAllowed refuses to reinterpret a changed/missing ref as a
+// coordinate click on the old snapshot bounds. An element_missing ref requires a
+// fresh observe; falling through to desk_input could click whatever now occupies
+// those coordinates.
+func fallbackTargetAllowed(category string, next actionCandidate, action *actAction) bool {
+	if category == "element_missing" && next.Backend == profile.ActDeskInput &&
+		action.Target != nil && action.Target.Kind == "ref" {
+		return false
+	}
+	return true
+}
+
 // executeCandidates runs the primary backend and, only for a pre-injection
 // failure whose category the Profile declares, the next expressible backend.
 // A delivered or uncertain attempt is never retried.
 func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, pinned profile.PinnedProfile, candidates []actionCandidate, action *actAction, state *actionState, includeFrames bool) *actExecution {
 	started := s.now()
-	beforePixels, beforeBounds, captureErr := s.capturePixels(record.CaptureBounds)
-	before := map[string]any{
-		"snapshot_id":      record.ID,
-		"snapshot_version": record.Version,
-		"frame":            nil,
+	var (
+		beforePixels []byte
+		beforeBounds desktop.Rect
+		captureErr   error
+		before       map[string]any
+	)
+	captureBefore := func() {
+		beforePixels, beforeBounds, captureErr = s.capturePixels(record.CaptureBounds)
+		before = map[string]any{
+			"snapshot_id":      record.ID,
+			"snapshot_version": record.Version,
+			"frame":            nil,
+		}
+		if includeFrames && record.Frame != nil && record.Frame.Mode == "file" {
+			before["frame"] = record.Frame.wire()
+		}
+		if captureErr != nil {
+			captureErr = fmt.Errorf("before capture: %w", captureErr)
+		}
 	}
-	if includeFrames && record.Frame != nil && record.Frame.Mode == "file" {
-		before["frame"] = record.Frame.wire()
-	}
-	if captureErr != nil {
-		captureErr = fmt.Errorf("before capture: %w", captureErr)
-	}
+	captureBefore()
 
 	attempts := make([]map[string]any, 0, len(candidates)-1)
 	var plan *actionPlan
@@ -408,11 +442,21 @@ func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, 
 		return &actExecution{receipt: receipt}
 	}
 
+	canFallback := func(category string, index int) bool {
+		return index+1 < len(candidates) &&
+			s.fallbackAllowed(pinned, category) &&
+			fallbackTargetAllowed(category, candidates[index+1], action)
+	}
+	finishAbort := func(failure *apiError) *actExecution {
+		attachAttemptsToError(failure, attempts)
+		return &actExecution{abort: failure}
+	}
+
 	for index, candidate := range candidates {
 		lastBackend = candidate.Backend
 		lastProvider = candidate.Provider
 		if reason := actionCancellationReason(ctx, state); reason != "" {
-			return finishCancelled(reason, state.injectedValue(), true, nil)
+			return finishCancelled(reason, state.injectedValue(), state.releasedValue(), nil)
 		}
 
 		switch candidate.Backend {
@@ -423,8 +467,16 @@ func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, 
 				if attempt.injected {
 					state.markInjected()
 				}
-				state.markReleased()
-				return finishCancelled(reason, attempt.injected, true, nil)
+				released := false
+				var releaseErr error
+				if s.input.Available() {
+					releaseErr = s.input.ReleaseAll()
+					if releaseErr == nil {
+						state.markReleased()
+						released = true
+					}
+				}
+				return finishCancelled(reason, attempt.injected, released, releaseErr)
 			}
 			if attempt.apiErr == nil {
 				return finishSuccess()
@@ -446,7 +498,7 @@ func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, 
 				return &actExecution{receipt: receipt}
 			}
 			category := macroCategory(attempt.apiErr.Code, attempt.apiErr)
-			if s.fallbackAllowed(pinned, category) && index+1 < len(candidates) {
+			if canFallback(category, index) {
 				attempts = append(attempts, attemptSummary(candidate, attempt.apiErr))
 				continue
 			}
@@ -459,46 +511,50 @@ func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, 
 				return &actExecution{receipt: receipt}
 			}
 			state.markReleased()
-			return &actExecution{abort: attempt.apiErr}
+			return finishAbort(attempt.apiErr)
 
 		case profile.ActDeskInput:
 			if !s.input.Available() {
 				failure := backendUnavailable("desk_input", "desk input is not available on this platform", errors.New("unsupported"))
-				if s.fallbackAllowed(pinned, "unsupported") && index+1 < len(candidates) {
+				if canFallback("unsupported", index) {
 					attempts = append(attempts, attemptSummary(candidate, failure))
 					continue
 				}
-				return &actExecution{abort: failure}
+				return finishAbort(failure)
 			}
 			nextPlan, failure := planAction(record, action)
 			if failure != nil {
-				if s.fallbackAllowed(pinned, macroCategory(failure.Code, failure)) && index+1 < len(candidates) {
+				if canFallback(macroCategory(failure.Code, failure), index) {
 					attempts = append(attempts, attemptSummary(candidate, failure))
 					continue
 				}
-				return &actExecution{abort: failure}
+				return finishAbort(failure)
 			}
 			activated, failure := s.prepareForeground(record, pinned, action)
 			if failure != nil {
-				if s.fallbackAllowed(pinned, macroCategory(failure.Code, failure)) && index+1 < len(candidates) {
+				if canFallback(macroCategory(failure.Code, failure), index) {
 					attempts = append(attempts, attemptSummary(candidate, failure))
 					continue
 				}
-				return &actExecution{abort: failure}
+				return finishAbort(failure)
 			}
 			nextPlan.windowActivated = activated
 			plan = nextPlan
+			// Activation itself changes pixels. Capture the before frame only
+			// after prepareForeground so a pixel_changed expectation cannot be
+			// satisfied by Desk's own window activation.
+			captureBefore()
 			if reason := actionCancellationReason(ctx, state); reason != "" {
-				return finishCancelled(reason, false, true, nil)
+				return finishCancelled(reason, false, state.releasedValue(), nil)
 			}
 			if action.Type == "type_text" || action.Type == "press" || action.Type == "hotkey" {
 				if !s.desktop.IsForeground(record.Target.ID) {
 					failure := inputDeniedForeground("the target window must remain foreground for keyboard input")
-					if s.fallbackAllowed(pinned, "input_denied") && index+1 < len(candidates) {
+					if canFallback("input_denied", index) {
 						attempts = append(attempts, attemptSummary(candidate, failure))
 						continue
 					}
-					return &actExecution{abort: failure}
+					return finishAbort(failure)
 				}
 			}
 			injected, actionErr := s.injectDeskAction(ctx, record, action, plan)
@@ -522,11 +578,11 @@ func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, 
 						failure = internalError("the action failed before injection")
 					}
 				}
-				if s.fallbackAllowed(pinned, macroCategory(failure.Code, failure)) && index+1 < len(candidates) {
+				if canFallback(macroCategory(failure.Code, failure), index) {
 					attempts = append(attempts, attemptSummary(candidate, failure))
 					continue
 				}
-				return &actExecution{abort: failure}
+				return finishAbort(failure)
 			}
 			afterPixels, afterBounds, afterCaptureErr := s.capturePixels(record.CaptureBounds)
 			after := s.storeAfter(record, pinned, afterPixels, afterBounds, afterCaptureErr, includeFrames)
@@ -540,10 +596,10 @@ func (s *Server) executeCandidates(ctx context.Context, record *snapshotRecord, 
 			return &actExecution{receipt: receipt}
 
 		default:
-			return &actExecution{abort: unsupportedCapability("the backend is not implemented", backendProvider(candidate.Backend))}
+			return finishAbort(unsupportedCapability("the backend is not implemented", backendProvider(candidate.Backend)))
 		}
 	}
-	return &actExecution{abort: internalError("no action backend was attempted")}
+	return finishAbort(internalError("no action backend was attempted"))
 }
 
 // semanticAttempt is the outcome of one UIA/CDP backend call before delivery
@@ -563,7 +619,6 @@ func (s *Server) executeSemanticAttempt(ctx context.Context, record *snapshotRec
 	}
 	plan.sensitive = element.Sensitive
 	plan.frameID = element.FrameID
-	plan.elementIndex = element.Index
 	if element.Bounds != nil {
 		if rect, rectFailure := resolveRect(record.CaptureBounds, "normalized_0_1", element.Bounds.X, element.Bounds.Y, element.Bounds.W, element.Bounds.H); rectFailure == nil {
 			plan.resolved = &rect
@@ -796,6 +851,18 @@ func attachAttempts(receipt map[string]any, attempts []map[string]any) {
 		receipt["detail"] = detail
 	}
 	detail["attempts"] = attempts
+}
+
+// attachAttemptsToError keeps prior backend attempts visible when a pre-injection
+// abort is returned as a 4xx/5xx envelope (which has no receipt.detail).
+func attachAttemptsToError(failure *apiError, attempts []map[string]any) {
+	if failure == nil || len(attempts) == 0 {
+		return
+	}
+	if failure.Details == nil {
+		failure.Details = map[string]any{}
+	}
+	failure.Details["attempts"] = attempts
 }
 
 // actionState accessors used by the fallback loop.

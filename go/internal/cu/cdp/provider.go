@@ -146,7 +146,10 @@ func (p *Provider) Execute(ctx context.Context, req ActionRequest) (*ActionResul
 	var outcome actionOutcome
 	if len(value) > 0 && string(value) != "null" {
 		if err := json.Unmarshal(value, &outcome); err != nil {
-			return nil, fmt.Errorf("%w: action result is invalid: %v", ErrProtocol, err)
+			// The expression was sent and may already have mutated the DOM; a
+			// malformed result must not be reported as a clean pre-action failure.
+			return &ActionResult{Backend: "cdp", Pattern: req.Pattern, Injected: true, Detail: map[string]any{"frame_id": req.FrameID}},
+				fmt.Errorf("%w: action result is invalid: %v", ErrProtocol, err)
 		}
 	}
 	if !outcome.Found || !outcome.Matched {
@@ -160,9 +163,9 @@ func (p *Provider) Execute(ctx context.Context, req ActionRequest) (*ActionResul
 			Sensitive: outcome.Sensitive,
 		}
 		switch outcome.Reason {
-		case "unsupported":
-			return partial, fmt.Errorf("%w: the element cannot express %q", ErrNotSupported, req.Action)
-		case "element_missing", "element_changed", "disabled", "readonly":
+		case "unsupported", "disabled", "readonly":
+			return partial, fmt.Errorf("%w: the element cannot express %q (%s)", ErrNotSupported, req.Action, outcome.Reason)
+		case "element_missing", "element_changed":
 			return partial, fmt.Errorf("%w: %s", ErrNoTarget, outcome.Reason)
 		default:
 			return partial, fmt.Errorf("%w: the DOM action failed (%s)", ErrProtocol, outcome.Reason)
@@ -406,6 +409,10 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 			if !frameLocal {
 				normalized, ok := normalizeBounds(raw.Rect, eval.Metrics, req)
 				if !ok {
+					// The element is still part of the visible DOM walk; dropping it
+					// must not silently mark the snapshot complete, and later refs
+					// keep their original ordinal (below).
+					snapshot.Complete = false
 					continue
 				}
 				bounds = &normalized
@@ -436,6 +443,7 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 				States:  states,
 				Actions: dedupeActions(raw.Actions),
 				Scroll:  elementScroll(raw.Scroll),
+				Ordinal: elementIndex,
 			}
 			if elementIndex == eval.FocusIndex {
 				snapshot.Focus = &Focus{Ref: element.Ref, FrameID: frame.FrameID, Bounds: bounds}

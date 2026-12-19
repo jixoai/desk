@@ -1,11 +1,13 @@
-// Package uia implements the read-only Windows UI Automation observation
-// provider. It never injects input, never invokes UIA patterns, never
-// subscribes to UIA events, never probes the desktop root and never scans
-// applications whose Profile did not explicitly enable "uia".
+// Package uia implements the Windows UI Automation semantic provider. The
+// observation path is read-only: it never invokes UIA patterns, never subscribes
+// to UIA events, never probes the desktop root and never scans applications
+// whose Profile did not explicitly enable "uia". The optional ActionSource write
+// path (task 4.3) executes Patterns only when the pinned Profile act chain
+// explicitly contains "uia_pattern" and never injects keyboard/mouse input.
 //
 // Observation is gated by the matched App Capability Profile: nothing in this
-// package touches COM until Provider.Observe is called, and the service only
-// calls it when the Profile observe chain contains "uia".
+// package touches COM until Provider.Observe or Provider.Execute is called, and
+// the service only calls them when the Profile enables the matching capability.
 package uia
 
 import (
