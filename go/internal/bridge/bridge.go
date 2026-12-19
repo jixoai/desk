@@ -76,6 +76,14 @@ const (
 	offerLimit = 1 << 20
 	// watchGrantTTL outlives a probe comfortably; it is re-minted on every reconnect.
 	watchGrantTTL = 10 * time.Minute
+	// inputSendTimeout bounds one DataChannel record write to the loopback engine.
+	// Releasing ownership waits for an in-flight write before clearing the claim, so
+	// this timeout must stay below the 3s remote lease.
+	inputSendTimeout = time.Second
+	// remoteHeartbeatBatchTimeout caps one parallel renewal round. It is shorter
+	// than the 3s lease so a stuck session cannot delay every other session's
+	// renewal past expiry.
+	remoteHeartbeatBatchTimeout = 2 * time.Second
 )
 
 //go:embed viewer.html
@@ -119,7 +127,8 @@ type Options struct {
 	// StateDir is the desk state root shared with desk-cu (for example
 	// ~/.local/state/fde2e-desk, not the cu/ subtree). The remote input claim is
 	// written to <StateDir>/cu/remote-viewer.json. Empty falls back to
-	// cudirs.StateDir(), matching the layout used by existing invocations.
+	// DESK_CU_STATE_DIR and then cudirs.StateDir(), matching the precedence used
+	// by desk-rtc's CLI and by desk-cu.
 	StateDir string
 }
 
@@ -176,7 +185,11 @@ type Server struct {
 	remote          remoteClaimStore
 	heartbeatOnce   sync.Once
 	heartbeatStop   chan struct{}
+	heartbeatWake   chan struct{}
 	heartbeatClosed sync.Once
+	// remoteHeartbeatTimeout overrides remoteHeartbeatBatchTimeout in tests. Zero
+	// uses the production bound.
+	remoteHeartbeatTimeout time.Duration
 }
 
 // New builds a bridge server.
@@ -242,6 +255,7 @@ func New(opts Options) *Server {
 		sessions:      make(map[string]*Session),
 		remote:        remote,
 		heartbeatStop: make(chan struct{}),
+		heartbeatWake: make(chan struct{}, 1),
 	}
 }
 
@@ -351,6 +365,11 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
+	// Start the renewal loop before the first claim so the 3s lease is already
+	// being renewed while the claim write and engine switch are in flight. The
+	// wake after a successful claim renews immediately instead of waiting for
+	// the next tick.
+	s.ensureRemoteHeartbeat()
 	if err := session.claimRemoteInput(s.remote); err != nil {
 		switch {
 		case errors.Is(err, errSessionClosed):
@@ -362,7 +381,7 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.ensureRemoteHeartbeat()
+	s.wakeRemoteHeartbeat()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -966,6 +985,13 @@ type Session struct {
 	eventsDC      *webrtc.DataChannel
 	clipboardDC   *webrtc.DataChannel
 	engineConn    *engine.Client
+	// engineConnInput reports whether engineConn was dialed with TakeInput.
+	// Guarded by mu. Forwarding requires both wantInput and this flag, so a
+	// spectator connection installed during a claim cannot absorb records.
+	engineConnInput bool
+	// inputSendMu serializes DataChannel forwarding with the ownership flip in
+	// releaseInput. It is never held while remoteMu is taken.
+	inputSendMu   sync.Mutex
 	clipboardMu   sync.Mutex
 	lastClipboard string
 	hasClipboard  bool
@@ -1095,6 +1121,15 @@ func (s *Server) ensureRemoteHeartbeat() {
 	})
 }
 
+// wakeRemoteHeartbeat asks the loop to renew now. It never blocks: one pending
+// wake is enough, and a full channel already guarantees a renewal.
+func (s *Server) wakeRemoteHeartbeat() {
+	select {
+	case s.heartbeatWake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Server) remoteHeartbeatLoop() {
 	ticker := time.NewTicker(remotestate.DefaultHeartbeatInterval)
 	defer ticker.Stop()
@@ -1102,12 +1137,23 @@ func (s *Server) remoteHeartbeatLoop() {
 		select {
 		case <-s.heartbeatStop:
 			return
+		case <-s.heartbeatWake:
+			s.heartbeatRemoteClaims()
 		case <-ticker.C:
 			s.heartbeatRemoteClaims()
 		}
 	}
 }
 
+// heartbeatRemoteClaims renews every active session in parallel.
+//
+// A single slow store call (cross-process lock, icacls, fsync) must not delay
+// renewals for unrelated sessions, so each target gets its own goroutine. The
+// round waits at most remoteHeartbeatBatchTimeout; any target still pending at
+// that point has its input forwarding disabled immediately (fail closed), and
+// the next round clears its claim. Any store error fails closed inside
+// renewRemoteClaim. The result channel is buffered, so a late goroutine exits
+// without leaking even after the round returns or Close fires.
 func (s *Server) heartbeatRemoteClaims() {
 	s.mu.Lock()
 	targets := make([]*Session, 0, len(s.sessions))
@@ -1120,11 +1166,70 @@ func (s *Server) heartbeatRemoteClaims() {
 		}
 	}
 	s.mu.Unlock()
-	// Every session that might be injecting must prove it still owns a claim.
-	// renewRemoteClaim fails closed on any store error, including write/lock
-	// failures that are not ErrNotOwner.
+	if len(targets) == 0 {
+		return
+	}
+	timeout := s.remoteHeartbeatTimeout
+	if timeout <= 0 {
+		timeout = remoteHeartbeatBatchTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	done := make(chan *Session, len(targets))
 	for _, session := range targets {
-		session.renewRemoteClaim(s.remote)
+		go func(session *Session) {
+			session.renewRemoteClaim(s.remote)
+			done <- session
+		}(session)
+	}
+	pending := make(map[*Session]struct{}, len(targets))
+	for _, session := range targets {
+		pending[session] = struct{}{}
+	}
+	for len(pending) > 0 {
+		select {
+		case session := <-done:
+			delete(pending, session)
+		case <-s.heartbeatStop:
+			// Shutdown wins: the loop must not hold Close past its deadline.
+			s.stopPendingInputForwarding(pending)
+			return
+		case <-timer.C:
+			s.opts.Log.Warn("remote heartbeat round exceeded its deadline",
+				"timeout", timeout, "sessions", len(pending))
+			// The renewal calls cannot be cancelled, but forwarding can be
+			// disabled immediately: those sessions must not keep injecting while
+			// their lease may have lapsed. The next round clears the claim.
+			s.stopPendingInputForwarding(pending)
+			return
+		}
+	}
+}
+
+// stopPendingInputForwarding is the deadline fail-closed path. It flips the
+// DataChannel gate and detaches the input stream for sessions whose renewal did
+// not finish, without waiting for the stuck store call or the release lock.
+// close is asynchronous so one bad connection cannot extend the heartbeat
+// round; the gate is already off, so no record can be forwarded meanwhile.
+func (s *Server) stopPendingInputForwarding(pending map[*Session]struct{}) {
+	for session := range pending {
+		session.stopInputForwarding()
+	}
+}
+
+func (s *Session) stopInputForwarding() {
+	s.mu.Lock()
+	was := s.wantInput
+	s.wantInput = false
+	s.engineConnInput = false
+	var conn *engine.Client
+	if was {
+		conn = s.engineConn
+		s.engineConn = nil
+	}
+	s.mu.Unlock()
+	if was && conn != nil {
+		go conn.CloseNow()
 	}
 }
 
@@ -1191,31 +1296,55 @@ func (s *Session) close() {
 }
 
 // releaseInput gives input ownership up by restarting the engine connection read-only.
+//
+// The input gate is flipped and the input-capable connection detached under mu
+// before anything can block, so no DataChannel callback can forward another
+// record after this point. We then wait for at most one in-flight record write
+// (bounded by inputSendTimeout) and abort the engine stream with CloseNow: the
+// engine client needs no WebSocket closing handshake, whose 5s write + 5s read
+// would otherwise outlive the 3s remote lease.
 func (s *Session) releaseInput() {
 	s.mu.Lock()
 	was := s.wantInput
 	s.wantInput = false
-	conn := s.engineConn
+	var conn *engine.Client
+	if was {
+		// Only an input-owned connection is detached and aborted here. A
+		// view-only release must leave the spectator stream untouched.
+		s.engineConnInput = false
+		conn = s.engineConn
+		s.engineConn = nil
+	}
 	s.mu.Unlock()
 	if !was || conn == nil {
 		return
 	}
-	// Closing the stream ends pump(); its reconnect loop then dials view-only with a grant.
-	conn.Close()
+	// A forwardInput that passed the gate before the flip may still be inside
+	// SendInput; wait for it before aborting the stream. It holds no other lock.
+	s.inputSendMu.Lock()
+	s.inputSendMu.Unlock()
+	conn.CloseNow()
 }
 
 // claimInput switches the engine connection to input ownership by restarting it.
 func (s *Session) claimInput() {
 	s.mu.Lock()
-	already := s.wantInput
+	if s.wantInput {
+		// Idempotent re-claim: keep the already input-capable connection.
+		s.mu.Unlock()
+		return
+	}
 	s.wantInput = true
+	s.engineConnInput = false
 	conn := s.engineConn
+	s.engineConn = nil
 	s.mu.Unlock()
-	if already || conn == nil {
+	if conn == nil {
 		return
 	}
 	// Closing the stream ends pump(); its reconnect loop then dials with TakeInput.
-	conn.Close()
+	// CloseNow avoids a closing handshake while remoteMu is held.
+	conn.CloseNow()
 }
 
 var (
@@ -1257,16 +1386,19 @@ func (s *Session) claimRemoteInput(store remoteClaimStore) error {
 }
 
 // releaseRemoteInput serializes with claim/heartbeat and always turns engine
-// input off before clearing the shared claim. Returning an error means the file
-// could not be cleared; the lease still expires and input is already off.
+// input off before clearing the shared claim. A view-only session owns no
+// claim, so it must not touch the store: closing a spectator must stay a
+// no-op even when the state directory is unavailable. Returning an error means
+// the file could not be cleared; the lease still expires and input is off.
 func (s *Session) releaseRemoteInput() error {
 	s.remoteMu.Lock()
 	defer s.remoteMu.Unlock()
 	s.releaseInput()
 	s.mu.Lock()
+	hadClaim := s.remoteClaimed
 	s.remoteClaimed = false
 	s.mu.Unlock()
-	if s.srv.remote == nil {
+	if !hadClaim || s.srv.remote == nil {
 		return nil
 	}
 	if _, err := s.srv.remote.Release(s.id); err != nil {
@@ -1344,7 +1476,19 @@ func (s *Session) installEngineConn(conn *engine.Client, dialingInput bool) bool
 		return false
 	}
 	s.engineConn = conn
+	s.engineConnInput = dialingInput
 	return true
+}
+
+// detachEngineConn clears the session's pointer to conn, including its input
+// mode flag, so the DataChannel gate stops forwarding immediately.
+func (s *Session) detachEngineConn(conn *engine.Client) {
+	s.mu.Lock()
+	if s.engineConn == conn {
+		s.engineConn = nil
+		s.engineConnInput = false
+	}
+	s.mu.Unlock()
 }
 
 // wait tears the session down once its peer connection ends.
@@ -1354,11 +1498,13 @@ func (s *Session) wait() {
 	// input goes off before the shared claim is cleared.
 	_ = s.releaseRemoteInput()
 	s.mu.Lock()
-	if s.engineConn != nil {
-		s.engineConn.Close()
-		s.engineConn = nil
-	}
+	conn := s.engineConn
+	s.engineConn = nil
+	s.engineConnInput = false
 	s.mu.Unlock()
+	if conn != nil {
+		conn.CloseNow()
+	}
 	_ = s.pc.Close()
 	s.srv.mu.Lock()
 	delete(s.srv.sessions, s.id)
@@ -1369,17 +1515,8 @@ func (s *Session) attachDataChannel(dc *webrtc.DataChannel) {
 	switch dc.Label() {
 	case "input":
 		dc.OnMessage(func(message webrtc.DataChannelMessage) {
-			if len(message.Data) != nsli.InputRecordSize {
-				return
-			}
 			s.touch()
-			s.mu.Lock()
-			conn := s.engineConn
-			s.mu.Unlock()
-			if conn == nil {
-				return
-			}
-			_ = conn.SendInput(s.ctx, message.Data)
+			s.forwardInput(message.Data)
 		})
 		s.mu.Lock()
 		s.inputDC = dc
@@ -1396,6 +1533,33 @@ func (s *Session) attachDataChannel(dc *webrtc.DataChannel) {
 		s.clipboardDC = dc
 		s.mu.Unlock()
 	}
+}
+
+// forwardInput sends one record only while this session both wants input and
+// has an input-capable engine connection installed. The second check after
+// acquiring inputSendMu closes the race with releaseInput: a release flips
+// wantInput and detaches the connection before it waits for in-flight writes,
+// so a stale DataChannel cannot forward records after ownership is dropped.
+func (s *Session) forwardInput(record []byte) {
+	if len(record) != nsli.InputRecordSize {
+		return
+	}
+	s.inputSendMu.Lock()
+	defer s.inputSendMu.Unlock()
+	s.mu.Lock()
+	conn := s.engineConn
+	allowed := s.wantInput && s.engineConnInput
+	s.mu.Unlock()
+	if !allowed || conn == nil {
+		return
+	}
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, inputSendTimeout)
+	defer cancel()
+	_ = conn.SendInput(sendCtx, record)
 }
 
 type clipboardRequest struct {
@@ -1491,9 +1655,10 @@ func (s *Session) requestKeyframe() {
 	s.mu.Unlock()
 
 	// Closing the stream unblocks the pump, which reconnects; the first frame of
-	// a new stream is always a keyframe.
+	// a new stream is always a keyframe. CloseNow avoids a closing handshake on
+	// the hot PLI path.
 	if conn != nil {
-		conn.Close()
+		conn.CloseNow()
 	}
 }
 
@@ -1560,18 +1725,14 @@ func (s *Session) streamLoop() {
 		}
 		backoff = 200 * time.Millisecond
 		if !s.installEngineConn(conn, wantInput) {
-			conn.Close()
+			conn.CloseNow()
 			continue
 		}
 
 		err = s.pump(conn)
 
-		s.mu.Lock()
-		if s.engineConn == conn {
-			s.engineConn = nil
-		}
-		s.mu.Unlock()
-		conn.Close()
+		s.detachEngineConn(conn)
+		conn.CloseNow()
 
 		if s.ctx.Err() != nil {
 			return

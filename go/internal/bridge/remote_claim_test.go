@@ -202,6 +202,7 @@ type controllableRemoteStore struct {
 	claimErr     error
 	heartbeatErr error
 	releaseErr   error
+	releaseCalls int
 	releases     int
 }
 
@@ -248,6 +249,7 @@ func (s *controllableRemoteStore) Heartbeat(sessionID string) (remotestate.Claim
 func (s *controllableRemoteStore) Release(sessionID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.releaseCalls++
 	if s.releaseErr != nil {
 		return false, s.releaseErr
 	}
@@ -459,6 +461,152 @@ func TestViewerRoutesRemainRegistered(t *testing.T) {
 		if recorder.Code != tc.want {
 			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, recorder.Code, tc.want)
 		}
+	}
+}
+
+// TestViewOnlyReleaseAndCloseDoNotTouchStore covers the conditional release:
+// a spectator never wrote a claim, so toggling or tearing it down must not run
+// a store mutation (lock + icacls + fsync) or turn into 503 when the store is
+// unavailable.
+func TestViewOnlyReleaseAndCloseDoNotTouchStore(t *testing.T) {
+	store := &controllableRemoteStore{releaseErr: errors.New("state unavailable")}
+	server := &Server{
+		opts:          Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		sessions:      map[string]*Session{},
+		remote:        store,
+		heartbeatStop: make(chan struct{}),
+	}
+	t.Cleanup(server.Close)
+	session := addRemoteSession(server, "viewer-a")
+
+	if status := remoteRequest("viewer-a", server.handleReleaseInput).Code; status != http.StatusNoContent {
+		t.Fatalf("view-only release = %d, want 204", status)
+	}
+	session.close()
+	store.mu.Lock()
+	calls := store.releaseCalls
+	store.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("view-only release called store.Release %d times", calls)
+	}
+
+	// The same must hold when the store could not be constructed at all.
+	server.remote = nil
+	if status := remoteRequest("viewer-a", server.handleReleaseInput).Code; status != http.StatusNoContent {
+		t.Fatalf("release without a store = %d, want 204", status)
+	}
+}
+
+// barrierRemoteStore proves the heartbeat renews targets concurrently: each
+// Heartbeat waits until two calls have entered, so a sequential loop cannot
+// complete the round before the deadline.
+type barrierRemoteStore struct {
+	mu          sync.Mutex
+	active      int
+	maxActive   int
+	ready       chan struct{}
+	unblock     chan struct{}
+	readyOnce   sync.Once
+	unblockOnce sync.Once
+}
+
+func newBarrierRemoteStore() *barrierRemoteStore {
+	return &barrierRemoteStore{ready: make(chan struct{}), unblock: make(chan struct{})}
+}
+
+func (s *barrierRemoteStore) unblockNow() {
+	s.unblockOnce.Do(func() { close(s.unblock) })
+}
+
+func (s *barrierRemoteStore) Active() (remotestate.Claim, bool, error) {
+	return remotestate.Claim{}, false, nil
+}
+
+func (s *barrierRemoteStore) Claim(sessionID string, _ int) (remotestate.Claim, error) {
+	return remotestate.Claim{SessionID: sessionID}, nil
+}
+
+func (s *barrierRemoteStore) Heartbeat(sessionID string) (remotestate.Claim, error) {
+	s.mu.Lock()
+	s.active++
+	if s.active > s.maxActive {
+		s.maxActive = s.active
+	}
+	if s.active >= 2 {
+		s.readyOnce.Do(func() { close(s.ready) })
+	}
+	s.mu.Unlock()
+	select {
+	case <-s.ready:
+	case <-s.unblock:
+	}
+	s.mu.Lock()
+	s.active--
+	s.mu.Unlock()
+	return remotestate.Claim{SessionID: sessionID}, nil
+}
+
+func (s *barrierRemoteStore) Release(string) (bool, error) { return false, nil }
+
+func TestHeartbeatRenewsSessionsInParallelWithinOneRound(t *testing.T) {
+	store := newBarrierRemoteStore()
+	server, _ := newRemoteBridgeServer(t, nil)
+	server.remote = store
+	server.remoteHeartbeatTimeout = 100 * time.Millisecond
+	// LIFO cleanup: release blocked heartbeats before Server.Close waits on
+	// their remoteMu.
+	t.Cleanup(store.unblockNow)
+	first := addRemoteSession(server, "viewer-a")
+	second := addRemoteSession(server, "viewer-b")
+	setSessionInputState(first, true, true)
+	setSessionInputState(second, true, true)
+
+	started := time.Now()
+	server.heartbeatRemoteClaims()
+	elapsed := time.Since(started)
+
+	store.mu.Lock()
+	maxActive := store.maxActive
+	store.mu.Unlock()
+	if maxActive < 2 {
+		t.Fatalf("heartbeat renewed at most %d session(s) concurrently, want 2", maxActive)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("heartbeat round took %s, want a bounded fast round", elapsed)
+	}
+	for _, session := range []*Session{first, second} {
+		if want, claimed := sessionInputState(session); !want || !claimed {
+			t.Fatalf("successful heartbeat cleared %s: want=%v claimed=%v", session.id, want, claimed)
+		}
+	}
+}
+
+// TestHeartbeatRoundHonoursDeadline keeps the total wait bounded when a store
+// call is stuck, even though each renewal has its own goroutine.
+func TestHeartbeatRoundHonoursDeadline(t *testing.T) {
+	store := newBarrierRemoteStore()
+	server, _ := newRemoteBridgeServer(t, nil)
+	server.remote = store
+	server.remoteHeartbeatTimeout = 50 * time.Millisecond
+	t.Cleanup(store.unblockNow)
+	session := addRemoteSession(server, "viewer-a")
+	setSessionInputState(session, true, true)
+
+	started := time.Now()
+	server.heartbeatRemoteClaims()
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("heartbeat round waited %s for a stuck store", elapsed)
+	}
+	// The deadline must fail closed immediately: forwarding is already off even
+	// though the stuck renewal has not returned.
+	if want, claimed := sessionInputState(session); want || !claimed {
+		t.Fatalf("deadline state: want=%v claimed=%v, want forwarding off and claim pending", want, claimed)
+	}
+	// After the store recovers, the next round clears the stale claim.
+	store.unblockNow()
+	server.heartbeatRemoteClaims()
+	if want, claimed := sessionInputState(session); want || claimed {
+		t.Fatalf("recovered heartbeat left ownership: want=%v claimed=%v", want, claimed)
 	}
 }
 

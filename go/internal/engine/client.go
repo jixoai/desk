@@ -236,7 +236,18 @@ func (c *Client) write(ctx context.Context, message []byte) error {
 	return c.conn.Write(writeCtx, websocket.MessageBinary, message)
 }
 
-// Close closes the stream. It is safe to call more than once.
+// Close closes the stream with a normal-closure handshake. It is safe to call
+// more than once.
 func (c *Client) Close() {
 	_ = c.conn.Close(websocket.StatusNormalClosure, "bridge closing")
+}
+
+// CloseNow aborts the stream without a closing handshake.
+//
+// Ownership transitions call this while holding the remote-input lock. The
+// coder/websocket close handshake can wait up to 5s to write the close frame and
+// another 5s for the peer's reply, which would outlive the 3s remote lease;
+// CloseNow tears the underlying connection down immediately instead.
+func (c *Client) CloseNow() {
+	_ = c.conn.CloseNow()
 }

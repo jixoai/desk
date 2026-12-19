@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1214,7 +1215,7 @@ func TestGrantShapes(t *testing.T) {
 	document = decodeJSON(t, stdout)
 	apps, _ := document["apps"].([]any)
 	windows, _ := document["windows"].([]any)
-	if len(apps) != 0 || len(windows) != 0 || document["platform"] != "windows" {
+	if len(apps) != 0 || len(windows) != 0 || document["platform"] != runtime.GOOS {
 		t.Fatalf("unpaired apps = %+v", document)
 	}
 

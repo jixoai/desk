@@ -73,10 +73,18 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
   `409 input_denied`（`details.ownership:"remote"`）。
 - 声明是 3 秒租约，桥持有期间每 750ms 续租；桥崩溃或被强杀后租约过期，AI 自动恢复，
   不会被永久锁死。同一 session 的 claim 幂等；不同 session 并发 claim 返回 409，不会出现
-  两个远程 owner。
-- 释放顺序固定为「先关闭引擎输入连接，再删除声明」，避免 AI 在 viewer 仍可注入时恢复。
-  session 被删除、reap、peer 断开或桥正常退出时只释放自己持有的声明；释放他人的声明是
-  no-op。桥退出前会显式清理，崩溃则由租约兜底。
+  两个远程 owner。续租按 session 并行执行，单轮总等待上限 2 秒（小于租约），一个慢
+  store/lock 不会拖住其它 session；首 claim 前即启动续租循环，claim 成功后立即唤醒一轮。
+  超过单轮上限仍未完成的 session 会立刻关闭输入转发（不需要等卡住的 store 返回），下一轮
+  再清理其声明，避免“租约已过期但 viewer 仍可注入”的窗口。
+- 释放顺序固定为「先关闭引擎输入转发，再删除声明」：释放先把 `wantInput` 置否并摘除
+  输入连接，数据通道从这一刻起不再转发记录（即使旧回调仍在），然后最多等待 1 秒完成
+  在途记录写入，再用 `CloseNow` 直接断开引擎流，最后删除声明。这样避开了 WebSocket
+  关闭握手最坏 5 秒写 + 5 秒读、超过 3 秒租约的问题。session 被删除、reap、peer 断开或
+  桥正常退出时只释放自己持有的声明；释放他人的声明是 no-op。没有声明（只读 viewer）的
+  release/close 不读写 store，store 不可用时也不会返回 503。
+- 只有 `wantInput` 为真且当前引擎连接确实是输入模式时，桥才转发 16 字节输入记录；
+  只读/旧连接不会吸收记录。claim 的 store 写锁默认最多等 1 秒，claim 写失败立即关闭输入。
 - 本地用户物理输入与 `desk-cu stop` 始终优先：本地接管后 `act` 返回 `user_takeover`，
   stop 闸门返回 `stopped`。`desk-cu resume` 只清本地接管/停止闸门；若远程声明仍有效，
   后续 `act` 继续 `input_denied ownership:"remote"`，若已释放则恢复为 `none`。
@@ -93,7 +101,8 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
 - agent 会显式传 `--state-dir`；若旧版 `desk-rtc` 不认识该参数，桥会启动失败并回退
   WebSocket，而不是隔裂地写错目录。
 - 心跳/claim 的写入在 Windows 上会经过 `icacls` 目录保护；失败时桥立即关闭输入（fail closed），
-  不会保持“有输入、无 claim”的状态。
+  不会保持“有输入、无 claim”的状态。单条输入记录写入最多等 1 秒；释放会先关闭转发闸门，
+  因此即使引擎连接回收在极端情况下滞后，也不再接受新记录。
 
 ## 媒体
 
@@ -108,7 +117,7 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
 
 ## 数据通道
 
-浏览器在 offer 里创建两个通道，桥按 label 接管：
+浏览器在 offer 里创建三个通道，桥按 label 接管：
 
 | label | 方向 | 内容 |
 | --- | --- | --- |
