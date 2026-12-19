@@ -37,6 +37,8 @@ import (
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 
+	"github.com/jixoai/desk/go/internal/cu/cudirs"
+	"github.com/jixoai/desk/go/internal/cu/remotestate"
 	"github.com/jixoai/desk/go/internal/engine"
 	"github.com/jixoai/desk/go/internal/nsli"
 )
@@ -114,6 +116,11 @@ type Options struct {
 	// in the desk client: spend the host's spare CPU to give a weak client a lighter,
 	// higher-quality codec instead of forcing it onto H.264.
 	ForcedCodecs []string
+	// StateDir is the desk state root shared with desk-cu (for example
+	// ~/.local/state/fde2e-desk, not the cu/ subtree). The remote input claim is
+	// written to <StateDir>/cu/remote-viewer.json. Empty falls back to
+	// cudirs.StateDir(), matching the layout used by existing invocations.
+	StateDir string
 }
 
 // token returns the engine session token, preferring the file so an engine restart is picked up.
@@ -154,6 +161,13 @@ type Server struct {
 	laneMu      sync.Mutex
 	laneEncoded map[videoCodec]uint64
 	laneSampled time.Time
+
+	// remote is the desk-cu remote viewer input claim. It is shared through the
+	// user-private state directory; the bridge is the only writer.
+	remote          *remotestate.Store
+	heartbeatOnce   sync.Once
+	heartbeatStop   chan struct{}
+	heartbeatClosed sync.Once
 }
 
 // New builds a bridge server.
@@ -196,10 +210,25 @@ func New(opts Options) *Server {
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		panic(fmt.Sprintf("bridge: register AV1: %v", err))
 	}
+	stateDir := strings.TrimSpace(opts.StateDir)
+	if stateDir == "" {
+		resolved, err := cudirs.StateDir()
+		if err != nil {
+			opts.Log.Warn("cannot resolve the desk state directory; remote input claims will fail closed", "err", err)
+		} else {
+			stateDir = resolved
+		}
+	}
+	var remote *remotestate.Store
+	if stateDir != "" {
+		remote = remotestate.New(cudirs.RemoteOwnerPath(stateDir), time.Now)
+	}
 	return &Server{
-		opts:     opts,
-		api:      webrtc.NewAPI(webrtc.WithMediaEngine(mediaEngine)),
-		sessions: make(map[string]*Session),
+		opts:          opts,
+		api:           webrtc.NewAPI(webrtc.WithMediaEngine(mediaEngine)),
+		sessions:      make(map[string]*Session),
+		remote:        remote,
+		heartbeatStop: make(chan struct{}),
 	}
 }
 
@@ -296,6 +325,11 @@ func (s *Server) Handler() http.Handler {
 // The bridge streams view-only first: taking input would evict the WebSocket viewer still
 // showing the picture, which restarts that stream and aborts the upgrade probe. After the
 // cut-over the viewer has closed its stream, so this claim cannot disturb it.
+//
+// Ordering matters: the cross-process claim is written before the engine switches to input
+// mode, so desk-cu can abort an active AI action before the viewer can inject. If the claim
+// cannot be written, input is not taken (fail closed) rather than silently bypassing the
+// machine-level ownership mutex.
 func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	session := s.sessions[r.PathValue("id")]
@@ -304,12 +338,37 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
+	if s.remote == nil {
+		http.Error(w, "remote_state_unavailable: the desk state directory is not available", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err := s.remote.Claim(session.id, os.Getpid()); err != nil {
+		if errors.Is(err, remotestate.ErrOwned) {
+			http.Error(w, "input_owned: input is controlled by another viewer session", http.StatusConflict)
+			return
+		}
+		http.Error(w, "remote_state_unavailable: cannot write the remote input claim", http.StatusServiceUnavailable)
+		return
+	}
+	session.startRemoteClaim()
+	if session.ctx != nil && session.ctx.Err() != nil {
+		// The session closed between the map lookup and the claim write. Drop
+		// the just-written claim instead of leaving the machine blocked until
+		// the lease expires.
+		_ = session.releaseRemoteClaim()
+		http.Error(w, "session_closed: the viewer session is closing", http.StatusConflict)
+		return
+	}
+	s.ensureRemoteHeartbeat()
 	session.claimInput()
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleReleaseInput hands input ownership back without touching the peer connection, so a
 // viewer can toggle control on a live session instead of renegotiating it.
+//
+// The engine connection is closed first, then the shared claim is cleared. If the order were
+// reversed, desk-cu could let AI resume while a stale input-capable engine dial still existed.
 func (s *Server) handleReleaseInput(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	session := s.sessions[r.PathValue("id")]
@@ -319,6 +378,10 @@ func (s *Server) handleReleaseInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.releaseInput()
+	if err := session.releaseRemoteClaim(); err != nil {
+		http.Error(w, "remote_state_unavailable: cannot clear the remote input claim", http.StatusServiceUnavailable)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -888,7 +951,11 @@ type Session struct {
 
 	mu sync.Mutex
 	// wantInput is set once the viewer cut over and released its WebSocket stream.
-	wantInput     bool
+	wantInput bool
+	// remoteClaimed reports whether this session owns the cross-process remote
+	// input claim. It is cleared before the claim file is removed, so the
+	// heartbeat loop stops renewing a released session.
+	remoteClaimed bool
 	inputDC       *webrtc.DataChannel
 	eventsDC      *webrtc.DataChannel
 	clipboardDC   *webrtc.DataChannel
@@ -1011,6 +1078,73 @@ func (s *Server) StartReaper(ctx context.Context) {
 	}()
 }
 
+// ensureRemoteHeartbeat starts the lease renewal loop on the first claim. The
+// loop renews only sessions that still own a claim and exits on Close.
+func (s *Server) ensureRemoteHeartbeat() {
+	if s.remote == nil {
+		return
+	}
+	s.heartbeatOnce.Do(func() {
+		go s.remoteHeartbeatLoop()
+	})
+}
+
+func (s *Server) remoteHeartbeatLoop() {
+	ticker := time.NewTicker(remotestate.DefaultHeartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.heartbeatStop:
+			return
+		case <-ticker.C:
+			s.heartbeatRemoteClaims()
+		}
+	}
+}
+
+func (s *Server) heartbeatRemoteClaims() {
+	if s.remote == nil {
+		return
+	}
+	s.mu.Lock()
+	targets := make([]*Session, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		session.mu.Lock()
+		claimed := session.remoteClaimed
+		session.mu.Unlock()
+		if claimed {
+			targets = append(targets, session)
+		}
+	}
+	s.mu.Unlock()
+	for _, session := range targets {
+		if _, err := s.remote.Heartbeat(session.id); err != nil {
+			if errors.Is(err, remotestate.ErrNotOwner) {
+				session.remoteClaimLost()
+				continue
+			}
+			s.opts.Log.Warn("failed to renew the remote input claim", "session", session.id, "err", err)
+		}
+	}
+}
+
+// Close releases every remote input claim and closes active sessions. desk-rtc
+// calls it on parent death or SIGTERM so a graceful bridge exit does not leave
+// the machine blocked until the lease expires. It is safe to call twice.
+func (s *Server) Close() {
+	s.heartbeatClosed.Do(func() { close(s.heartbeatStop) })
+	s.mu.Lock()
+	sessions := make([]*Session, 0, len(s.sessions))
+	for id, session := range s.sessions {
+		delete(s.sessions, id)
+		sessions = append(sessions, session)
+	}
+	s.mu.Unlock()
+	for _, session := range sessions {
+		session.close()
+	}
+}
+
 // reapIdle closes every session that has been idle past the timeout and reports how many.
 func (s *Server) reapIdle(now time.Time, timeout time.Duration) int {
 	s.mu.Lock()
@@ -1043,8 +1177,12 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// close ends the peer connection and the engine dial behind it.
+// close ends the peer connection and the engine dial behind it. It also drops
+// this session's remote input claim; callers that removed the session from the
+// map must not leave the machine blocked until the lease expires.
 func (s *Session) close() {
+	s.releaseInput()
+	_ = s.releaseRemoteClaim()
 	s.cancel()
 	if s.pc != nil {
 		_ = s.pc.Close()
@@ -1079,6 +1217,46 @@ func (s *Session) claimInput() {
 	conn.Close()
 }
 
+// startRemoteClaim marks this session as the remote claim owner. The claim file
+// itself is written by handleClaimInput before the engine switches to input.
+func (s *Session) startRemoteClaim() {
+	s.mu.Lock()
+	s.remoteClaimed = true
+	s.mu.Unlock()
+}
+
+// releaseRemoteClaim drops this session's claim. It is safe to call repeatedly
+// and from the session close/reap/shutdown paths.
+func (s *Session) releaseRemoteClaim() error {
+	s.mu.Lock()
+	claimed := s.remoteClaimed
+	s.remoteClaimed = false
+	s.mu.Unlock()
+	if !claimed || s.srv.remote == nil {
+		return nil
+	}
+	if _, err := s.srv.remote.Release(s.id); err != nil {
+		s.srv.opts.Log.Warn("failed to release the remote input claim", "session", s.id, "err", err)
+		return err
+	}
+	return nil
+}
+
+// remoteClaimLost handles a heartbeat that found the claim owned by someone
+// else (or gone). Continuing to forward input would inject into a machine whose
+// ownership moved on, so the session drops back to view-only.
+func (s *Session) remoteClaimLost() {
+	s.mu.Lock()
+	claimed := s.remoteClaimed
+	s.remoteClaimed = false
+	s.mu.Unlock()
+	if !claimed {
+		return
+	}
+	s.releaseInput()
+	s.srv.opts.Log.Warn("remote input claim lost; stopping viewer input", "session", s.id)
+}
+
 func (s *Session) startStreams() {
 	s.startOnce.Do(func() {
 		go s.watchRTCP()
@@ -1102,6 +1280,7 @@ func (s *Session) installEngineConn(conn *engine.Client, dialingInput bool) bool
 // wait tears the session down once its peer connection ends.
 func (s *Session) wait() {
 	<-s.ctx.Done()
+	_ = s.releaseRemoteClaim()
 	s.mu.Lock()
 	if s.engineConn != nil {
 		s.engineConn.Close()

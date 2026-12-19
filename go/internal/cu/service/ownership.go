@@ -79,35 +79,40 @@ func (o *ownershipState) ClearTakeover() {
 	o.mu.Unlock()
 }
 
-// AcquireRemote reserves input for a remote viewer. It is a placeholder for a
-// future remote CU bridge; the existing WebRTC viewer does not call it.
-func (o *ownershipState) AcquireRemote() *apiError {
+// AcquireRemote records a remote viewer claim. The local user takeover latch is
+// deliberately independent: it stays higher priority for `act` while latched.
+//
+// A remote claim preempts a running AI action by replacing its holder. The
+// action's deferred ReleaseAI therefore cannot clear the remote claim: it only
+// clears the holder string it acquired. It returns true when this call changed
+// the holder, which is what drives the one-shot user_takeover event.
+func (o *ownershipState) AcquireRemote() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.holder == "remote_viewer" {
-		return nil
-	}
-	if o.holder != "" && o.holder != "none" {
-		return inputDeniedOwnership(ownerLabel(o.holder))
+		return false
 	}
 	o.holder = "remote_viewer"
-	return nil
+	return true
 }
 
-// ReleaseRemote releases the remote viewer placeholder claim.
-func (o *ownershipState) ReleaseRemote() {
+// ReleaseRemote returns ownership to none when the remote viewer released its
+// claim. An AI holder or the local takeover latch is left untouched.
+func (o *ownershipState) ReleaseRemote() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.holder == "remote_viewer" {
 		o.holder = "none"
+		return true
 	}
+	return false
 }
 
-func ownerLabel(holder string) string {
-	if hasPrefix(holder, "ai:") {
-		return "ai"
-	}
-	return holder
+// RemoteOwned reports whether the remote viewer holds input.
+func (o *ownershipState) RemoteOwned() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.holder == "remote_viewer"
 }
 
 func hasPrefix(value, prefix string) bool {

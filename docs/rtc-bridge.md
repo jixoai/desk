@@ -47,6 +47,9 @@ CU 服务是另一个独立二进制：
 | GET /__rtc/viewer | 内置 viewer 页面（video + 输入映射） |
 | GET /__rtc/ice | {"iceServers":[...]}，与桥的 --ice-server 一致 |
 | POST /__rtc/offer | body 为包含完整 ICE candidates 的 SDP offer，返回 201 + 完整 SDP answer |
+| POST /__rtc/sessions/{id}/claim | viewer 申请输入所有权（先写 CU 私有声明，再切引擎输入） |
+| POST /__rtc/sessions/{id}/release | 释放输入所有权（先切回只读引擎连接，再删声明） |
+| DELETE /__rtc/sessions/{id} | 关闭会话并释放该会话持有的输入声明 |
 | GET /__rtc/healthz | {"ok":true}，供 agent 判定就绪 |
 
 页面里的相对路径（offer、ice）在 /__rtc/ 前缀下自然解析；桥内部统一剥离前缀，
@@ -55,6 +58,30 @@ CU 服务是另一个独立二进制：
 信令使用完整 SDP（非 trickle ICE）：viewer 必须等 `iceGatheringState=complete` 后才提交
 offer，桥也在 gathering 完成后才返回 answer。提前提交会漏掉之后异步收集到的候选，导致
 NAT 打洞结果依赖浏览器当时已收集到的候选，表现为连接时好时坏。
+
+## 远程输入所有权（与 desk-cu 的机器级互斥）
+
+CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI 通过一个私有文件协调，
+不新增任何公网/HTTP 控制面：
+
+- viewer 申请控制时，桥先原子写入 `<stateDir>/cu/remote-viewer.json`（`secure` 跨进程锁
+  + 临时文件 rename），再让引擎连接切到输入模式。写失败返回 `503`，他人持有返回 `409`，
+  绝不会在未记录所有权的情况下注入输入。
+- `desk-cu` 在启动、`act` 前以及 100ms 轮询中读取该声明（无 HTTP 面）。发现有效的
+  `remote_viewer` 后立即取消当前 AI 动作、释放按住的键鼠、发布一次
+  `user_takeover{reason:"remote_viewer",scope:"machine"}`，后续 `act` 返回
+  `409 input_denied`（`details.ownership:"remote"`）。
+- 声明是 3 秒租约，桥持有期间每 750ms 续租；桥崩溃或被强杀后租约过期，AI 自动恢复，
+  不会被永久锁死。同一 session 的 claim 幂等；不同 session 并发 claim 返回 409，不会出现
+  两个远程 owner。
+- 释放顺序固定为「先关闭引擎输入连接，再删除声明」，避免 AI 在 viewer 仍可注入时恢复。
+  session 被删除、reap、peer 断开或桥正常退出时只释放自己持有的声明；释放他人的声明是
+  no-op。桥退出前会显式清理，崩溃则由租约兜底。
+- 本地用户物理输入与 `desk-cu stop` 始终优先：本地接管后 `act` 返回 `user_takeover`，
+  stop 闸门返回 `stopped`。`desk-cu resume` 只清本地接管/停止闸门；若远程声明仍有效，
+  后续 `act` 继续 `input_denied ownership:"remote"`，若已释放则恢复为 `none`。
+- viewer 的 offer/ICE/媒体/数据通道行为不变；AI 始终直连 `desk-cu` 回环 API，不经过本桥
+  或 WebRTC 解码回路。
 
 ## 媒体
 

@@ -179,6 +179,12 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		abort(userTakeoverError())
 		return
 	}
+	// Read the remote viewer claim synchronously: an act that starts after
+	// desk-rtc recorded a claim must never reach injection.
+	if failure := s.remoteGate(); failure != nil {
+		abort(failure)
+		return
+	}
 	record, ok := s.snapshots.get(request.SnapshotID)
 	if !ok {
 		abort(staleSnapshot("snapshot_expired"))
@@ -252,6 +258,13 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Refresh again right before taking the AI claim. Everything above can take
+	// milliseconds (snapshot generation, profile pinning); a remote claim
+	// written during that window must still win.
+	if failure := s.remoteGate(); failure != nil {
+		abort(failure)
+		return
+	}
 	holder, failure := s.ownership.AcquireAI(token.ID)
 	if failure != nil {
 		abort(failure)
@@ -277,12 +290,15 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.actions.discard(active)
-	// Re-check the gates after registration: a stop/takeover that arrived while
-	// the target was being prepared must cancel this action instead of letting
-	// it start with a stale decision.
+	// Re-check the gates after registration: a stop/takeover/remote claim that
+	// arrived while the target was being prepared must cancel this action
+	// instead of letting it start with a stale decision.
+	s.refreshRemote(true)
 	if s.Stopped() {
 		active.Cancel("stopped")
 	} else if s.ownership.TakeoverActive() {
+		active.Cancel("user_takeover")
+	} else if s.remoteDenial() != nil {
 		active.Cancel("user_takeover")
 	}
 

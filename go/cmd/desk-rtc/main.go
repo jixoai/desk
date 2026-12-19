@@ -22,6 +22,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"github.com/jixoai/desk/go/internal/bridge"
+	"github.com/jixoai/desk/go/internal/cu/cudirs"
 )
 
 type stringList []string
@@ -65,6 +66,19 @@ func buildICEServers(urls []string, username, credential string) ([]webrtc.ICESe
 	return servers, nil
 }
 
+// resolveStateDir resolves the desk state root shared with desk-cu. Precedence:
+// --state-dir, DESK_CU_STATE_DIR, then the same XDG/home fallback the CU
+// service uses, so an existing invocation without either flag keeps working.
+func resolveStateDir(explicit string, getenv func(string) string) (string, error) {
+	if value := strings.TrimSpace(explicit); value != "" {
+		return value, nil
+	}
+	if value := strings.TrimSpace(getenv("DESK_CU_STATE_DIR")); value != "" {
+		return value, nil
+	}
+	return cudirs.StateDir()
+}
+
 func main() {
 	var (
 		enginePort = flag.Int("engine-port", 0, "loopback port of the screen-relay engine")
@@ -72,6 +86,7 @@ func main() {
 		tokenFile  = flag.String("token-file", "", "file the engine rewrites when it restarts; re-read for every connection")
 		platform   = flag.String("platform", "", "controlled desktop platform (darwin, win32, linux)")
 		listen     = flag.String("listen", "127.0.0.1:18082", "signaling listen address")
+		stateDir   = flag.String("state-dir", "", "desk state directory shared with desk-cu (default: DESK_CU_STATE_DIR or the XDG state dir)")
 		debug      = flag.Bool("debug", false, "enable debug logging")
 	)
 	var iceServers stringList
@@ -80,6 +95,11 @@ func main() {
 
 	if *enginePort <= 0 {
 		fmt.Fprintln(os.Stderr, "desk-rtc: --engine-port is required")
+		os.Exit(2)
+	}
+	resolvedStateDir, err := resolveStateDir(*stateDir, os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "desk-rtc: resolve state directory:", err)
 		os.Exit(2)
 	}
 
@@ -100,6 +120,7 @@ func main() {
 		Token:      *token,
 		TokenFile:  *tokenFile,
 		Platform:   *platform,
+		StateDir:   resolvedStateDir,
 		ICEServers: servers,
 		Log:        logger,
 		// Software lanes are opt-in: a host without AV1 hardware would otherwise advertise
@@ -121,16 +142,21 @@ func main() {
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		logger.Info("stdin closed, exiting")
+		// Release any remote input claim before the abrupt exit; otherwise
+		// desk-cu would stay blocked until the lease expires.
+		server.Close()
 		os.Exit(0)
 	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	defer server.Close()
 	// A viewer that crashes without DELETE leaves a peer connection parked in a state that
 	// never reports failed; the reaper releases its engine dial and viewer slot.
 	server.StartReaper(ctx)
 	go func() {
 		<-ctx.Done()
+		server.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)

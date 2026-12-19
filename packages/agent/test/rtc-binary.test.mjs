@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const { resolveBridgeBinary } = await import("../dist/rtc.js");
+const { buildRtcArgs, resolveBridgeBinary } = await import("../dist/rtc.js");
+const { cuStateDir } = await import("../dist/cu.js");
 
 const exe = process.platform === "win32" ? "desk-rtc.exe" : "desk-rtc";
 
@@ -55,5 +56,44 @@ test("no binary anywhere resolves to null instead of a bogus path", () => {
     assert.equal(resolveBridgeBinary(here), null);
   } finally {
     cleanup();
+  }
+});
+
+test("the bridge receives the same CU state root as desk-cu", () => {
+  const args = buildRtcArgs({
+    enginePort: 12345,
+    token: "tok",
+    listen: "127.0.0.1:18082",
+    platform: "win32",
+    stateDir: "C:\\state\\fde2e-desk",
+    stunServers: "stun:stun.example.test:3478",
+  });
+  const index = args.indexOf("--state-dir");
+  assert.notEqual(index, -1, "missing --state-dir");
+  assert.equal(args[index + 1], "C:\\state\\fde2e-desk");
+  assert.deepEqual(args.slice(0, 8), [
+    "--engine-port", "12345",
+    "--listen", "127.0.0.1:18082",
+    "--platform", "win32",
+    "--state-dir", "C:\\state\\fde2e-desk",
+  ]);
+});
+
+test("the bridge state root honors DESK_CU_STATE_DIR like desk-cu", () => {
+  const previous = process.env.DESK_CU_STATE_DIR;
+  process.env.DESK_CU_STATE_DIR = "D:\\custom-state";
+  try {
+    assert.equal(cuStateDir(), "D:\\custom-state");
+    const args = buildRtcArgs({
+      enginePort: 1,
+      token: null,
+      listen: "127.0.0.1:1",
+      platform: "win32",
+      stateDir: cuStateDir(),
+    });
+    assert.equal(args[args.indexOf("--state-dir") + 1], "D:\\custom-state");
+  } finally {
+    if (previous === undefined) delete process.env.DESK_CU_STATE_DIR;
+    else process.env.DESK_CU_STATE_DIR = previous;
   }
 });
