@@ -65,14 +65,14 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 ### Requirement: 导入与风格门禁覆盖全部绕过路径
 
-门禁 MUST 对 specifier 归一化/解析后判断 vendored SG；MUST 扫描 `App.*`（含 `App.ts`）与 `src/**`（含 `src/vendor`、`src/third_party`，仅跳过构建/缓存）；MUST 拒绝多行/`.jsx`/动态 import、`require()`/`require.resolve()`/`createRequire`/别名 `require`、template specifier、`nsh/base` 直连、命名/任意颜色与阴影、圆角与字面颜色。非颜色任意尺寸（如 `text-[13px]`）MUST NOT 误报。`--self-test` MUST 覆盖绕过用例。
+门禁 MUST 对 specifier 解码 JS 字符串转义并归一化解析后判断 vendored SG；MUST 扫描 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、`src/third_party`；仅跳过 `.nsh`/`node_modules`/`dist`/`.git`）；MUST 拒绝多行/`.jsx`/动态 import、`require()`/`require.resolve()`/`createRequire`/别名 require 调用、template 插值中的 loader、`nsh/base` 直连、命名/任意颜色与阴影（含复合/渐变值）、圆角与字面颜色。非颜色任意尺寸（如 `text-[13px]`）与 `obj.require`/本地 `require` 变量 MUST NOT 误报。`--self-test` MUST 覆盖绕过用例。
 
 #### Scenario: 第二入口与绕过都被拒绝
 
-- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`）用归一化 `./`/`../`、多行、`.jsx`、动态 import、`require`、`require.resolve`、`createRequire`、别名 `require` 或 template literal 指向 vendored SG
+- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`）用归一化 `./`/`../`、JS 字符串转义（`\u0073`/`\x73`）、多行、`.jsx`、动态 import、`require`、`require.resolve`、`createRequire`、别名 `require` 调用或 template 插值中的 `require` 指向 vendored SG
 - **WHEN** 运行 import gate
-- **THEN** 相对路径先解析到匹配的 vendor 根（fixture 用独立 vendor 根与归一化路径，不靠字面 vendor 子串），每个文件都产生非零退出与可定位违规
-- **AND** clean fixture（含 `text-[13px]`）仍然通过
+- **THEN** 相对路径先解码/解析到匹配的 vendor 根（fixture 用独立 vendor 根与归一化/转义路径，不靠字面 vendor 子串），隐藏目录也被扫描，每个文件都产生非零退出与可定位违规
+- **AND** clean fixture（含 `text-[13px]`、`obj.require`、本地 `require` 变量）仍然通过
 
 #### Scenario: barrel 漂移被拒绝
 
@@ -82,7 +82,7 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 #### Scenario: 命名/任意颜色与阴影被拒绝
 
-- **GIVEN** 消费者文件使用 `bg-black`、`text-red-500`、`border-gray-200`、`bg-[red]`、`text-[#fff]`、`shadow-[...]`、`rounded-[...]` 或字面 hex/`oklch()`/`rgb()`
+- **GIVEN** 消费者文件使用 `bg-black`、`text-red-500`、`border-gray-200`、`bg-[red]`、`text-[#fff]`、`border-[1px_solid_red]`、`bg-[linear-gradient(red,blue)]`、`shadow-[...]`、`rounded-[...]` 或字面 hex/`oklch()`/`rgb()`
 - **WHEN** 运行 import gate
 - **THEN** 每条样式命中的文件都产生违规
 - **AND** 仅使用 `text-[13px]`、`border-[1.5px]` 的 clean fixture 通过

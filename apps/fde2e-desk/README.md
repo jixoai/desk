@@ -65,11 +65,13 @@ public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）�
 - `NativeShell` 的控件文案走中文 `labels`；不保留外观 toggle（没有持久化偏好存储），
   外观跟随系统，避免重启后设置悄悄失效。
 - 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带
-  `--self-test`）检查 `App.*`（含 `App.ts`）与 `src/**`（含 `src/vendor`、
-  `src/third_party`，只跳过构建/缓存目录）：唯一入口、禁 `nsh/base` 直连、
-  禁 `createRequire`/`require.resolve`/别名 `require`、禁遗留颜色/圆角/任意颜色与
-  阴影 token（如 `bg-[red]`、`text-[#fff]`、`shadow-[...]`；非颜色任意尺寸如
-  `text-[13px]` 允许）；`test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
+  `--self-test`）检查 `App.*`（含 `App.ts`）与 `src/**`（含隐藏目录、`src/vendor`、
+  `src/third_party`；仅跳过 `.nsh`、`node_modules`、`dist`、`.git`）：唯一入口、
+  禁 `nsh/base` 直连、禁 `createRequire`/`require.resolve`/别名 `require` 实际调用
+  （`obj.require`、本地同名变量不误报）、template 插值里的 loader 也会被扫描、JS 字符串
+  转义（`\uXXXX`/`\xXX`）按运行时值解析；禁遗留颜色/圆角/任意颜色与阴影 token（含复合/
+  渐变值如 `border-[1px_solid_red]`、`bg-[linear-gradient(red,blue)]`、`shadow-[...]`；
+  非颜色任意尺寸如 `text-[13px]` 允许）；`test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
 - 许可：`install-app.sh` 在 `nsh package` 后把 submodule 的 `LICENSE`/`NOTICE` 与
   `THIRD_PARTY_NOTICES.md`（含 SG MIT 与 DeepLethe theme MIT 全文）写入
   `.app/Contents/Resources/licenses/`，按原身份、entitlements 与 runtime 选项重签，
