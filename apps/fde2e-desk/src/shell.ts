@@ -354,7 +354,7 @@ export async function refreshOfferedLanes(): Promise<void> {
     const body = (parsed.find((item) => item !== null && (item.lanes !== undefined || item.codecs !== undefined)) ?? {}) as { codecs?: unknown; lanes?: unknown };
     if (Array.isArray(body.lanes)) {
       const lanes = body.lanes
-        .filter((lane): lane is { codec?: unknown; hardware?: unknown; encoding?: unknown } => lane !== null && typeof lane === "object")
+        .filter((lane): lane is { codec?: unknown; hardware?: unknown; encoding?: unknown; subscribers?: unknown } => lane !== null && typeof lane === "object")
         .filter((lane) => typeof lane.codec === "string")
         .map((lane) => ({
           codec: String(lane.codec),

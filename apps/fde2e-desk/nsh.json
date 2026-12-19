@@ -3,6 +3,23 @@
   "id": "dev.fde2e.desk",
   "version": "0.2.0",
   "build": 1,
+  "theme": "./theme.solid-glass.json",
+  "window": {
+    "title": "fde2e desk",
+    "defaultSize": {
+      "width": 860,
+      "height": 700
+    },
+    "minSize": {
+      "width": 760,
+      "height": 560
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 44
+    },
+    "transparent": true
+  },
   "capabilities": {
     "windows": {
       "overlay": true
