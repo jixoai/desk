@@ -115,28 +115,29 @@ func (p *Provider) Execute(ctx context.Context, req ActionRequest) (*ActionResul
 	if !p.Available() {
 		return nil, ErrUnavailable
 	}
+	notSent := &ActionResult{Backend: "cdp", Pattern: req.Pattern, Injected: false, Detail: map[string]any{"frame_id": req.FrameID, "stage": "before_expression"}}
 	wsURL, err := validateWebSocketURL(req.Handle.WebSocketURL)
 	if err != nil {
-		return nil, err
+		return notSent, err
 	}
 	if strings.TrimSpace(req.FrameID) == "" {
-		return nil, fmt.Errorf("%w: the ref has no frame", ErrNoTarget)
+		return notSent, fmt.Errorf("%w: the ref has no frame", ErrNoTarget)
 	}
 	actionCtx, cancel := context.WithTimeout(ctx, p.cfg.CommandTimeout)
 	defer cancel()
 	conn, err := p.dial(actionCtx, wsURL)
 	if err != nil {
-		return nil, err
+		return notSent, err
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "action complete")
 	client := &wsClient{conn: conn, timeout: p.cfg.CommandTimeout}
 	if err := client.call(actionCtx, "Page.enable", nil, nil); err != nil && errors.Is(err, ErrTimeout) {
-		return nil, err
+		return notSent, err
 	}
-	value, err := p.evaluateRaw(actionCtx, client, req.FrameID, buildActionScript(req))
+	value, sent, err := p.evaluateRaw(actionCtx, client, req.FrameID, buildActionScript(req))
 	if err != nil {
-		if errors.Is(err, ErrNoTarget) {
-			return nil, err
+		if !sent {
+			return notSent, err
 		}
 		// The action expression was already sent; a timeout or protocol
 		// exception may have happened after a DOM side effect. Report it as
@@ -199,9 +200,9 @@ type actionOutcome struct {
 }
 
 // evaluateRaw creates an isolated world in frameID and evaluates one
-// expression, returning the raw by-value result. It never touches the main
-// world's globals.
-func (p *Provider) evaluateRaw(ctx context.Context, client *wsClient, frameID, expression string) (json.RawMessage, error) {
+// expression, returning the raw by-value result. It also reports whether the
+// expression was sent: failures before that point cannot have injected input.
+func (p *Provider) evaluateRaw(ctx context.Context, client *wsClient, frameID, expression string) (json.RawMessage, bool, error) {
 	var world struct {
 		ExecutionContextID int `json:"executionContextId"`
 	}
@@ -210,12 +211,12 @@ func (p *Provider) evaluateRaw(ctx context.Context, client *wsClient, frameID, e
 		"worldName": "desk-cu-action",
 	}, &world); err != nil {
 		if errors.Is(err, ErrProtocol) {
-			return nil, fmt.Errorf("%w: the frame is no longer available", ErrNoTarget)
+			return nil, false, fmt.Errorf("%w: the frame is no longer available", ErrNoTarget)
 		}
-		return nil, err
+		return nil, false, err
 	}
 	if world.ExecutionContextID == 0 {
-		return nil, fmt.Errorf("%w: Page.createIsolatedWorld returned no context", ErrProtocol)
+		return nil, false, fmt.Errorf("%w: Page.createIsolatedWorld returned no context", ErrProtocol)
 	}
 	var response struct {
 		Result struct {
@@ -236,16 +237,18 @@ func (p *Provider) evaluateRaw(ctx context.Context, client *wsClient, frameID, e
 		"awaitPromise":  true,
 		"userGesture":   true,
 	}, &response); err != nil {
-		return nil, err
+		// The expression was sent; a timeout/protocol failure may have happened
+		// after a DOM side effect.
+		return nil, true, err
 	}
 	if response.ExceptionDetails != nil {
 		message := response.ExceptionDetails.Text
 		if response.ExceptionDetails.Exception != nil && response.ExceptionDetails.Exception.Description != "" {
 			message = response.ExceptionDetails.Exception.Description
 		}
-		return nil, fmt.Errorf("%w: Runtime.evaluate exception: %s", ErrProtocol, truncateText(message, 180))
+		return nil, true, fmt.Errorf("%w: Runtime.evaluate exception: %s", ErrProtocol, truncateText(message, 180))
 	}
-	return response.Result.Value, nil
+	return response.Result.Value, true, nil
 }
 
 // targetInfo mirrors one entry of /json/list.

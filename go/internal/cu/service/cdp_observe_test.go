@@ -32,7 +32,9 @@ type fakeServiceCDP struct {
 	loaderID          string
 	evalElementCount  int
 	evalElementName   string
+	evalSecondName    string
 	frameTreeDelay    time.Duration
+	worldDelay        time.Duration
 	actionOutcomes    map[string]map[string]any
 	actionError       string
 	actionExpressions []string
@@ -108,10 +110,22 @@ func (f *fakeServiceCDP) setActionError(message string) {
 	f.mu.Unlock()
 }
 
+func (f *fakeServiceCDP) setWorldDelay(delay time.Duration) {
+	f.mu.Lock()
+	f.worldDelay = delay
+	f.mu.Unlock()
+}
+
 func (f *fakeServiceCDP) actionCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.actionExpressions)
+}
+
+func (f *fakeServiceCDP) actionExpressionList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.actionExpressions...)
 }
 
 func (f *fakeServiceCDP) counts() (version, list, ws int) {
@@ -170,6 +184,12 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 				}}},
 			}}
 		case "Page.createIsolatedWorld":
+			f.mu.Lock()
+			worldDelay := f.worldDelay
+			f.mu.Unlock()
+			if worldDelay > 0 {
+				time.Sleep(worldDelay)
+			}
 			var params struct {
 				FrameID string `json:"frameId"`
 			}
@@ -190,6 +210,7 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 			frameID := f.contexts[params.ContextID]
 			count := f.evalElementCount
 			name := f.evalElementName
+			secondName := f.evalSecondName
 			f.evalHits++
 			actionOutcome := f.actionOutcomes[frameID]
 			actionError := f.actionError
@@ -214,7 +235,7 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 				result = map[string]any{"result": map[string]any{"type": "object", "value": actionOutcome}}
 				break
 			}
-			result = map[string]any{"result": map[string]any{"type": "object", "value": serviceEvalFor(frameID, count, name)}}
+			result = map[string]any{"result": map[string]any{"type": "object", "value": serviceEvalFor(frameID, count, name, secondName)}}
 		}
 		response, _ := json.Marshal(map[string]any{"id": message.ID, "result": result})
 		if err := conn.Write(context.Background(), websocket.MessageText, response); err != nil {
@@ -223,7 +244,7 @@ func (f *fakeServiceCDP) handleWebSocket(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func serviceEvalFor(frameID string, count int, name string) map[string]any {
+func serviceEvalFor(frameID string, count int, name string, secondName string) map[string]any {
 	if count < 1 {
 		count = 1
 	}
@@ -243,11 +264,17 @@ func serviceEvalFor(frameID string, count int, name string) map[string]any {
 			"actions": []string{"click"},
 		})
 		for index := 1; index < count; index++ {
+			extraRole := "generic"
+			extraName := strings.Repeat("x", 400)
+			if secondName != "" {
+				extraRole = "button"
+				extraName = secondName
+			}
 			elements = append(elements, map[string]any{
-				"role": "generic", "name": strings.Repeat("x", 400), "value": nil,
-				"rect":    map[string]any{"x": 20 + (index%15)*20, "y": 20 + (index%10)*20, "width": 10, "height": 10},
+				"role": extraRole, "name": extraName, "value": nil,
+				"rect":    map[string]any{"x": 100, "y": 60, "width": 100, "height": 25},
 				"states":  []string{"enabled"},
-				"actions": []string{},
+				"actions": []string{"click"},
 			})
 		}
 	}
@@ -276,6 +303,12 @@ func (f *fakeServiceCDP) setEvalShape(count int, name string) {
 	f.mu.Lock()
 	f.evalElementCount = count
 	f.evalElementName = name
+	f.mu.Unlock()
+}
+
+func (f *fakeServiceCDP) setEvalSecondName(name string) {
+	f.mu.Lock()
+	f.evalSecondName = name
 	f.mu.Unlock()
 }
 

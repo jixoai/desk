@@ -55,6 +55,9 @@ func executePattern(ctx context.Context, node Node, access patternAccess, req Ac
 		Sensitive: node.Sensitive,
 		Detail:    map[string]any{},
 	}
+	if contains(node.States, "disabled") {
+		return nil, fmt.Errorf("%w: the element is disabled", ErrNotSupported)
+	}
 	switch req.Action {
 	case "click":
 		switch {
@@ -156,11 +159,11 @@ func executePattern(ctx context.Context, node Node, access patternAccess, req Ac
 			return nil, err
 		}
 		result.Pattern = "scroll"
-		result.Injected = true
 		for step := 0; step < steps; step++ {
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
+			result.Injected = true
 			if err := driver.scroll(horizontal, vertical); err != nil {
 				return result, err
 			}

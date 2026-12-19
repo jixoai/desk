@@ -382,3 +382,146 @@ func TestActionScriptDisabledIsUnsupported(t *testing.T) {
 		t.Fatalf("disabled = %+v", result)
 	}
 }
+
+// nodeHiddenHarness exercises the observation/action walk agreement: a
+// style-hidden ancestor hides its subtree, while an offscreen rectangle only
+// skips the element itself.
+const nodeHiddenHarness = `
+function makeEl(tag, opts) {
+  opts = opts || {};
+  var rect = opts.rect || { left: 10, top: 10, width: 20, height: 20, bottom: 30, right: 30 };
+  var el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    children: opts.children || [],
+    parentElement: opts.parent || null,
+    style: Object.assign({ display: 'block', visibility: 'visible', opacity: '1' }, opts.style || {}),
+    attributes: opts.attributes || {},
+    labels: [],
+    innerText: opts.innerText || '',
+    textContent: opts.innerText || '',
+    disabled: false,
+    tabIndex: -1,
+    checked: false,
+    selected: false,
+    readOnly: false,
+    required: false,
+    isContentEditable: false,
+    scrollHeight: 10,
+    scrollWidth: 10,
+    clientHeight: 10,
+    clientWidth: 10,
+    scrollLeft: 0,
+    scrollTop: 0,
+    type: '',
+    value: '',
+    options: [],
+    getAttribute: function (name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
+    hasAttribute: function (name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); },
+    getBoundingClientRect: function () { return rect; },
+    click: function () { globalThis.__clicked = this.attributes['data-id'] || this.innerText; },
+    focus: function () {},
+    select: function () {},
+    scrollIntoView: function () {},
+    scrollBy: function () {},
+    dispatchEvent: function () { return true; }
+  };
+  for (var i = 0; i < el.children.length; i++) el.children[i].parentElement = el;
+  return el;
+}
+var faded = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'faded' } });
+var opacity = makeEl('div', { style: { opacity: '0' }, children: [faded], rect: { left: 10, top: 10, width: 20, height: 20, bottom: 30, right: 30 } });
+var visibleChild = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'visibleChild' }, style: { visibility: 'visible' } });
+var hiddenVisibility = makeEl('div', { style: { visibility: 'hidden' }, children: [visibleChild], rect: { left: 10, top: 40, width: 20, height: 20, bottom: 60, right: 30 } });
+var a1 = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'A1' } });
+var a2 = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'A2' } });
+var body = makeEl('body', {
+  children: [opacity, hiddenVisibility, a1, a2],
+  rect: { left: 0, top: 0, width: 400, height: 300, bottom: 300, right: 400 },
+  scrollHeight: 300, clientHeight: 300, scrollWidth: 400, clientWidth: 400
+});
+var html = makeEl('html', { children: [body], rect: { left: 0, top: 0, width: 400, height: 300, bottom: 300, right: 400 } });
+globalThis.document = {
+  title: 'Hidden',
+  readyState: 'complete',
+  body: body,
+  documentElement: html,
+  activeElement: body,
+  hasFocus: function () { return true; },
+  createEvent: function () { return { initEvent: function () {} }; }
+};
+globalThis.window = {
+  innerWidth: 400,
+  innerHeight: 300,
+  scrollX: 0,
+  scrollY: 0,
+  pageXOffset: 0,
+  pageYOffset: 0,
+  screenX: 0,
+  screenY: 0,
+  outerWidth: 400,
+  outerHeight: 300,
+  devicePixelRatio: 1,
+  getComputedStyle: function (el) { return el.style; },
+  scrollBy: function () {},
+  HTMLInputElement: { prototype: { value: '' } },
+  HTMLTextAreaElement: { prototype: { value: '' } }
+};
+globalThis.location = { href: 'https://example.com/hidden' };
+`
+
+func runNodeExpression(t *testing.T, harness, expression string) map[string]any {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available; skipping executable DOM test")
+	}
+	code := harness + "\nvar __result = " + expression + ";\nprocess.stdout.write(JSON.stringify(__result));"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, node, "-e", code).Output()
+	if err != nil {
+		t.Fatalf("node script failed: %v", err)
+	}
+	result := map[string]any{}
+	if err := json.Unmarshal(output, &result); err != nil {
+		t.Fatalf("output is not JSON: %v (%s)", err, output)
+	}
+	return result
+}
+
+func TestSnapshotAndActionWalkAgreeOnHiddenSubtrees(t *testing.T) {
+	snapshot := runNodeExpression(t, nodeHiddenHarness, buildScript(10))
+	elements, _ := snapshot["elements"].([]any)
+	if len(elements) != 3 {
+		t.Fatalf("observed elements = %+v", snapshot["elements"])
+	}
+	names := make([]string, 0, len(elements))
+	roles := make([]string, 0, len(elements))
+	for _, raw := range elements {
+		element, _ := raw.(map[string]any)
+		names = append(names, element["name"].(string))
+		roles = append(roles, element["role"].(string))
+	}
+	if roles[0] != "document" || names[1] != "A" || names[2] != "A" {
+		t.Fatalf("observed roles/names = %v %v", roles, names)
+	}
+
+	first := runNodeExpression(t, nodeHiddenHarness, "({result: "+buildActionScript(ActionRequest{
+		Ordinal: 1, Action: "click", Expected: ActionIdentity{Role: "button", Name: "A"},
+	})+", clicked: globalThis.__clicked})")
+	action, _ := first["result"].(map[string]any)
+	if action["matched"] != true || action["injected"] != true || action["ok"] != true {
+		t.Fatalf("action = %+v", first)
+	}
+	if first["clicked"] != "A1" {
+		t.Fatalf("ordinal 1 clicked %v, want A1 (hidden subtrees must not be counted)", first["clicked"])
+	}
+
+	second := runNodeExpression(t, nodeHiddenHarness, "({result: "+buildActionScript(ActionRequest{
+		Ordinal: 2, Action: "click", Expected: ActionIdentity{Role: "button", Name: "A"},
+	})+", clicked: globalThis.__clicked})")
+	if second["clicked"] != "A2" {
+		t.Fatalf("ordinal 2 clicked %v, want A2", second["clicked"])
+	}
+}

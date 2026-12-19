@@ -33,6 +33,7 @@ type fakeCDP struct {
 	visibility     map[string]string
 	focused        map[string]bool
 	errorMethods   map[string]string
+	methodDelays   map[string]time.Duration
 	redirectList   string
 	rawList        []byte
 	actionOutcomes map[string]map[string]any
@@ -58,6 +59,7 @@ func newFakeCDP(t *testing.T, frameTree frameTree, evals map[string]evalResult) 
 		visibility:     map[string]string{},
 		focused:        map[string]bool{},
 		errorMethods:   map[string]string{},
+		methodDelays:   map[string]time.Duration{},
 		actionOutcomes: map[string]map[string]any{},
 		actionRaws:     map[string]json.RawMessage{},
 	}
@@ -177,6 +179,12 @@ func (f *fakeCDP) setErrorMethod(method, message string) {
 	f.mu.Unlock()
 }
 
+func (f *fakeCDP) setMethodDelay(method string, delay time.Duration) {
+	f.mu.Lock()
+	f.methodDelays[method] = delay
+	f.mu.Unlock()
+}
+
 func (f *fakeCDP) setRedirectTo(target string) {
 	f.mu.Lock()
 	f.redirectList = target
@@ -246,6 +254,9 @@ func (f *fakeCDP) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.methods = append(f.methods, message.Method)
 		delay := f.delay
+		if methodDelay, ok := f.methodDelays[message.Method]; ok {
+			delay = methodDelay
+		}
 		tree := f.frameTree
 		evals := f.evals
 		errorMessage := f.errorMethods[message.Method]
@@ -952,6 +963,52 @@ func TestExecuteDisabledAndReadonlyAreUnsupported(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecuteWorldSetupFailureIsNotInjected(t *testing.T) {
+	t.Run("protocol", func(t *testing.T) {
+		fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+		fake.setErrorMethod("Page.createIsolatedWorld", "no such frame")
+		provider, err := New(Config{Endpoint: fake.endpoint()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := provider.Execute(context.Background(), ActionRequest{
+			Handle:   Handle{Endpoint: fake.endpoint(), TargetID: "tab-1", WebSocketURL: fake.wsBase + "/devtools/page/tab-1"},
+			FrameID:  "F-main",
+			Ref:      "snap:e1",
+			Action:   "click",
+			Expected: ActionIdentity{Role: "button", Name: "Submit"},
+		})
+		if !errors.Is(err, ErrNoTarget) {
+			t.Fatalf("err = %v", err)
+		}
+		if result == nil || result.Injected {
+			t.Fatalf("world setup failure must not be injected: %+v", result)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		fake := newFakeCDP(t, sampleFrameTree(), sampleEvals())
+		fake.setMethodDelay("Page.createIsolatedWorld", 500*time.Millisecond)
+		provider, err := New(Config{Endpoint: fake.endpoint(), CommandTimeout: 50 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := provider.Execute(context.Background(), ActionRequest{
+			Handle:   Handle{Endpoint: fake.endpoint(), TargetID: "tab-1", WebSocketURL: fake.wsBase + "/devtools/page/tab-1"},
+			FrameID:  "F-main",
+			Ref:      "snap:e1",
+			Action:   "click",
+			Expected: ActionIdentity{Role: "button", Name: "Submit"},
+		})
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("err = %v", err)
+		}
+		if result == nil || result.Injected {
+			t.Fatalf("world setup timeout must not be injected: %+v", result)
+		}
+	})
 }
 
 func TestActionScriptEmbedsTextSafelyAndMarksItself(t *testing.T) {

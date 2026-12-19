@@ -4,6 +4,8 @@ package uia
 
 import "unsafe"
 
+const patternActionsSupported = true
+
 // callGetCurrentPattern passes the 16-byte PATTERNID GUID by reference, which
 // is the Windows x64 variadic/method ABI convention for a composite larger than
 // 8 bytes (a pointer to caller-allocated storage).

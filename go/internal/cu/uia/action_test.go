@@ -56,15 +56,19 @@ func (d *fakeDriver) setValue(text string) error {
 }
 
 type fakeAccess struct {
-	driver *fakeDriver
-	err    error
-	names  []string
+	driver    *fakeDriver
+	err       error
+	names     []string
+	onAcquire func()
 }
 
 func (a *fakeAccess) acquire(name string) (patternDriver, error) {
 	a.names = append(a.names, name)
 	if a.err != nil {
 		return nil, a.err
+	}
+	if a.onAcquire != nil {
+		a.onAcquire()
 	}
 	return a.driver, nil
 }
@@ -298,6 +302,16 @@ func TestExecutePatternInvokeMappings(t *testing.T) {
 			t.Fatalf("calls = %+v", driver.calls)
 		}
 	})
+	t.Run("disabled-rejected", func(t *testing.T) {
+		driver := &fakeDriver{}
+		result, err := executePattern(context.Background(), Node{Role: "button", States: []string{"disabled"}, Actions: []string{"invoke"}}, &fakeAccess{driver: driver}, ActionRequest{Action: "click"})
+		if result != nil || !errors.Is(err, ErrNotSupported) {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+		if len(driver.calls) != 0 {
+			t.Fatalf("disabled element reached a Pattern: %+v", driver.calls)
+		}
+	})
 }
 
 func TestExecutePatternExpandCollapseAndScroll(t *testing.T) {
@@ -341,6 +355,21 @@ func TestExecutePatternExpandCollapseAndScroll(t *testing.T) {
 		result, err := executePattern(context.Background(), Node{Role: "pane", Actions: []string{"scroll"}}, access, ActionRequest{Action: "scroll", Direction: "up", Amount: 1})
 		if result != nil || !errors.Is(err, ErrNotSupported) {
 			t.Fatalf("result=%+v err=%v", result, err)
+		}
+	})
+	t.Run("scroll-cancelled-before-call-not-injected", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		driver := &fakeDriver{}
+		access := &fakeAccess{driver: driver, onAcquire: cancel}
+		result, err := executePattern(ctx, Node{Role: "pane", Actions: []string{"scroll"}}, access, ActionRequest{Action: "scroll", Direction: "down", Amount: 1})
+		if err == nil {
+			t.Fatal("cancelled scroll returned no error")
+		}
+		if result == nil || result.Injected {
+			t.Fatalf("cancelled-before-call result = %+v", result)
+		}
+		if len(driver.calls) != 0 {
+			t.Fatalf("scroll was called after cancellation: %+v", driver.calls)
 		}
 	})
 }

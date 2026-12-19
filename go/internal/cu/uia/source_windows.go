@@ -31,7 +31,7 @@ func newPlatformSource() TreeSource { return &windowsSource{} }
 
 func (*windowsSource) Available() bool { return true }
 
-func (*windowsSource) ActionsAvailable() bool { return true }
+func (*windowsSource) ActionsAvailable() bool { return patternActionsSupported }
 
 // Execute runs one Pattern action on the element at the recorded DFS ordinal.
 // It re-traverses the live control-view tree on a dedicated MTA thread, verifies

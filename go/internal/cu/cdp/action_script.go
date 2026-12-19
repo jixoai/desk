@@ -109,12 +109,12 @@ const actionScriptTemplate = `(function () {
     if (el.tagName === 'INPUT' && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) return clean(el.value);
     return clean(el.innerText || el.textContent || '');
   }
-  function visible(el) {
+  function styleHidden(el) {
     var style = null;
     try { style = window.getComputedStyle(el); } catch (err) { style = null; }
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || parseFloat(style.opacity || '1') === 0)) {
-      return false;
-    }
+    return !!(style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || parseFloat(style.opacity || '1') === 0));
+  }
+  function rectVisible(el) {
     var rect = el.getBoundingClientRect();
     var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
     var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -125,7 +125,11 @@ const actionScriptTemplate = `(function () {
     var found = null;
     function walk(el) {
       if (found || !el || el.nodeType !== 1 || SKIP[el.tagName]) return;
-      if (visible(el)) {
+      // Match the observation walk exactly: a style-hidden element also hides
+      // its subtree (no descent). A merely offscreen rectangle is skipped but
+      // its children are still visited.
+      if (styleHidden(el)) return;
+      if (rectVisible(el)) {
         if (index === ORDINAL) { found = el; return; }
         index++;
       }

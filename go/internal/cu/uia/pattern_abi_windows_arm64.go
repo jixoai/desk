@@ -4,6 +4,8 @@ package uia
 
 import "unsafe"
 
+const patternActionsSupported = true
+
 // callGetCurrentPattern passes the 16-byte PATTERNID GUID by value in two
 // general-purpose registers (x1/x2) with the out pointer in x3, matching the
 // Windows ARM64 composite ABI. Passing a pointer here (the x64 form) would make

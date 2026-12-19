@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jixoai/desk/go/internal/cu/cdp"
 	"github.com/jixoai/desk/go/internal/cu/desktop"
 	"github.com/jixoai/desk/go/internal/cu/profile"
 	"github.com/jixoai/desk/go/internal/cu/uia"
@@ -322,7 +323,7 @@ func TestActUndeclaredFallbackCategoryDoesNotFallback(t *testing.T) {
 	})
 	token := s.token(t)
 	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-undeclared")
-	body := refActBody("f91f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c98", "task-uia-undeclared", "task-uia-undeclared:step-1", snapshotID, version, "invoke", snapshotID+":e2")
+	body := refActBody("f91f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c98", "task-uia-undeclared", "task-uia-undeclared:step-1", snapshotID, version, "click", snapshotID+":e2")
 	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
 	if status != http.StatusServiceUnavailable || errorCode(receipt) != "backend_unavailable" {
 		t.Fatalf("act = %d %+v", status, receipt)
@@ -346,7 +347,7 @@ func TestActSemanticTimeoutDoesNotFallback(t *testing.T) {
 	})
 	token := s.token(t)
 	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-timeout")
-	body := refActBody("fa1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c99", "task-uia-timeout", "task-uia-timeout:step-1", snapshotID, version, "invoke", snapshotID+":e2")
+	body := refActBody("fa1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c99", "task-uia-timeout", "task-uia-timeout:step-1", snapshotID, version, "click", snapshotID+":e2")
 	body["timeout_ms"] = 100
 	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
 	if status != 200 {
@@ -742,7 +743,7 @@ func TestActUIANoFallbackAfterUncertainOrDelivered(t *testing.T) {
 		})
 		token := s.token(t)
 		snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-uncertain")
-		body := refActBody("411f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c81", "task-uia-uncertain", "task-uia-uncertain:step-1", snapshotID, version, "invoke", snapshotID+":e2")
+		body := refActBody("411f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c81", "task-uia-uncertain", "task-uia-uncertain:step-1", snapshotID, version, "click", snapshotID+":e2")
 		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
 		if status != 200 {
 			t.Fatalf("act = %d %+v", status, receipt)
@@ -766,12 +767,12 @@ func TestActUIANoFallbackAfterUncertainOrDelivered(t *testing.T) {
 		fake.setAction(&uia.ActionResult{Backend: "uia_pattern", Pattern: "invoke", Injected: true}, nil)
 		s, _, input := startUIAServer(t, fake, nil)
 		installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, &profile.Fallback{
-			On:  []string{"uia_blocked"},
+			On:  []string{"verification_failed"},
 			Act: []string{"desk_input"},
 		})
 		token := s.token(t)
 		snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-verify")
-		body := withPixelExpectation(refActBody("511f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c82", "task-uia-verify", "task-uia-verify:step-1", snapshotID, version, "invoke", snapshotID+":e2"))
+		body := withPixelExpectation(refActBody("511f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c82", "task-uia-verify", "task-uia-verify:step-1", snapshotID, version, "click", snapshotID+":e2"))
 		status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
 		if status != 200 || receipt["ok"] != false {
 			t.Fatalf("act = %d %+v", status, receipt)
@@ -991,6 +992,74 @@ func TestActCDPNoFallbackAfterUncertainActionError(t *testing.T) {
 	defer input.mu.Unlock()
 	if input.clicks != 0 {
 		t.Fatalf("uncertain CDP action injected pointer input: %d", input.clicks)
+	}
+}
+
+func TestActCDPWorldSetupTimeoutFallsBackToDeskInput(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	desktop := newFakeDesktop()
+	desktop.window.Exe = `C:\Apps\chrome.exe`
+	desktop.window.Class = "Chrome_WidgetWin_1"
+	desktop.window.Title = "Example App - Chrome"
+	input := newFakeInput(desktop)
+	s := startTestServer(t, func(config *Config) {
+		config.Desktop = desktop
+		config.Input = input
+		config.CDP = cdp.Config{Endpoint: fake.endpoint(), CommandTimeout: 50 * time.Millisecond}
+	})
+	installCDPActionProfile(t, s, []string{"cdp", "desk_input"}, &profile.Fallback{
+		On:  []string{"timeout"},
+		Act: []string{"desk_input"},
+	})
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "chrome.exe", "task-cdp-world-timeout")
+	// The expression is never sent: the isolated-world setup times out.
+	fake.setWorldDelay(200 * time.Millisecond)
+
+	body := withPixelExpectation(refActBody("fd1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c9c", "task-cdp-world-timeout", "task-cdp-world-timeout:step-1", snapshotID, version, "click", snapshotID+":e1"))
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != true || receipt["backend"] != "desk_input" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	detail, _ := receipt["detail"].(map[string]any)
+	attempts, _ := detail["attempts"].([]any)
+	if len(attempts) != 1 {
+		t.Fatalf("attempts = %+v", detail)
+	}
+	first, _ := attempts[0].(map[string]any)
+	if first["backend"] != "cdp" || first["category"] != "timeout" {
+		t.Fatalf("attempt = %+v", first)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 1 {
+		t.Fatalf("fallback clicks = %d", input.clicks)
+	}
+}
+
+func TestActCDPRefOrdinalMatchesObservationWithDuplicateNames(t *testing.T) {
+	fake := newFakeServiceCDP(t)
+	fake.setEvalShape(2, "A")
+	fake.setEvalSecondName("A")
+	s, _, _ := startCDPServer(t, fake)
+	installCDPActionProfile(t, s, []string{"cdp"}, nil)
+	token := s.token(t)
+	snapshotID, version := observeAndSnapshot(t, s, token, "chrome.exe", "task-cdp-ordinal")
+	body := refActBody("fe1f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c9d", "task-cdp-ordinal", "task-cdp-ordinal:step-1", snapshotID, version, "click", snapshotID+":e2")
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != 200 || receipt["ok"] != true {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	expressions := fake.actionExpressionList()
+	if len(expressions) != 1 {
+		t.Fatalf("action expressions = %d", len(expressions))
+	}
+	script := expressions[0]
+	if !strings.Contains(script, "var ORDINAL = 1;") {
+		t.Fatalf("ref e2 did not use the observed ordinal 1: %s", script)
+	}
+	if !strings.Contains(script, `var EXPECTED_NAME = "A";`) {
+		t.Fatalf("duplicate-name identity was not sent: %s", script)
 	}
 }
 

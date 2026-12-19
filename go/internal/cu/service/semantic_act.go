@@ -697,9 +697,10 @@ func (s *Server) executeSemanticAttempt(ctx context.Context, record *snapshotRec
 	if err != nil {
 		failure := semanticActionError(candidate.Provider, err)
 		injected := result != nil && result.Injected
-		if failure.Code == "timeout" && started {
-			// The Pattern/DOM call was already sent; an unknown outcome must not
-			// be retried or fallback-ed.
+		if failure.Code == "timeout" && started && result == nil {
+			// UIA cannot report whether a timed-out COM call reached the Pattern
+			// method, so treat it as possibly injected. CDP reports an explicit
+			// result (Injected=false before the expression, true after it).
 			injected = true
 		}
 		return semanticAttempt{apiErr: failure, injected: injected, plan: plan, started: started}
