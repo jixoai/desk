@@ -83,7 +83,9 @@ jobs:
   native:
     name: native nsh (macOS)
     runs-on: macos-latest
-    timeout-minutes: 60
+    # Cold run 50517288170 took 41m7s (Rust crate 8m, headless runner 11m46s,
+    # release runner 14m24s). 90m leaves headroom; no unpinned cache action.
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: apps/fde2e-desk
@@ -94,12 +96,13 @@ jobs:
       - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
           version: v0.10.1
-      - name: Ensure cargo
+      - name: Require preinstalled cargo
         run: |
-          if ! cargo --version >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
+          # macos-latest includes Rust stable. Prefer the runner's cargo and
+          # fail clearly rather than piping an unpinned rustup installer.
+          if ! command -v cargo >/dev/null 2>&1; then
+            echo "cargo is missing on this runner; refusing an unpinned rustup installer" >&2
+            exit 1
           fi
           cargo --version
       - name: Show toolchain

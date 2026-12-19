@@ -65,24 +65,28 @@ public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）�
 - `NativeShell` 的控件文案走中文 `labels`；不保留外观 toggle（没有持久化偏好存储），
   外观跟随系统，避免重启后设置悄悄失效。
 - 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带
-  `--self-test`）检查唯一入口、禁 `nsh/base` 直连、禁遗留颜色/圆角 token；
-  `test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
+  `--self-test`）检查 `App.*`（含 `App.ts`）与 `src/**`（含 `src/vendor`、
+  `src/third_party`，只跳过构建/缓存目录）：唯一入口、禁 `nsh/base` 直连、
+  禁 `createRequire`/`require.resolve`/别名 `require`、禁遗留颜色/圆角/任意颜色与
+  阴影 token（如 `bg-[red]`、`text-[#fff]`、`shadow-[...]`；非颜色任意尺寸如
+  `text-[13px]` 允许）；`test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
 - 许可：`install-app.sh` 在 `nsh package` 后把 submodule 的 `LICENSE`/`NOTICE` 与
   `THIRD_PARTY_NOTICES.md`（含 SG MIT 与 DeepLethe theme MIT 全文）写入
   `.app/Contents/Resources/licenses/`，按原身份、entitlements 与 runtime 选项重签，
   再 `codesign --verify --deep --strict`；`--package-only` 用于 CI 验证打包与许可、
-  不安装到 `/Applications`。CI 用 ad-hoc 身份验证这条路径；Developer ID 沿用同一
-  脚本（保留 entitlements/runtime），需在签名机上再复核一次。
+  不安装到 `/Applications`。CI 用 ad-hoc 身份验证这条路径；Developer ID 与公证的
+  顺序及核对命令见下文「许可写入、重签与公证顺序」。
 
 ### NSH runtime baseline
 
-- 本仓库目前**没有** nsh runtime pin：`nsh.lock` 只记录 `ext/fde2e-desk-native`
-  这个 nshm，workflows/scripts 里没有 nsh 版本号。
+- 本仓库**没有仓库级（repo-wide）nsh runtime pin**：`nsh.lock` 只记录
+  `ext/fde2e-desk-native` 这个 nshm；唯一固定 nsh 版本的地方是 CI `native` job
+  （`native-shell/setup-nsh` 固定 `v0.10.1`），打包/安装脚本本身不带 nsh 版本号。
 - SG `sg-v1.6.0` 的 `INTEGRATION.md` 基线是 **nsh 0.10.1（`b799cb0`）**；本应用的
   目标/验证版本同此。CI 的 `native` job 用 `native-shell/setup-nsh` 固定
   `v0.10.1`，跑 `nsh check`/`nsh test`/`nsh build` 与 `install-app.sh --package-only`。
-- 本地 Windows 仅有 nsh 0.10.0（`C:\Users\gaube\AppData\Local\nsh\bin\nsh.exe`），
-  只能作为清晰的**部分诊断**，不能当作 0.10.1 的通过证据；macOS 真机与截图仍需单独走查。
+- 本地 Windows 上临时安装的 nsh 0.10.0（路径因机器而异，不入仓库）只能作为清晰的
+  **部分诊断**，不能当作 0.10.1 的通过证据；macOS 真机与截图仍需单独走查。
 - 需要在本地固定 0.10.1 时，按 nsh 安装文档用 `NSH_VERSION=v0.10.1` 安装，或使用
   `native-shell/setup-nsh`。
 
@@ -104,9 +108,40 @@ scripts/install-app.sh                 # 打包 → 安装到 /Applications
 写入并校验许可后用同一身份重签，再替换 `/Applications/fde2e desk.app` 并注册到
 LaunchServices。
 
-**关于 notarize**：本机自用可以不做；但实测未公证的 Developer ID 应用在 macOS 26 上
-TCC 行为更不可控（详见 `docs/macos-tcc-diagnosis.md`），对外分发前应补
-`notarytool submit` + `stapler staple`。
+### 许可写入、重签与公证顺序（签名机复核）
+
+写入 `Contents/Resources/licenses/` 会改变 bundle 资源，所以顺序必须是：
+
+1. `nsh package ...` 打包；
+2. 写入三份许可 → 按原身份/entitlements/runtime 重签 → `codesign --verify --deep --strict`；
+3. 对外分发时，在**最终重签后**的 bundle 上公证：
+   `xcrun notarytool submit <zip|dmg> --keychain-profile <profile> --wait`；
+4. `xcrun stapler staple "fde2e desk.app"` → `xcrun stapler validate "fde2e desk.app"`，再安装/分发。
+
+重签必须发生在公证/staple 之前；公证后再改资源或重签都会让封条/公证失效。
+
+脚本重签**不带 `--timestamp`**：本机自用可以；对外分发前应在签名机按原身份、
+entitlements、runtime 补一次带 `--timestamp` 的最终签名（Developer ID 需要访问
+Apple 时间戳服务；ad-hoc 不支持 `--timestamp`，CI 的 ad-hoc 路径不受影响），然后再
+公证/staple。示例：`codesign --force --deep --sign "$ID" --options runtime --entitlements <plist> --timestamp "fde2e desk.app"`。
+
+Developer ID 签名机核对命令（CI `native` job 只跑
+`NSH_SIGN_IDENTITY=adhoc ... --package-only`，**不覆盖** Developer ID 签名、
+entitlements 在 Developer ID 下的保留、公证、staple 或 `spctl` 验收）：
+
+```bash
+codesign --verify --deep --strict --verbose=2 "fde2e desk.app"
+codesign -d --entitlements :- "fde2e desk.app"       # 重签后 entitlements 仍在
+codesign -d -r- "fde2e desk.app" 2>&1 | tail -1      # DR: identifier + Developer ID，不是 cdhash
+codesign -dv --verbose=4 "fde2e desk.app" 2>&1 | grep -E 'Authority|TeamIdentifier|flags'
+ls -l "fde2e desk.app/Contents/Resources/licenses"    # 三份许可都存在
+xcrun notarytool submit <zip|dmg> --keychain-profile <profile> --wait
+xcrun stapler validate "fde2e desk.app"
+spctl -a -vv --type execute "fde2e desk.app"         # accepted / Notarized Developer ID
+```
+
+未公证的 Developer ID 应用在 macOS 26 上 TCC 行为更不可控（详见
+`docs/macos-tcc-diagnosis.md`），对外分发前应完成公证 + staple。
 
 ## 签名必须是稳定身份（关键，别踩回去）
 

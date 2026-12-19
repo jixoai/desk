@@ -29,17 +29,17 @@ coach 浮窗必须继续 `Window.open` + `kind: "panel"` + `floating` + `transpa
 ### D5. 单一入口 + 门禁
 
 - `apps/fde2e-desk/src/ui/solid-glass.ts` 是唯一 barrel：必须恰好一条 `export * from "../../../../third_party/nsh-solid-glass/src/sg/index";`，不得再导出 `nsh/base` 或 demo 文件。
-- `scripts/solid-glass-imports.mjs --app apps/fde2e-desk` 用 tokenizer 扫描 `App.*` 与 `src/**`（`.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`）：
-  1. 只有 barrel 可以到达 `third_party/nsh-solid-glass/src/sg/**`；specifier 先归一化/解析，`./`、`../`、query、`/abs`、裸路径都不能绕过；
+- `scripts/solid-glass-imports.mjs --app apps/fde2e-desk` 用 tokenizer 扫描 `App.*`（含 `App.ts`）与 `src/**`（含 `src/vendor`、`src/third_party`，只跳过构建/缓存目录；扩展名 `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`）：
+  1. 只有 barrel 可以到达 `third_party/nsh-solid-glass/src/sg/**`；相对 specifier 必须解析到匹配的 vendor 根后才判断（不靠字面 vendor 子串），`./`、`../`、query、`/abs`、裸路径都不能绕过；
   2. 消费者文件不得直接 import `nsh/base`（所有控件走 SG barrel）；
-  3. 多行 import、`.jsx`、`import()`、`require()`、template literal specifier 全部被拒绝；
-  4. 消费者文件不得出现命名/任意/字面的旧 style token（`bg-black`/`text-red-500`/`border-gray-200`/`bg-[red]`/`rounded-*`/hex/`oklch()`/`rgb()`）。
-- 脚本带 `--self-test`：干净 fixture 通过；直接/归一化/多行/`.jsx`/动态/`require`/template vendor 入口、`nsh/base`、命名/任意颜色与 barrel drift 都会被拒绝。
-- CI 的 `build` job checkout `submodules: recursive`，运行 gate/theme/Node 测试与 `openspec validate`；新增 macOS `native` job 用 `native-shell/setup-nsh` 固定 nsh `v0.10.1`，运行 `nsh check`/`nsh test`/`nsh build` 和 `install-app.sh --package-only`。
+  3. 多行 import、`.jsx`、`import()`、`require()`、`require.resolve()`、`createRequire`、别名 `require`、template literal specifier 全部被拒绝；
+  4. 消费者文件不得出现命名颜色、任意颜色/阴影值（`bg-[red]`/`text-[#fff]`/`shadow-[...]`）、字面颜色、圆角或 `rounded-[...]`（`bg-black`/`text-red-500`/`border-gray-200`/`rounded-*`/hex/`oklch()`/`rgb()`）；非颜色任意尺寸（`text-[13px]`）允许。
+- 脚本带 `--self-test`：干净 fixture 通过；fixture 使用独立匹配的 vendor 根与归一化路径（不含字面 `third_party/nsh-solid-glass/src/sg` 子串）；直接/归一化/多行/`.jsx`/动态/`require`/`require.resolve`/`createRequire`/别名 require/template vendor 入口、`App.ts`/`src/vendor`/`src/third_party`、`nsh/base`、命名/任意颜色与阴影、barrel drift 都会被拒绝。
+- CI 的 `build` job checkout `submodules: recursive`，运行 gate/theme/Node 测试与 `openspec validate`；新增 macOS `native` job 用 `native-shell/setup-nsh` 固定 nsh `v0.10.1`，优先使用 runner 预装 cargo（不引入未 pin 的 rustup 安装器），`timeout-minutes: 90`，运行 `nsh check`/`nsh test`/`nsh build` 和 `install-app.sh --package-only`。
 
 ### D6. NSH runtime 不 bump
 
-仓库没有 runtime pin（`nsh.lock` 只记录 `ext/fde2e-desk-native`，workflows/scripts 没有 nsh 版本），因此不 bump 任何现有 pin；CI 的 `native` job 用 `native-shell/setup-nsh` 固定 nsh `v0.10.1` 作为目标/验证版本。SG `sg-v1.6.0` 的上游基线是 nsh `0.10.1`（`b799cb0`）。本机 Windows 只有 nsh 0.10.0，仅作临时副本上的 partial diagnostic（去掉 Rust 依赖 + stub native），不能当作 0.10.1 证据。
+仓库没有仓库级 runtime pin（`nsh.lock` 只记录 `ext/fde2e-desk-native`）；唯一固定 nsh 版本的是 CI `native` job 通过 `native-shell/setup-nsh` 固定的 `v0.10.1`，打包/安装脚本本身不带版本号，因此不 bump 任何现有 pin。SG `sg-v1.6.0` 的上游基线是 nsh `0.10.1`（`b799cb0`）。本机 Windows 只有 nsh 0.10.0，仅作临时副本上的 partial diagnostic（去掉 Rust 依赖 + stub native），不能当作 0.10.1 证据。
 
 ### D7. 状态语义映射到 SG tone
 
@@ -63,6 +63,6 @@ SG `Badge`/`Dot`/`Button` 在组件体里把 `tone`/`variant` 读成局部常量
 
 - `nsh check`/`nsh test`/`nsh build` 已由新 macOS CI `native` job 在 0.10.1 上覆盖，另用本机 nsh 0.10.0 的临时副本（stub native、无 Rust）做 partial diagnostic：`nsh check` 曾抓到 `src/shell.ts` lane predicate 缺 `subscribers` 的真实类型错误，已修复；修复后 check/test/build 均通过。真实 macOS 桌面（TCC 提示、托盘、coach 浮窗与截图）仍需合并前人工走查。
 - coach 的 460×480 固定约束已写入 `Window.open`（min=max、resizable:false），并有 `test/window-config.test.mjs` 守住；headless runner 不能证明真实 AppKit frame，留 macOS 实机确认。
-- 许可文件由 `install-app.sh` 在打包后写入 `Contents/Resources/licenses/`，再按原身份/entitlements/runtime 重签并 `codesign --verify --deep --strict`；`--package-only` 让 CI 在真实 `.app` 上验证文件存在与签名，不装 `/Applications`。
+- 许可文件由 `install-app.sh` 在打包后写入 `Contents/Resources/licenses/`，再按原身份/entitlements/runtime 重签并 `codesign --verify --deep --strict`；`--package-only` 让 CI 在真实 `.app` 上验证文件存在与签名，不装 `/Applications`。README 记录「打包→写入许可→重签→公证→staple」顺序、`--timestamp` 说明与 Developer ID 签名机核对命令（entitlements/DR/`spctl`/notary）；CI 只跑 ad-hoc，不覆盖 Developer ID 签名、公证、staple 或 `spctl` 验收，需签名机复核。
 - 主题等价测试绑定 submodule 文件；升 tag 时必须同时更新副本并跑测试。
 - 门禁的正则只覆盖消费者文件，不扫描 submodule；SG 自身可以用 `nsh/base` 与 class。

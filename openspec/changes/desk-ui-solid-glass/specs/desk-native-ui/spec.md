@@ -65,24 +65,31 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 ### Requirement: 导入与风格门禁覆盖全部绕过路径
 
-门禁 MUST 对 specifier 做归一化/路径解析后判断 vendored SG；MUST 扫描 `App.*` 与 `src/**` 的 `.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`；MUST 解析多行 import、动态 `import()`、`require()` 与 template-literal specifier；MUST 要求 barrel 恰好一条 public index export，不得额外导出 `nsh/base` 或 demo；MUST 覆盖命名颜色（`bg-black`、`text-red-500`、`border-gray-200`）、任意值（`bg-[red]`）、圆角与字面颜色。`--self-test` MUST 包含这些绕过用例。
+门禁 MUST 对 specifier 归一化/解析后判断 vendored SG；MUST 扫描 `App.*`（含 `App.ts`）与 `src/**`（含 `src/vendor`、`src/third_party`，仅跳过构建/缓存）；MUST 拒绝多行/`.jsx`/动态 import、`require()`/`require.resolve()`/`createRequire`/别名 `require`、template specifier、`nsh/base` 直连、命名/任意颜色与阴影、圆角与字面颜色。非颜色任意尺寸（如 `text-[13px]`）MUST NOT 误报。`--self-test` MUST 覆盖绕过用例。
 
 #### Scenario: 第二入口与绕过都被拒绝
 
-- **GIVEN** 消费者文件用 `./`/`../`、多行、`.jsx`、动态 import、`require` 或 template literal 指向 vendored SG
+- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`）用归一化 `./`/`../`、多行、`.jsx`、动态 import、`require`、`require.resolve`、`createRequire`、别名 `require` 或 template literal 指向 vendored SG
 - **WHEN** 运行 import gate
-- **THEN** 每个文件都产生非零退出与可定位违规
-- **AND** clean fixture 仍然通过
+- **THEN** 相对路径先解析到匹配的 vendor 根（fixture 用独立 vendor 根与归一化路径，不靠字面 vendor 子串），每个文件都产生非零退出与可定位违规
+- **AND** clean fixture（含 `text-[13px]`）仍然通过
 
 #### Scenario: barrel 漂移被拒绝
 
 - **GIVEN** barrel 导出 `src/sg/ui` 或额外 `nsh/base`
 - **WHEN** 运行 import gate
-- **THEN** gate 报 barrel 必须恰好一条 public index export
+- **THEN** gate 报 barrel 必须恰好一条 public index export，不得额外导出 `nsh/base` 或 demo
+
+#### Scenario: 命名/任意颜色与阴影被拒绝
+
+- **GIVEN** 消费者文件使用 `bg-black`、`text-red-500`、`border-gray-200`、`bg-[red]`、`text-[#fff]`、`shadow-[...]`、`rounded-[...]` 或字面 hex/`oklch()`/`rgb()`
+- **WHEN** 运行 import gate
+- **THEN** 每条样式命中的文件都产生违规
+- **AND** 仅使用 `text-[13px]`、`border-[1.5px]` 的 clean fixture 通过
 
 ### Requirement: 二进制分发包含 MIT notices
 
-`install-app.sh` SHALL 在 `nsh package` 后把 NSH-Solid-Glass `LICENSE`/`NOTICE` 与含 SG、DeepLethe theme MIT 全文的 `THIRD_PARTY_NOTICES.md` 写入 `.app/Contents/Resources/licenses/`，随后按原身份、entitlements 与 runtime 选项重签，并 `codesign --verify --deep --strict`。`--package-only` MUST 在 CI 中验证真实 `.app` 的这些文件存在且签名有效，不安装 `/Applications`。
+`install-app.sh` SHALL 在 `nsh package` 后把 NSH-Solid-Glass `LICENSE`/`NOTICE` 与含 SG、DeepLethe theme MIT 全文的 `THIRD_PARTY_NOTICES.md` 写入 `.app/Contents/Resources/licenses/`，随后按原身份、entitlements 与 runtime 选项重签，并 `codesign --verify --deep --strict`。`--package-only` MUST 在 CI 中验证真实 `.app` 的这些文件存在且签名有效，不安装 `/Applications`。README MUST 记录重签在公证/staple 之前的顺序、`--timestamp` 说明与 Developer ID 签名机核对命令；ad-hoc CI 不验证 Developer ID、公证、staple 或 `spctl`。
 
 #### Scenario: 打包产物含许可且签名有效
 
@@ -92,11 +99,11 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 ### Requirement: 原生 toolchain 与窗口约束
 
-CI MUST 在 macOS runner 上用 `native-shell/setup-nsh` 固定 nsh `0.10.1` 运行 `nsh check`/`nsh test`/`nsh build`。coach `Window.open` MUST 显式声明 `minSize = maxSize = 460×480` 且 `resizable: false`，不得继承主窗口 `window.minSize` 的 760×560 约束。
+CI MUST 在 macOS runner 上用 `native-shell/setup-nsh` 固定 nsh `0.10.1` 运行 `nsh check`/`nsh test`/`nsh build`，优先使用 runner 预装 cargo 而不是未 pin 的 rustup 安装器。coach `Window.open` MUST 显式声明 `minSize = maxSize = 460×480` 且 `resizable: false`，不得继承主窗口 `window.minSize` 的 760×560 约束。
 
 #### Scenario: 主窗口最小尺寸不夹住 coach
 
 - **GIVEN** `nsh.json` 主窗口 minSize 为 760×560
 - **WHEN** coach 以 panel 打开
 - **THEN** coach 的 per-window 约束固定为 460×480
-- **AND** `apps/fde2e-desk/test/window-config.test.mjs` 静态守住该配置
+- **AND** `apps/fde2e-desk/test/window-config.test.mjs` 作为 source-text drift guard 守住该配置（不运行 AppKit；真实约束由 macOS 实机走查确认）
