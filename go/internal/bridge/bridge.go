@@ -94,6 +94,13 @@ const (
 	// remoteMu. A hung renewal can hold it indefinitely; input is already off,
 	// and the 3s lease remains the fallback for the claim file.
 	closeRemoteLockTimeout = time.Second
+	// remoteHandlerLockTimeout bounds how long an HTTP claim/release handler
+	// waits for remoteMu. It is deliberately above one store lock budget, where
+	// the local lock and the file lock may each wait up to 1s (~2s total), so a
+	// normally slow renewal still serializes instead of returning a spurious
+	// 503. A permanently stuck holder now yields an explicit timeout instead of
+	// pinning the viewer request forever.
+	remoteHandlerLockTimeout = 3 * time.Second
 	// remoteHeartbeatBatchTimeout caps one parallel renewal round. It is shorter
 	// than the 3s lease so a stuck session cannot delay every other session's
 	// renewal past expiry.
@@ -207,6 +214,9 @@ type Server struct {
 	// remoteHeartbeatInterval overrides DefaultHeartbeatInterval in tests. Zero
 	// uses the production interval.
 	remoteHeartbeatInterval time.Duration
+	// remoteHandlerLockTimeout overrides remoteHandlerLockTimeout in tests. Zero
+	// uses the production bound.
+	remoteHandlerLockTimeout time.Duration
 	// forwardCloseMu guards forwardCloseWG/forwardClosing. stopInputForwarding
 	// starts an untracked CloseNow goroutine otherwise; Server.Close waits for
 	// those goroutines so a graceful exit does not leave engine sockets
@@ -401,6 +411,8 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "session_closed: the viewer session is closing", http.StatusConflict)
 		case errors.Is(err, remotestate.ErrOwned):
 			http.Error(w, "input_owned: input is controlled by another viewer session", http.StatusConflict)
+		case errors.Is(err, errRemoteLockTimeout):
+			http.Error(w, "remote_state_busy: timed out waiting for the remote input lock", http.StatusServiceUnavailable)
 		default:
 			http.Error(w, "remote_state_unavailable: cannot write the remote input claim", http.StatusServiceUnavailable)
 		}
@@ -425,6 +437,10 @@ func (s *Server) handleReleaseInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := session.releaseRemoteInput(); err != nil {
+		if errors.Is(err, errRemoteLockTimeout) {
+			http.Error(w, "remote_state_busy: timed out waiting for the remote input lock", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, "remote_state_unavailable: cannot clear the remote input claim", http.StatusServiceUnavailable)
 		return
 	}
@@ -1195,11 +1211,15 @@ func (s *Server) remoteHeartbeatLoop() {
 // A single slow store call (cross-process lock, icacls, fsync) must not delay
 // renewals for unrelated sessions, so each target gets its own goroutine. The
 // round waits at most remoteHeartbeatBatchTimeout; any target still pending at
-// that point has its input forwarding disabled immediately (fail closed). When
-// the pending renewal eventually returns, renewRemoteClaim clears the claim
-// itself (a late success after the gate was stopped, or a store error); only a
-// call that never returns is left to the 3s lease. Any store error fails closed
-// inside renewRemoteClaim.
+// that point has its input forwarding disabled immediately (fail closed). A
+// renewal that returns after the deadline normally rechecks the gate and clears
+// the claim it just refreshed. If the round deadline lands exactly between a
+// successful Heartbeat and that recheck, the renewal sees the gate still open
+// and leaves the refreshed lease in place; the next round (one heartbeat
+// interval later) sees the gate is off and clears it. Input is already off in
+// that window, so the delay is not a safety gap. Only a call that never returns
+// is left to the 3s lease. Any store error fails closed inside
+// renewRemoteClaim.
 //
 // A per-session in-flight flag admits at most one renewal goroutine per
 // session: when a store call hangs for good, later rounds skip that session
@@ -1353,9 +1373,14 @@ func (s *Server) waitAsyncEngineCloses() {
 	s.forwardCloseWG.Wait()
 }
 
-// Close releases every remote input claim and closes active sessions. desk-rtc
-// calls it on parent death or SIGTERM so a graceful bridge exit does not leave
-// the machine blocked until the lease expires. It is safe to call twice.
+// Close stops renewal and closes active sessions. It releases the remote input
+// claims that teardown can reach: each session waits at most
+// closeRemoteLockTimeout for remoteMu, so a renewal stuck inside a store call
+// may leave its claim to the 3s lease instead. It also waits for the tracked
+// async engine CloseNow goroutines, but not for synchronous CloseNow calls made
+// under remoteMu or by a session's own wait goroutine. desk-rtc calls it on
+// parent death or SIGTERM so a graceful bridge exit does not leave the machine
+// blocked until the lease expires. It is safe to call twice.
 func (s *Server) Close() {
 	s.heartbeatClosed.Do(func() { close(s.heartbeatStop) })
 	s.mu.Lock()
@@ -1449,6 +1474,15 @@ func (s *Session) tryLockRemote(timeout time.Duration) bool {
 	}
 }
 
+// remoteHandlerTimeout returns the HTTP claim/release budget, honoring the test
+// override on the owning server.
+func (s *Session) remoteHandlerTimeout() time.Duration {
+	if s.srv != nil && s.srv.remoteHandlerLockTimeout > 0 {
+		return s.srv.remoteHandlerLockTimeout
+	}
+	return remoteHandlerLockTimeout
+}
+
 // releaseInput gives input ownership up by restarting the engine connection read-only.
 //
 // The input gate is flipped and the input-capable connection detached under mu
@@ -1476,6 +1510,11 @@ func (s *Session) releaseInput() {
 	if !was || conn == nil {
 		return
 	}
+	// CloseNow precedes the drain on purpose: draining first could inherit a
+	// wedged socket write, which would blow the lease budget before the abort.
+	// The trade-off is that a record already queued inside the engine client
+	// (for example a release-all on blur) may be dropped; loopback makes that
+	// rare, and input is being turned off anyway. See docs/rtc-bridge.md.
 	conn.CloseNow()
 	// A forwardInput that passed the gate before the flip may still be inside
 	// SendInput; wait for it to leave, but never past the fail-closed budget.
@@ -1536,13 +1575,21 @@ var (
 	errSessionClosed = errors.New("bridge: viewer session is closing")
 	// errRemoteStateUnavailable means the shared claim store is unusable.
 	errRemoteStateUnavailable = errors.New("bridge: remote input state is unavailable")
+	// errRemoteLockTimeout means another remote-input operation held remoteMu
+	// past the HTTP handler budget. The handler answers 503 and must not clear
+	// the claim: the in-flight claim/renewal remains authoritative.
+	errRemoteLockTimeout = errors.New("bridge: timed out waiting for the remote input lock")
 )
 
 // claimRemoteInput installs the cross-process claim and switches the engine to
 // input mode as one serialized sequence. It never leaves wantInput enabled
-// without a live claim: any failure first drops input.
+// without a live claim: any failure first drops input. Waiting for remoteMu is
+// bounded so a stuck renewal cannot pin the viewer's HTTP request; a timeout
+// returns errRemoteLockTimeout without touching state.
 func (s *Session) claimRemoteInput(store remoteClaimStore) error {
-	s.remoteMu.Lock()
+	if !s.tryLockRemote(s.remoteHandlerTimeout()) {
+		return errRemoteLockTimeout
+	}
 	defer s.remoteMu.Unlock()
 	if store == nil {
 		s.dropRemoteInputLocked(nil)
@@ -1574,14 +1621,21 @@ func (s *Session) claimRemoteInput(store remoteClaimStore) error {
 // no-op even when the state directory is unavailable. Returning an error means
 // the file could not be cleared: input is already off, the ownership flag is
 // kept so the heartbeat retries, and the lease still expires as the final
-// fallback.
+// fallback. The remoteMu wait is bounded; a timeout fails closed again and
+// returns errRemoteLockTimeout.
 func (s *Session) releaseRemoteInput() error {
 	// Fail closed before waiting for remoteMu: a heartbeat may be inside a slow
 	// store call while holding it, and the viewer must stop injecting now
 	// rather than after that call returns. The bounded drain happens outside
 	// remoteMu too, so a stuck writer cannot delay claim/heartbeat work.
 	s.stopAndDrainInput()
-	s.remoteMu.Lock()
+	if !s.tryLockRemote(s.remoteHandlerTimeout()) {
+		// The lock holder may have been a claim that re-enabled input while we
+		// waited. Stop forwarding again without the lock; the claim file is left
+		// to the heartbeat (which sees the gate off) or its lease.
+		s.stopInputForwarding()
+		return errRemoteLockTimeout
+	}
 	defer s.remoteMu.Unlock()
 	return s.releaseRemoteClaimLocked()
 }
@@ -1667,7 +1721,10 @@ func (s *Session) renewRemoteClaim(store remoteClaimStore) {
 	}
 	// The heartbeat may have succeeded after a release or a round deadline
 	// already turned input off (stopInputForwarding does not take remoteMu).
-	// Do not leave the refreshed lease behind for another round: clear it now.
+	// Clear the refreshed lease now instead of leaving it for another round.
+	// This recheck narrows but cannot eliminate the window: if the gate is
+	// flipped just after we read it, the next round sees the gate off and clears
+	// it, with input already off in between.
 	s.mu.Lock()
 	stillWanted := s.wantInput
 	s.mu.Unlock()
