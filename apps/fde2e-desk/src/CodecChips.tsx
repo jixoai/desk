@@ -44,7 +44,7 @@ export function CodecChips(props: {
               accessibilityLabel={meta.label + "：" + view().text + "；" + policy().label}
               style={{ flex: 1, minWidth: 0 }}
             >
-              <CardContent style={{ gap: 6, paddingHorizontal: 12 }}>
+              <CardContent style={{ gap: 6 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <ToneDot tone={() => view().dot} />
                   <Text style={{ fontSize: 14, fontWeight: "500", color: text.body() }}>{meta.label}</Text>
