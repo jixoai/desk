@@ -40,7 +40,12 @@ export function openCoachWindow(): void {
     // 高度给足：卡片内容随状态变化（未授权那版更高），
     // 而窗口是透明的，富余的高度看不见，不会露出空白。
     // 不用 sizeToContent："height" —— 实测它让 AppKit 设 frame 时抛 ObjC 异常 abort。
+    // 固定 min=max：nsh.json 的 window.minSize 只服务首个主窗口，coach 不能
+    // 被主窗口的 760×560 约束夹住。
     defaultSize: { width: 460, height: 480 },
+    minSize: { width: 460, height: 480 },
+    maxSize: { width: 460, height: 480 },
+    resizable: false,
     defaultPosition: rightSidePosition(),
     level: "floating",
     transparent: true,

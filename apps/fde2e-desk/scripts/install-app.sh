@@ -17,6 +17,14 @@ OUT_DIR="$APP_DIR/.nsh/out"
 TARGET_APP="/Applications/fde2e desk.app"
 DEFAULT_IDENTITY="Developer ID Application: kai liao (5ZB5F9Q2M9)"
 
+INSTALL=1
+if [ "${1:-}" = "--package-only" ]; then
+  INSTALL=0
+elif [ -n "${1:-}" ]; then
+  echo "未知参数：$1（只支持 --package-only）" >&2
+  exit 2
+fi
+
 cd "$APP_DIR"
 
 # SG 是 git submodule；打包前确认许可文件在源码树里，避免分发时缺 NOTICE。
@@ -25,6 +33,51 @@ if [ ! -f "$SG_DIR/LICENSE" ] || [ ! -f "$SG_DIR/NOTICE" ]; then
   echo "缺少 NSH-Solid-Glass 的 LICENSE/NOTICE：先 git submodule update --init --recursive" >&2
   exit 1
 fi
+
+install_notices() {
+  local app="$1"
+  local resources="$app/Contents/Resources"
+  local licenses="$resources/licenses"
+  mkdir -p "$licenses"
+  cp "$APP_DIR/THIRD_PARTY_NOTICES.md" "$licenses/THIRD_PARTY_NOTICES.md"
+  cp "$SG_DIR/LICENSE" "$licenses/nsh-solid-glass-LICENSE.txt"
+  cp "$SG_DIR/NOTICE" "$licenses/nsh-solid-glass-NOTICE.txt"
+  for file in THIRD_PARTY_NOTICES.md nsh-solid-glass-LICENSE.txt nsh-solid-glass-NOTICE.txt; do
+    if [ ! -s "$licenses/$file" ]; then
+      echo "打包产物缺少许可文件：$licenses/$file" >&2
+      exit 1
+    fi
+  done
+}
+
+# 写入许可文件会改变 bundle 资源；必须重新签名，否则 Developer ID 的封条失效。
+resign_app() {
+  local app="$1"
+  local sign_id="$2"
+  local entitlements
+  entitlements="$(mktemp -t fde2e-desk-entitlements)"
+  local has_entitlements=0
+  if codesign -d --entitlements :- "$app" > "$entitlements" 2>/dev/null && [ -s "$entitlements" ]; then
+    has_entitlements=1
+  fi
+  local flags
+  flags="$(codesign -dv "$app" 2>&1 || true)"
+  local runtime=0
+  if printf '%s' "$flags" | grep -q 'flags=.*runtime'; then
+    runtime=1
+  fi
+  if [ "$has_entitlements" -eq 1 ] && [ "$runtime" -eq 1 ]; then
+    codesign --force --deep --sign "$sign_id" --options runtime --entitlements "$entitlements" "$app"
+  elif [ "$has_entitlements" -eq 1 ]; then
+    codesign --force --deep --sign "$sign_id" --entitlements "$entitlements" "$app"
+  elif [ "$runtime" -eq 1 ]; then
+    codesign --force --deep --sign "$sign_id" --options runtime "$app"
+  else
+    codesign --force --deep --sign "$sign_id" "$app"
+  fi
+  rm -f "$entitlements"
+  codesign --verify --deep --strict "$app"
+}
 
 SIGN="${NSH_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 HAS_SIGN=0
@@ -43,7 +96,7 @@ package() {
       echo "==> 找不到签名身份「${SIGN}」，退回 ad-hoc"
       echo "    注意：ad-hoc 下每次重打包都会让已授予的系统权限失效"
     fi
-    nsh package --target macos -o "$OUT_DIR"
+    nsh package --target macos --sign - -o "$OUT_DIR"
   fi
 }
 
@@ -56,8 +109,24 @@ if [ -z "$BUILT_APP" ]; then
 fi
 echo "==> 产物：$BUILT_APP"
 
+echo "==> 写入第三方许可到 Contents/Resources/licenses"
+install_notices "$BUILT_APP"
+
+echo "==> 重新签名（写入资源后封条必须更新）"
+if [ "$HAS_SIGN" -eq 1 ]; then
+  resign_app "$BUILT_APP" "$SIGN"
+else
+  resign_app "$BUILT_APP" "-"
+fi
+
 # 装好后核对签名身份：TCC 就按它认应用
 codesign -dv "$BUILT_APP" 2>&1 | grep -E 'Authority|Signature|TeamIdentifier' | sed 's/^/    /' || true
+
+if [ "$INSTALL" -eq 0 ]; then
+  echo
+  echo "==> --package-only：已打包、已写入许可并验证签名；跳过 /Applications 安装"
+  exit 0
+fi
 
 if [ -d "$TARGET_APP" ]; then
   echo "==> 替换旧的 $TARGET_APP"

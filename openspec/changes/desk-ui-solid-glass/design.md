@@ -20,7 +20,7 @@ SG 不发布 npm，只能 pin git tag。放在仓库根而不是 `apps/fde2e-des
 
 主窗口是单任务工具，但不是单页：把内容拆成「授权」「服务」两页，`NativeShell` 负责 hidden titlebar、traffic lights、sidebar/toolbar 与 macOS sidebar material。保留原有流转：主权限全部生效时自动进入「服务」页；用户可回到「授权」页复查；权限被重置时回到「授权」页。页面切换用纯函数 `routeFor` 表达并单测。
 
-coach 浮窗必须继续 `Window.open` + `kind: "panel"` + `floating` + `transparent` + `frame: "none"` + `focusable/activate: false` + `pointerEvents: "box-none"`，不能套 shell（shell 假定普通可激活窗口与 hidden titlebar）。浮窗内部用 SG `Card`/`Button`/`Badge`/`Dot`/`Alert` 原样组件，不复制按钮外观。
+coach 浮窗必须继续 `Window.open` + `kind: "panel"` + `floating` + `transparent` + `frame: "none"` + `focusable/activate: false` + `pointerEvents: "box-none"`，不能套 shell（shell 假定普通可激活窗口与 hidden titlebar）。浮窗内部用 SG `Card`/`Button`/`Badge`/`Dot`/`Alert` 原样组件，不复制按钮外观。`nsh.json` 的 `window.minSize` 只服务首个主窗口，因此 coach 显式声明 `minSize = maxSize = 460×480`、`resizable: false`，避免被主窗口的 760×560 夹住。
 
 ### D4. 透明窗口只作用于主窗口语义
 
@@ -28,17 +28,18 @@ coach 浮窗必须继续 `Window.open` + `kind: "panel"` + `floating` + `transpa
 
 ### D5. 单一入口 + 门禁
 
-- `apps/fde2e-desk/src/ui/solid-glass.ts` 是唯一 barrel：`export * from "../../../../third_party/nsh-solid-glass/src/sg/index";`
-- `scripts/solid-glass-imports.mjs --app apps/fde2e-desk` 扫描 `App.tsx` 与 `src/**`：
-  1. 只有 barrel 可以 import `third_party/nsh-solid-glass/src/sg/**`，且必须是 public index；
+- `apps/fde2e-desk/src/ui/solid-glass.ts` 是唯一 barrel：必须恰好一条 `export * from "../../../../third_party/nsh-solid-glass/src/sg/index";`，不得再导出 `nsh/base` 或 demo 文件。
+- `scripts/solid-glass-imports.mjs --app apps/fde2e-desk` 用 tokenizer 扫描 `App.*` 与 `src/**`（`.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`）：
+  1. 只有 barrel 可以到达 `third_party/nsh-solid-glass/src/sg/**`；specifier 先归一化/解析，`./`、`../`、query、`/abs`、裸路径都不能绕过；
   2. 消费者文件不得直接 import `nsh/base`（所有控件走 SG barrel）；
-  3. 消费者文件不得出现 `bg-emerald`/`bg-amber`/`text-emerald`/`text-amber`/`bg-primary`/`text-primary-foreground`/`border-border`/`bg-card`/`bg-muted`/`rounded-*` 等旧 shadcn/手写风格 token，也不得出现字面 hex/`oklch(`/`rgb(` 颜色。
-- 脚本带 `--self-test`：干净 fixture 通过，第二个 vendor 入口、drifted barrel、`nsh/base` 直连、遗留 emerald class 都会被拒绝。
-- CI 的 `build` job checkout `submodules: recursive`，在 `pnpm typecheck` 前运行 gate 与 theme 等价测试。
+  3. 多行 import、`.jsx`、`import()`、`require()`、template literal specifier 全部被拒绝；
+  4. 消费者文件不得出现命名/任意/字面的旧 style token（`bg-black`/`text-red-500`/`border-gray-200`/`bg-[red]`/`rounded-*`/hex/`oklch()`/`rgb()`）。
+- 脚本带 `--self-test`：干净 fixture 通过；直接/归一化/多行/`.jsx`/动态/`require`/template vendor 入口、`nsh/base`、命名/任意颜色与 barrel drift 都会被拒绝。
+- CI 的 `build` job checkout `submodules: recursive`，运行 gate/theme/Node 测试与 `openspec validate`；新增 macOS `native` job 用 `native-shell/setup-nsh` 固定 nsh `v0.10.1`，运行 `nsh check`/`nsh test`/`nsh build` 和 `install-app.sh --package-only`。
 
 ### D6. NSH runtime 不 bump
 
-仓库没有 runtime pin（`nsh.lock` 只记录 `ext/fde2e-desk-native`，workflows/scripts 没有 nsh 版本），本机也没有 NSH CLI。SG `sg-v1.6.0` 的上游基线是 nsh `0.10.1`（`b799cb0`）；本 change 只文档记录，不引入未经验证的 pin。
+仓库没有 runtime pin（`nsh.lock` 只记录 `ext/fde2e-desk-native`，workflows/scripts 没有 nsh 版本），因此不 bump 任何现有 pin；CI 的 `native` job 用 `native-shell/setup-nsh` 固定 nsh `v0.10.1` 作为目标/验证版本。SG `sg-v1.6.0` 的上游基线是 nsh `0.10.1`（`b799cb0`）。本机 Windows 只有 nsh 0.10.0，仅作临时副本上的 partial diagnostic（去掉 Rust 依赖 + stub native），不能当作 0.10.1 证据。
 
 ### D7. 状态语义映射到 SG tone
 
@@ -60,7 +61,8 @@ SG `Badge`/`Dot`/`Button` 在组件体里把 `tone`/`variant` 读成局部常量
 
 ## 风险与验证
 
-- `nsh check/test/build` 需要 NSH CLI 与 macOS 桌面；本机（Windows）不可用，记录为未覆盖，PR 后在 macOS 实机执行并补截图。
-- 原生 shell 的 titlebar/透明窗口只在 macOS 有实际材质；Web/Windows 用 SG 的 fallback。coach 浮窗保持独立窗口，不依赖 shell。
+- `nsh check`/`nsh test`/`nsh build` 已由新 macOS CI `native` job 在 0.10.1 上覆盖，另用本机 nsh 0.10.0 的临时副本（stub native、无 Rust）做 partial diagnostic：`nsh check` 曾抓到 `src/shell.ts` lane predicate 缺 `subscribers` 的真实类型错误，已修复；修复后 check/test/build 均通过。真实 macOS 桌面（TCC 提示、托盘、coach 浮窗与截图）仍需合并前人工走查。
+- coach 的 460×480 固定约束已写入 `Window.open`（min=max、resizable:false），并有 `test/window-config.test.mjs` 守住；headless runner 不能证明真实 AppKit frame，留 macOS 实机确认。
+- 许可文件由 `install-app.sh` 在打包后写入 `Contents/Resources/licenses/`，再按原身份/entitlements/runtime 重签并 `codesign --verify --deep --strict`；`--package-only` 让 CI 在真实 `.app` 上验证文件存在与签名，不装 `/Applications`。
 - 主题等价测试绑定 submodule 文件；升 tag 时必须同时更新副本并跑测试。
 - 门禁的正则只覆盖消费者文件，不扫描 submodule；SG 自身可以用 `nsh/base` 与 class。
