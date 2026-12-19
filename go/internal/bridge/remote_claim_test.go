@@ -46,6 +46,7 @@ func newRemoteBridgeServer(t *testing.T, clock *bridgeClock) (*Server, string) {
 		sessions:      map[string]*Session{},
 		remote:        remotestate.New(cudirs.RemoteOwnerPath(stateDir), now),
 		heartbeatStop: make(chan struct{}),
+		heartbeatWake: make(chan struct{}, 1),
 	}
 	t.Cleanup(server.Close)
 	return server, stateDir
@@ -172,6 +173,11 @@ func TestRemoteClaimIsReleasedOnSessionClose(t *testing.T) {
 func TestHeartbeatDropsInputWhenAnotherSessionOwnsTheClaim(t *testing.T) {
 	clock := &bridgeClock{now: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
 	server, _ := newRemoteBridgeServer(t, clock)
+	// Keep background renewals out of this test: the ticker is pushed out and
+	// the post-claim wake is dropped (the wake path has its own test). This lets
+	// the test mutate the claim directly without racing the store.
+	server.remoteHeartbeatInterval = time.Hour
+	server.heartbeatWake = nil
 	session := addRemoteSession(server, "viewer-a")
 	if status := remoteRequest("viewer-a", server.handleClaimInput).Code; status != http.StatusNoContent {
 		t.Fatalf("claim status = %d", status)
@@ -582,19 +588,36 @@ func TestHeartbeatRenewsSessionsInParallelWithinOneRound(t *testing.T) {
 }
 
 // TestHeartbeatRoundHonoursDeadline keeps the total wait bounded when a store
-// call is stuck, even though each renewal has its own goroutine.
+// call is stuck, even though each renewal has its own goroutine. The gated
+// store signals entry and blocks until released, so the deadline assertion does
+// not depend on goroutine scheduling; the per-session in-flight flag is waited
+// on explicitly before the recovery round.
 func TestHeartbeatRoundHonoursDeadline(t *testing.T) {
-	store := newBarrierRemoteStore()
+	store := newHangingHeartbeatStore()
 	server, _ := newRemoteBridgeServer(t, nil)
 	server.remote = store
-	server.remoteHeartbeatTimeout = 50 * time.Millisecond
-	t.Cleanup(store.unblockNow)
+	server.remoteHeartbeatTimeout = time.Second
+	t.Cleanup(store.unblock)
 	session := addRemoteSession(server, "viewer-a")
 	setSessionInputState(session, true, true)
 
+	roundDone := make(chan struct{})
 	started := time.Now()
-	server.heartbeatRemoteClaims()
-	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+	go func() {
+		server.heartbeatRemoteClaims()
+		close(roundDone)
+	}()
+	select {
+	case <-store.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stuck renewal never reached the store")
+	}
+	select {
+	case <-roundDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("heartbeat round did not honour its deadline")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("heartbeat round waited %s for a stuck store", elapsed)
 	}
 	// The deadline must fail closed immediately: forwarding is already off even
@@ -602,8 +625,12 @@ func TestHeartbeatRoundHonoursDeadline(t *testing.T) {
 	if want, claimed := sessionInputState(session); want || !claimed {
 		t.Fatalf("deadline state: want=%v claimed=%v, want forwarding off and claim pending", want, claimed)
 	}
-	// After the store recovers, the next round clears the stale claim.
-	store.unblockNow()
+	// After the store recovers, the in-flight renewal finishes and clears the
+	// stale claim itself; the extra round only exercises the idle path.
+	store.unblock()
+	waitForTestCondition(t, 2*time.Second, "stuck renewal to finish", func() bool {
+		return !session.renewInFlight.Load()
+	})
 	server.heartbeatRemoteClaims()
 	if want, claimed := sessionInputState(session); want || claimed {
 		t.Fatalf("recovered heartbeat left ownership: want=%v claimed=%v", want, claimed)

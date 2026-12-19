@@ -121,9 +121,10 @@ func TestViewerOfferStillNegotiatesMediaAndDataChannels(t *testing.T) {
 }
 
 // TestInputForwardingStopsAfterRelease exercises the real engine client: a
-// record reaches an input-capable stream, and after release the detached
-// connection cannot accept another record even though the DataChannel callback
-// is still registered. This is the stale-input guard from the ownership work.
+// record reaches an input-capable stream through the same callback body the
+// DataChannel registers, and after release the detached connection cannot
+// accept another record even though the callback is still registered. This is
+// the stale-input guard from the ownership work.
 func TestInputForwardingStopsAfterRelease(t *testing.T) {
 	records := make(chan []byte, 4)
 	websocketServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +176,7 @@ func TestInputForwardingStopsAfterRelease(t *testing.T) {
 	record := make([]byte, nsli.InputRecordSize)
 	record[0] = nsli.InputKeyDown
 	record[2] = 0x04 // HID usage "a"
-	session.forwardInput(record)
+	session.handleInputMessage(record)
 	select {
 	case data := <-records:
 		message, err := nsli.Parse(data)
@@ -187,7 +188,7 @@ func TestInputForwardingStopsAfterRelease(t *testing.T) {
 	}
 
 	session.releaseInput()
-	session.forwardInput(record)
+	session.handleInputMessage(record)
 	select {
 	case data := <-records:
 		t.Fatalf("record was forwarded after release: %x", data)

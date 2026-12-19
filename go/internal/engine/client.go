@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -136,13 +137,53 @@ func streamQuery(opts Options) string {
 	return strings.Join(flags, "&")
 }
 
+// writeTimeout bounds one message write. Callers with a shorter context keep
+// their own deadline; callers without one still cannot pin the write path
+// forever on a wedged engine socket.
+const writeTimeout = 10 * time.Second
+
+// ctxMutex is a mutex whose acquisition can be cancelled by a context. Go's
+// sync.Mutex cannot be abandoned, and the bridge's ownership transitions must
+// not wait behind a frame-pump ACK stuck on a wedged socket: the remote lease
+// is only 3s, while one blocked websocket write can take 10s.
+type ctxMutex struct {
+	once  sync.Once
+	token chan struct{}
+}
+
+func (m *ctxMutex) lock(ctx context.Context) error {
+	m.once.Do(func() {
+		m.token = make(chan struct{}, 1)
+		m.token <- struct{}{}
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.token:
+	}
+	// The deadline may have fired while the token was already available; do not
+	// let a cancelled caller proceed just because select chose the token case.
+	if err := ctx.Err(); err != nil {
+		m.token <- struct{}{}
+		return err
+	}
+	return nil
+}
+
+func (m *ctxMutex) unlock() { m.token <- struct{}{} }
+
 // Client is one open engine /stream connection.
 type Client struct {
 	conn *websocket.Conn
 
-	writeMu    sync.Mutex
-	generation uint32
-	hasGen     bool
+	// writeLock serializes the frame pump's ACKs with viewer input. Unlike a
+	// sync.Mutex, acquisition honours the caller's context, so a release can
+	// give up instead of inheriting a stuck pump write.
+	writeLock ctxMutex
+	// generation is the stream generation learned from engine messages. The
+	// pump writes it while DataChannel callbacks read it, so it must be atomic.
+	// Zero means "not learned yet"; the engine never sends generation zero.
+	generation atomic.Uint32
 }
 
 // Dial opens the engine stream.
@@ -197,16 +238,18 @@ func (c *Client) Read(ctx context.Context) (nsli.Message, error) {
 	if err != nil {
 		return nsli.Message{}, err
 	}
-	if msg.Generation != 0 && !c.hasGen {
-		c.generation = msg.Generation
-		c.hasGen = true
+	if msg.Generation != 0 {
+		// First generation wins. A later stream must not relabel records already
+		// addressed to the original generation.
+		c.generation.CompareAndSwap(0, msg.Generation)
 	}
 	return msg, nil
 }
 
 // Generation returns the connection generation learned from engine messages.
 func (c *Client) Generation() (uint32, bool) {
-	return c.generation, c.hasGen
+	generation := c.generation.Load()
+	return generation, generation != 0
 }
 
 // Ack credits one video frame so the engine keeps sending.
@@ -228,11 +271,15 @@ func (c *Client) SendInput(ctx context.Context, record []byte) error {
 
 func (c *Client) write(ctx context.Context, message []byte) error {
 	// Writes come from the frame pump (ACKs) and the input path concurrently.
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
-	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// The lock wait shares the caller's deadline: forwardInput only budgets
+	// inputSendTimeout, and must not turn into a 10s wait just because a pump
+	// ACK already holds the lock.
+	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	if err := c.writeLock.lock(writeCtx); err != nil {
+		return fmt.Errorf("engine: wait for write: %w", err)
+	}
+	defer c.writeLock.unlock()
 	return c.conn.Write(writeCtx, websocket.MessageBinary, message)
 }
 
