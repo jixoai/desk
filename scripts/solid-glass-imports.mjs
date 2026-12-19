@@ -10,18 +10,24 @@
 //        - any identifier named `require` or `createRequire` — references,
 //          declarations, parameters, type references and property names
 //          (including `foo.require`);
-//        - any string literal exactly `"require"` or `"createRequire"`
-//          (e.g. `module["require"]`, `{ "createRequire": ... }`);
+//        - any string literal or constant-evident string result (concat,
+//          template, conditional) exactly `"require"` / `"createRequire"`
+//          (e.g. `module["require"]`, `"requ" + "ire"`, `requ${"ire"}`);
 //        - any import/export whose module specifier is `node:module` or
-//          `module`, and any `import x = require(...)`;
+//          `module`, and any `import x = require(...)` (external module
+//          reference only; TS namespace alias `import T = N.T` is allowed);
 //        - `module.require`, `globalThis.require`, `global.require`,
 //          `new require`, `require(...)`, aliases, destructuring, returned
 //          values and parameter passing are all covered by the identifier ban.
 //   3. Static `import`/`export` specifiers resolve against the vendor root and
 //      `nsh/base` and are rejected on reach. Dynamic `import()` is allowed
-//      only with a single static constant string resolving to an app-local
-//      path that is neither vendor SG nor `nsh/base`; non-static, ambiguous,
-//      unknown or out-of-app arguments fail closed.
+//      ONLY with a directly inline compile-time constant argument (string
+//      literal, no-substitution template, template of constant parts, binary
+//      `+` of constants, conditional of constants) that resolves to a single
+//      app-local path neither vendor SG nor `nsh/base`. Identifiers/variables
+//      (including same-file/cross-file constants), calls and property-derived
+//      arguments are rejected as non-static; multiple/unknown values fail
+//      closed.
 //   4. Any constant-evaluated string/template/binary-concat/conditional
 //      expression whose runtime values reach vendor SG or `nsh/base` is
 //      rejected regardless of use. Unknown branches, assignments or call
@@ -320,10 +326,42 @@ function evaluateExpression(node, ctx) {
   return UNKNOWN;
 }
 
-function staticImportSpecifier(arg, ctx) {
-  if (!arg) return null;
-  const value = evaluateExpression(arg, ctx);
-  return Array.isArray(value) && value.length === 1 ? value[0] : null;
+/**
+ * Inline-only constant evaluation for dynamic import(): returns string
+ * alternatives only for expressions written directly at the call site
+ * (string literal, no-substitution template, template of constant parts,
+ * binary `+` of constants, conditional of constants). Identifiers, variables,
+ * calls and property-derived expressions return null so they are rejected.
+ */
+function inlineConstantStrings(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return null;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return [expr.text];
+  if (ts.isTemplateExpression(expr)) {
+    let values = [expr.head.text];
+    for (const span of expr.templateSpans) {
+      const spanValue = inlineConstantStrings(span.expression);
+      if (!Array.isArray(spanValue)) return null;
+      const next = [];
+      for (const prefix of values) {
+        for (const part of spanValue) next.push(prefix + part + span.literal.text);
+      }
+      values = dedupeStrings(next);
+    }
+    return values;
+  }
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = inlineConstantStrings(expr.left);
+    const right = inlineConstantStrings(expr.right);
+    return Array.isArray(left) && Array.isArray(right) ? concatStrings(left, right) : null;
+  }
+  if (ts.isConditionalExpression(expr)) {
+    const whenTrue = inlineConstantStrings(expr.whenTrue);
+    const whenFalse = inlineConstantStrings(expr.whenFalse);
+    if (!Array.isArray(whenTrue) || !Array.isArray(whenFalse)) return null;
+    return dedupeStrings([...whenTrue, ...whenFalse]);
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +494,12 @@ function scan(appDir, vendorSgAbs = DEFAULT_VENDOR_SG_ABS) {
     };
     const checkStringValues = (node, value) => {
       for (const text of value) {
+        if (FORBIDDEN_LOADER_NAMES.has(text)) {
+          add(
+            node,
+            `evaluates to forbidden Node/CJS loader name "${text}" — app source must not use Node/CommonJS loaders`,
+          );
+        }
         checkStyle(node, text);
         reportString(node, text);
       }
@@ -504,25 +548,28 @@ function scan(appDir, vendorSgAbs = DEFAULT_VENDOR_SG_ABS) {
           );
         }
       }
-      if (ts.isImportEqualsDeclaration(node)) {
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
         add(node, "import = require is forbidden — app source must not use Node/CJS loaders");
       }
 
       if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const arg = node.arguments[0];
-        const specifier = arg ? staticImportSpecifier(arg, ctx) : null;
-        if (!arg || specifier === null) {
+        const values = arg ? inlineConstantStrings(arg) : null;
+        if (!arg || !Array.isArray(values) || values.length !== 1) {
           add(
             node,
-            "dynamic import() with a non-constant or unknown specifier is rejected (fail closed) — import the Solid Glass barrel statically",
+            "dynamic import() requires a direct inline static constant specifier (non-constant, variable, unknown, or ambiguous arguments are rejected) — import the Solid Glass barrel statically",
           );
-        } else if (NODE_MODULE_SPECIFIERS.has(specifier)) {
-          add(node, `dynamic import() of "${specifier}" — Node/CJS loader module is forbidden in app source`);
-        } else if (!isAllowedLocalImportSpecifier(file, specifier, appDir, vendorSgAbs)) {
-          add(
-            node,
-            `dynamic import() targeting "${specifier}" is not allowed — only static app-local non-vendor paths are allowed`,
-          );
+        } else {
+          const specifier = values[0];
+          if (NODE_MODULE_SPECIFIERS.has(specifier)) {
+            add(node, `dynamic import() of "${specifier}" — Node/CJS loader module is forbidden in app source`);
+          } else if (!isAllowedLocalImportSpecifier(file, specifier, appDir, vendorSgAbs)) {
+            add(
+              node,
+              `dynamic import() targeting "${specifier}" is not allowed — only inline static app-local non-vendor paths are allowed`,
+            );
+          }
         }
       }
 
@@ -587,11 +634,16 @@ function runSelfTest() {
   write(
     path.join(ui, "good-dynamic-import.ts"),
     [
-      'const target = "./local-helper";',
       'export const loadLocal = () => import("./local-helper");',
       'export const loadLocalConcat = () => import("./local" + "-helper");',
-      "export const loadLocalConst = () => import(target);",
+      "export const loadLocalTemplate = () => import(`./local-helper`);",
+      'export const loadLocalTemplateConst = () => import(`./local-${"helper"}`);',
+      'export const loadLocalConditionalSame = () => import(true ? "./local-helper" : "./local-helper");',
     ].join("\n"),
+  );
+  write(
+    path.join(ui, "good-import-equals.ts"),
+    "namespace N {\n  export type T = string;\n}\nimport Alias = N.T;\nexport type X = Alias;",
   );
   write(path.join(screens, "comment.ts"), '// legacy bg-emerald-950 #ff0000 rounded-xl is only prose\nexport const ok = 1;');
 
@@ -611,6 +663,21 @@ function runSelfTest() {
     "bad.jsx": `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
     "bad-dynamic.ts": `export const load = () => import("${VENDOR_REL}/ui");`,
     "bad-dynamic-var.ts": 'declare const target: string;\nexport const load = () => import(target);',
+    "bad-dynamic-identifier.ts":
+      'const target = "./local-helper";\nexport const load = () => import(target);',
+    "shared-target.ts": 'export const target = "./local-helper";',
+    "bad-dynamic-cross-file.ts":
+      'import { target } from "./shared-target";\nexport const load = () => import(target);',
+    "bad-dynamic-add-assign.ts":
+      'let target = "./local-helper";\ndeclare const dyn: string;\ntarget += dyn;\nexport const load = () => import(target);',
+    "bad-dynamic-and-assign.ts":
+      'let target = "./local-helper";\ndeclare let dyn: string;\ntarget &&= dyn;\nexport const load = () => import(target);',
+    "bad-dynamic-destruct-array.ts":
+      'let target = "./local-helper";\ndeclare let dyn: string;\n[target] = [dyn];\nexport const load = () => import(target);',
+    "bad-dynamic-destruct-object.ts":
+      'let target = "./local-helper";\ndeclare let dyn: string;\n({ x: target } = { x: dyn });\nexport const load = () => import(target);',
+    "bad-dynamic-for-of.ts":
+      'let target = "./local-helper";\ndeclare const dyns: string[];\nfor (target of dyns) {}\nexport const load = () => import(target);',
     "bad-dynamic-multiple.ts":
       'declare const flag: boolean;\nexport const load = () => import(flag ? "./local-a" : "./local-b");',
     "bad-dynamic-conditional-unknown.ts":
@@ -652,6 +719,10 @@ function runSelfTest() {
       'const req = module["createRequire"](import.meta.url);\ndeclare const target: string;\nexport const bad = req(target);',
     "bad-module-element-require.ts": 'export const bad = module["require"];',
     "bad-string-require-key.ts": 'const o = { "require": 1 };\nexport const bad = o;',
+    "bad-concat-require.ts": 'const name = "requ" + "ire";\nexport const bad = name;',
+    "bad-template-require.ts": 'const name = `requ${"ire"}`;\nexport const bad = name;',
+    "bad-concat-create-require.ts": 'const name = "create" + "Require";\nexport const bad = name;',
+    "bad-template-create-require.ts": 'const name = `create${"Require"}`;\nexport const bad = name;',
     "bad-node-module-import.ts": 'import builtins from "node:module";\nexport const bad = builtins;',
     "bad-module-export.ts": 'export { builtinModules } from "module";',
     "bad-import-equals-require.ts": 'import fs = require("fs");\nexport const bad = fs;',
@@ -735,6 +806,13 @@ function runSelfTest() {
   expect(".jsx import", (v) => v.file.endsWith("bad.jsx") && v.reason.includes("vendored"));
   expect("dynamic import", (v) => v.file.endsWith("bad-dynamic.ts") && v.reason.includes("dynamic import"));
   expectDynamic("dynamic import non-constant", "bad-dynamic-var.ts", "non-constant");
+  expectDynamic("dynamic import identifier", "bad-dynamic-identifier.ts", "non-constant");
+  expectDynamic("dynamic import cross-file const", "bad-dynamic-cross-file.ts", "non-constant");
+  expectDynamic("dynamic import add-assign", "bad-dynamic-add-assign.ts", "non-constant");
+  expectDynamic("dynamic import and-assign", "bad-dynamic-and-assign.ts", "non-constant");
+  expectDynamic("dynamic import array destructure", "bad-dynamic-destruct-array.ts", "non-constant");
+  expectDynamic("dynamic import object destructure", "bad-dynamic-destruct-object.ts", "non-constant");
+  expectDynamic("dynamic import for-of assignment", "bad-dynamic-for-of.ts", "non-constant");
   expectDynamic("dynamic import multiple static", "bad-dynamic-multiple.ts", "non-constant");
   expectDynamic("dynamic import conditional unknown", "bad-dynamic-conditional-unknown.ts", "non-constant");
   expectDynamic("dynamic import conditional no-value", "bad-dynamic-conditional-no-value.ts", "non-constant");
@@ -765,6 +843,10 @@ function runSelfTest() {
   expectLoader("module['createRequire']", "bad-module-element-create-require.ts");
   expectLoader("module['require']", "bad-module-element-require.ts");
   expectLoader("string require key", "bad-string-require-key.ts");
+  expectLoader("concat require name", "bad-concat-require.ts");
+  expectLoader("template require name", "bad-template-require.ts");
+  expectLoader("concat createRequire name", "bad-concat-create-require.ts");
+  expectLoader("template createRequire name", "bad-template-create-require.ts");
   expectLoader("node:module import", "bad-node-module-import.ts");
   expectLoader("module export", "bad-module-export.ts");
   expectLoader("import = require", "bad-import-equals-require.ts");

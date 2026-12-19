@@ -65,21 +65,22 @@ UI 迁移 MUST 保留 `src/model.ts` 与 `src/codec-policy.ts` 的业务判定�
 
 ### Requirement: 导入与风格门禁覆盖全部绕过路径
 
-门禁 MUST 用 TypeScript Program（`moduleDetection: Force`）+ AST 扫描 `App.*` 与 `src/**`（含隐藏/vendor 目录，跳过 `.nsh`/`node_modules`/`dist`/`.git`），解析错误 fail closed。app 源码 MUST NOT 出现 `require`/`createRequire` 标识符或字符串、`node:module`/`module` import/export 或 `import = require`。动态 `import()` ONLY 单一静态常量且解析到 app 内非 vendor/non-`nsh/base` 路径；未知/多值/越权 fail closed。常量字符串/template/拼接/条件到达 vendor/nsh-base MUST 拒绝，未知分支/赋值/调用结果 MUST poison。样式 MUST 检查 AST 字符串/模板/拼接/条件且不误报 `text-[13px]`。`--self-test` MUST 覆盖规则。
+门禁 MUST 用 TypeScript Program（`moduleDetection: Force`）+ AST 扫描 `App.*` 与 `src/**`（含隐藏/vendor 目录），解析错误 fail closed。app 源码 MUST NOT 出现 `require`/`createRequire` 名称、`node:module`/`module` import/export 或外部 `import = require`。动态 `import()` ONLY 直接 inline 单一编译期常量；常量与未知传播、样式检查 MUST 按下方场景执行。`--self-test` MUST 覆盖规则。
 
 #### Scenario: Node/CJS loader 在 app 源码中一律拒绝
 
-- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`、`.tsx`/`.jsx`）出现 `require`/`createRequire` 标识符或字符串（含 `declare const require`、跨文件 alias/export、参数传递、`get.call`/`bind`、`new require`、`global.require`/`globalThis.require`、`module["createRequire"]`、解构/对象/返回别名）、`node:module`/`module` import/export 或 `import = require`
+- **GIVEN** 消费者文件（含 `App.ts`、`src/vendor/**`、`src/third_party/**`、`src/.hidden/**`、`.tsx`/`.jsx`）出现 `require`/`createRequire` 标识符、字面量或常量求值结果（含 `"requ" + "ire"`、模板拼接、`declare const require`、跨文件 alias/export、参数传递、`get.call`/`bind`、`new require`、`global.require`/`globalThis.require`、`module["createRequire"]`、解构/对象/返回别名）、`node:module`/`module` import/export 或外部模块 `import = require`
 - **WHEN** 运行 import gate
 - **THEN** 不论是否调用、是否有本地同名声明，每个命中文件都产生非零退出与可定位违规
-- **AND** clean fixture（静态 app 内 `import()`、`text-[13px]` 及拼接、普通 `globalThis` 引用）通过
+- **AND** clean fixture（inline 常量 `import()`、TS namespace alias `import T = N.T`、`text-[13px]` 及拼接、普通 `globalThis` 引用）通过
 - **AND** 本策略不承诺覆盖 `eval`/`Function`/动态计算属性等任意混淆
 
-#### Scenario: 动态 import 与未知值传播 fail closed
+#### Scenario: 动态 import 仅接受直接 inline 常量且未知值 fail closed
 
-- **GIVEN** 消费者文件使用 `import(variable)`、`import(cond ? "./local" : getPath())`、`target = dyn`、`const target = getPath()` 或 `import(cond ? "./local-a" : "./local-b")`
+- **GIVEN** 消费者文件使用 `import(variable)`、同/跨文件 const 标识符、`import(cond ? "./local" : getPath())`、`target += dyn`/`target &&= dyn`、`[target] = [dyn]`、`({x: target} = {x: dyn})`、`for (target of dyns)` 或 `import(cond ? "./local-a" : "./local-b")`
 - **WHEN** 运行 import gate
-- **THEN** gate 判定非静态/未知/多值并 fail closed；只有单一静态常量且解析到 app 内非 vendor 路径的 `import()` 才通过
+- **THEN** 这些非 inline/变量/未知/多值参数全部 fail closed
+- **AND** 仅直接写在调用处的单一 inline 常量（字面量、常量 template、常量二元 `+`、常量条件）且解析到 app 内非 vendor 路径的 `import()` 通过
 
 #### Scenario: 第二入口与 vendor 常量绕过都被拒绝
 
