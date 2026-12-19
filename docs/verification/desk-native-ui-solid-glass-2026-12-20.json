@@ -18,6 +18,7 @@
     "theme": "apps/fde2e-desk/theme.solid-glass.json",
     "theme_byte_equal_to_stock": true
   },
+  "upstream_gap": "jixoai/nsh-solid-glass#79 — Badge/Dot tone and Button variant are captured at mount; dynamic tones use If branches in apps/fde2e-desk/src/ui/status.tsx",
   "commands": [
     { "command": "openspec validate desk-ui-solid-glass --strict", "exit": 0, "result": "Change 'desk-ui-solid-glass' is valid" },
     { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — second vendor door, drifted barrel, nsh/base and legacy style tokens rejected" },

@@ -27,6 +27,7 @@
 - [x] 4.1 `src/CoachCard.tsx` 用 SG `Card`/`Button`/`Badge`/`Alert`；保留透明、不抢焦点、固定尺寸、轮询自动变绿
 - [x] 4.2 `src/CodecChips.tsx` 用 SG `Card`/`Badge`/`Dot`；状态映射到 SG tones，删除 emerald/amber
 - [x] 4.3 新增 UI 状态映射纯函数测试（授权状态、codec 实况、admission tone），不依赖 nsh 运行时
+- [x] 4.4 动态 tone 走 `src/ui/status.tsx` 的 `If` 分支（SG Badge/Dot 的 tone 创建时捕获）；上游缺口登记 `jixoai/nsh-solid-glass#79`
 
 ## 5. 验证与证据
 

@@ -10,7 +10,6 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
-  Dot,
   Empty,
   NativeShell,
   Row,
@@ -19,6 +18,7 @@ import {
   text,
 } from "./src/ui/solid-glass";
 import type { ShellItem } from "./src/ui/solid-glass";
+import { StatusBadge, ToneDot } from "./src/ui/status";
 import {
   MAIN_STEPS,
   STEP_META,
@@ -73,16 +73,16 @@ function openUrl(url: string): void {
 
 function DeviceBadge() {
   return (
-    <Badge
-      tone={device() !== null ? "outline" : "secondary"}
-      label={device() !== null ? "已注册设备" : "未注册"}
+    <StatusBadge
+      tone={() => device() !== null ? "outline" : "secondary"}
+      label={() => device() !== null ? "已注册设备" : "未注册"}
     />
   );
 }
 
 function ServiceBadge() {
   const view = () => servicePresentation(serviceRunning(), serviceExternal());
-  return <Badge tone={view().badgeTone} dot label={view().label} />;
+  return <StatusBadge dot tone={() => view().badgeTone} label={() => view().label} />;
 }
 
 /** 授权步骤卡：整张卡可点，状态由 SG Badge/Dot 表达，不再手写芯片外观。 */
@@ -96,12 +96,12 @@ function StepRow(props: { id: PermissionId; onPress: () => void }) {
       accessibilityLabel={meta.title + "：" + view().label}
     >
       <CardContent style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <Dot tone={view().dot} />
+        <ToneDot tone={() => view().dot} />
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <CardTitle>{meta.title}</CardTitle>
           <CardDescription>{meta.what}</CardDescription>
         </View>
-        <Badge tone={view().badgeTone} label={view().label} />
+        <StatusBadge tone={() => view().badgeTone} label={() => view().label} />
         <Badge tone="outline" label={view().action} />
       </CardContent>
     </Card>
@@ -208,7 +208,7 @@ function PermissionsPage() {
 
       <Card>
         <CardContent style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <Dot tone={monitoring().dot} />
+          <ToneDot tone={() => monitoring().dot} />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Text style={{ fontSize: 14, fontWeight: "500", color: text.body() }}>{monitoring().label}</Text>

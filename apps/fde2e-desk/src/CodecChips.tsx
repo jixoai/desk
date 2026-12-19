@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
-import { Badge, Card, CardContent, Dot, text } from "./ui/solid-glass";
+import { Card, CardContent, text } from "./ui/solid-glass";
+import { StatusBadge, ToneDot } from "./ui/status";
 import { CODECS } from "./codec-policy";
 import type { Admission, CodecId, LaneState, Policy } from "./codec-policy";
 import { admissionPresentation, lanePresentation } from "./ui-state";
@@ -45,11 +46,11 @@ export function CodecChips(props: {
             >
               <CardContent style={{ gap: 6, paddingHorizontal: 12 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <Dot tone={view().dot} />
+                  <ToneDot tone={() => view().dot} />
                   <Text style={{ fontSize: 14, fontWeight: "500", color: text.body() }}>{meta.label}</Text>
                 </View>
-                <Badge tone={view().badgeTone} size="sm" label={view().text} />
-                <Badge tone={policy().badgeTone} size="sm" label={policy().label} />
+                <StatusBadge size="sm" tone={() => view().badgeTone} label={() => view().text} />
+                <StatusBadge size="sm" tone={() => policy().badgeTone} label={() => policy().label} />
               </CardContent>
             </Card>
           );
