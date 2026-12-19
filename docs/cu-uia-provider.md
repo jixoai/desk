@@ -1,6 +1,6 @@
-# UIA Provider（Windows 语义观测，只读）
+# UIA Provider（Windows 语义观测与 Pattern 动作）
 
-> 范围：`desk-ai-native-cu-kernel` 任务 3.3。UIA Provider 只做**只读** UI Automation 语义观测；不实现 UIA Pattern 动作后端（任务 4.3），不订阅 UIA 事件，不调用模型、不做 OCR、不截屏、不做 CDP、不注入键鼠。
+> 范围：`desk-ai-native-cu-kernel` 任务 3.3（只读观测）。任务 4.3 在同一 `go/internal/cu/uia` 包增加 UIA Pattern 写路径，见 `docs/cu-action-backends.md`；**观测路径**仍不调用 Pattern、不订阅 UIA 事件、不调用模型、不做 OCR、不截屏、不做 CDP、不注入键鼠。
 >
 > 实现：`go/internal/cu/uia`；接入：`POST /cu/v1/observe` 的 `semantic` 字段，与 CDP Provider 共用快照/失效/预算链路。
 
@@ -46,8 +46,8 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
 
 - 使用 **Control View TreeWalker** 做有界深度优先遍历（最多 `max_nodes-1` 个元素、深度 ≤64），每个元素用一次 `IUIAutomationCacheRequest` 读取标量与 `BoundingRectangle` 缓存属性；缓存未命中时回退一次 `CurrentBoundingRectangle`，避免把所有元素误标 `offscreen`；只在 `IsValuePatternAvailable` 为真且非密码字段时读取一次 `ValueValue`。边界矩形按最近整数像素四舍五入。
 - 只读属性：ControlType、Name、AutomationId、ClassName、BoundingRectangle、IsEnabled、IsKeyboardFocusable、HasKeyboardFocus、IsPassword、IsOffscreen、IsRequiredForForm、SelectionItem.IsSelected、Value.IsReadOnly、ToggleState、ExpandCollapseState，以及各 Pattern 的 `Is...PatternAvailable`。`ValueIsReadOnly` 只在 Value Pattern 可用时采信；ToggleState/ExpandCollapseState/SelectionItem.IsSelected 只在对应 Pattern 可用时采信，避免默认值被误报为 `readonly`/`mixed`/`selected`。
-- **不调用任何 Pattern**（无 `Invoke`/`SetValue`/`SetFocus`/`Toggle`/`ExpandCollapse`/`Scroll`），**不订阅 UIA 事件**（无 StructureChanged/FocusChanged/PropertyChanged），**不调用 `SetFocus`**。
-- `actions[]` 仅由 Pattern 可用性推导，是**能力描述**，不是本期可执行动作：`invoke`、`set_value`、`select`、`toggle`、`expand_collapse`、`scroll`、`scroll_into_view`。引用 `ref` 的 `act` 在本期仍返回 `400 unsupported_capability`（`details.provider="uia"`）；Pattern 执行属于任务 4.3。
+- **观测路径不调用任何 Pattern**（无 `Invoke`/`SetValue`/`SetFocus`/`Toggle`/`ExpandCollapse`/`Scroll`），**不订阅 UIA 事件**（无 StructureChanged/FocusChanged/PropertyChanged），**不调用 `SetFocus`**。Pattern 仅由独立的 `ActionSource` 写路径执行（任务 4.3）。
+- `actions[]` 仅由 Pattern 可用性推导，是**能力描述**：`invoke`、`set_value`、`select`、`toggle`、`expand_collapse`、`scroll`、`scroll_into_view`。引用 `ref` 的 `act` 在 Profile `act` 链包含 `uia_pattern` 时由 Pattern 后端执行；否则仍返回结构化 `unsupported_capability`（`details.provider="uia"`）。详见 `docs/cu-action-backends.md`。
 - ControlType 映射为稳定小写 role（`window`/`pane`/`document`/`edit`/`button`/`checkbox`/`combobox`/`list`/`list_item`/`tab`/`tab_item`/`tree`/`tree_item`/`table`/`data_item`/`menu`/`menu_item`/`text`/`hyperlink`/`image`/`slider`/`spinner`/`progress_bar`/`scroll_bar`/`tooltip`/`separator`/`title_bar`/`status_bar`/`tool_bar`/`header`/`header_item`/`calendar`/`split_button`/`thumb`/`app_bar`/`semantic_zoom`/`custom` 等）；未知类型为 `custom`。
 
 ## 5. 快照结构、坐标与敏感字段
@@ -103,7 +103,7 @@ UIA 是 COM API。实现遵循以下约束（`source_windows.go`）：
   - 重查失败（窗口关闭、提权拒绝、COM/UIA 不可用、超时）→ `410 stale_snapshot`（`details.reason = "semantic_generation_unavailable"`，`details.provider = "uia"`），同样不注入输入；无法确认未变化时 fail closed。
 - 混合链（同时声明 `uia` 与 `cdp`）时，`act` 会按声明顺序复查**所有贡献 Provider** 的 generation；任一个变化/不可用都返回 `410` 并阻止输入。详见 `docs/cu-provider-composition.md`。
 - generation 复查不遍历整棵树、不读取值、不调用 Pattern；根与一级子元素的属性通过缓存请求读取。
-- ref 命名空间在 backend 路由之前校验：跨快照/无快照前缀的 ref 先返回 `410 stale_ref`，不会被“UIA 动作后端未实现”的 `400` 掩盖。该校验位于 profile pin 与动作参数校验之后，保持既有 `400 invalid_argument` / `409 profile_mismatch` 优先级。语义快照存在但 `RefPrefix` 为空时 fail closed（拒绝任何 ref）。
+- ref 命名空间在 backend 路由之前校验：跨快照/无快照前缀的 ref 先返回 `410 stale_ref`，不会被后端能力错误掩盖。该校验位于 profile pin 与动作参数校验之后，保持既有 `400 invalid_argument` / `409 profile_mismatch` 优先级。语义快照存在但 `RefPrefix` 为空时 fail closed（拒绝任何 ref）。
 - 一级子元素遍历使用统一的“获取-访问-释放”控制流：`GetNextSiblingElement` 返回 `UIA_E_ELEMENTNOTAVAILABLE` 时当前元素已释放，随后不得再次释放；实现会在错误分支清空元素指针，保证每条路径只 `Release` 一次（Observe 与 act 的 generation 复查共用）。
 
 ## 7. 有界负载、超时与错误映射
@@ -128,7 +128,7 @@ UIA 不是"看到一切"：
 - **自绘/无 AX 应用**：没有 UIA Provider 或只有裸窗口的应用只能看到窗口/面板，控件语义为空；必须回退像素 + Desk 键鼠/宏，禁止 OCR 猜测。
 - **离屏/最小化**：元素可能没有有效 bounds；Provider 返回 `null` + `offscreen`，不伪造坐标。
 - **虚拟化列表**：未实现/未实例化的项不在 UIA 树中；滚动后需要重新 observe。
-- **Pattern 动作**：本期只报告 `actions` 可用性；`ref` 动作后端属于任务 4.3，当前返回 `unsupported_capability`。
+- **Pattern 动作**：本期观测只报告 `actions` 可用性；Pattern 执行属于任务 4.3，仅在 Profile `act` 链显式包含 `uia_pattern` 时可用，见 `docs/cu-action-backends.md`。
 - **真实应用验收**：记事本/Office 等标准 UIA 应用的实机验收属于任务 5.3，本切片不启动/控制真实桌面应用，也不做管理员/UAC/防火墙/真实输入操作。
 
 ## 9. 验证与后续

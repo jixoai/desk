@@ -1,6 +1,7 @@
-// Package cdp implements the read-only Chrome DevTools Protocol observation
-// provider. It never injects input, never captures screenshots, never calls a
-// model and never probes UIA or OCR.
+// Package cdp implements the Chrome DevTools Protocol semantic provider. The
+// observation path is read-only; the optional action path (task 4.3) performs a
+// structured DOM subset on snapshot refs. Neither path injects coordinates,
+// captures screenshots, calls a model, or probes UIA/OCR.
 package cdp
 
 import "time"
@@ -125,6 +126,12 @@ type Element struct {
 	States  []string       `json:"states,omitempty"`
 	Actions []string       `json:"actions,omitempty"`
 	Scroll  *ElementScroll `json:"scroll,omitempty"`
+	// Ordinal is the provider-internal zero-based index of this element in the
+	// frame's visible DOM walk. It is preserved even when an earlier element is
+	// dropped from the snapshot (for example because bounds normalization
+	// failed), so an action never targets a shifted element. It is never
+	// serialized.
+	Ordinal int `json:"-"`
 }
 
 // Bounds is a normalized_0_1 rectangle relative to capture_bounds.
@@ -192,4 +199,44 @@ type Frame struct {
 	CoordinateSpace string  `json:"coordinate_space,omitempty"`
 	Error           string  `json:"error,omitempty"`
 	Scroll          *Scroll `json:"scroll,omitempty"`
+}
+
+// ActionIdentity is the element identity recorded in the snapshot. The DOM
+// action script re-walks the same document order, verifies role/name and then
+// acts. A mismatch fails closed instead of clicking a different element.
+type ActionIdentity struct {
+	Role      string
+	Name      string
+	Sensitive bool
+}
+
+// ActionRequest is one structured DOM action on a snapshot ref. It never asks
+// for screenshots or coordinates; the element is resolved in its own frame.
+type ActionRequest struct {
+	Handle Handle
+	// FrameID is the frame that minted the ref.
+	FrameID string
+	// Ref is the snapshot-scoped ref, for diagnostics only.
+	Ref string
+	// Ordinal is the zero-based element ordinal within FrameID, matching the
+	// observation order (visible elements, shadow roots included).
+	Ordinal int
+	// Action is the contract action type: click, invoke, set_value or scroll.
+	Action string
+	// Pattern is the optional invoke pattern.
+	Pattern   string
+	Text      string
+	Direction string
+	Amount    int
+	Expected  ActionIdentity
+}
+
+// ActionResult reports what the DOM action did. Injected is true once the
+// script started the action.
+type ActionResult struct {
+	Backend   string
+	Pattern   string
+	Injected  bool
+	Sensitive bool
+	Detail    map[string]any
 }

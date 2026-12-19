@@ -1,11 +1,13 @@
-// Package uia implements the read-only Windows UI Automation observation
-// provider. It never injects input, never invokes UIA patterns, never
-// subscribes to UIA events, never probes the desktop root and never scans
-// applications whose Profile did not explicitly enable "uia".
+// Package uia implements the Windows UI Automation semantic provider. The
+// observation path is read-only: it never invokes UIA patterns, never subscribes
+// to UIA events, never probes the desktop root and never scans applications
+// whose Profile did not explicitly enable "uia". The optional ActionSource write
+// path (task 4.3) executes Patterns only when the pinned Profile act chain
+// explicitly contains "uia_pattern" and never injects keyboard/mouse input.
 //
 // Observation is gated by the matched App Capability Profile: nothing in this
-// package touches COM until Provider.Observe is called, and the service only
-// calls it when the Profile observe chain contains "uia".
+// package touches COM until Provider.Observe or Provider.Execute is called, and
+// the service only calls them when the Profile enables the matching capability.
 package uia
 
 import (
@@ -36,6 +38,10 @@ const (
 	DefaultMaxResponseBytes = 8 << 20
 	// DefaultObserveTimeout bounds the whole observation.
 	DefaultObserveTimeout = 5 * time.Second
+	// DefaultActionTimeout bounds one UIA Pattern action. The service's act
+	// timeout still governs the whole request; this keeps a single COM pattern
+	// call from hanging the shared single-flight gate indefinitely.
+	DefaultActionTimeout = 5 * time.Second
 	// maxTextChars bounds one name/value/automation id/class field.
 	maxTextChars = 512
 	// maxDepth bounds tree depth even when the node budget is not exhausted.
@@ -58,6 +64,12 @@ type Config struct {
 	// the platform source is used (Windows COM on Windows, unsupported
 	// elsewhere).
 	Source TreeSource
+	// ActionSource injects a fake Pattern action executor for tests. When nil,
+	// the platform source is used if it also implements ActionSource (the
+	// Windows COM source does). Observation never requires this.
+	ActionSource ActionSource
+	// ActionTimeout bounds one Pattern action.
+	ActionTimeout time.Duration
 }
 
 // Request identifies the target window and the capture rectangle used to
@@ -193,6 +205,58 @@ type TreeSource interface {
 	Available() bool
 	Observe(ctx context.Context, req Request) (*Tree, error)
 	Generation(ctx context.Context, handle Handle) (string, error)
+}
+
+// ActionIdentity is the element identity recorded in the snapshot. The action
+// backend re-traverses the live tree, picks the recorded DFS ordinal and
+// verifies this identity before touching a Pattern. A mismatch is a missing
+// element, never a reason to guess another one.
+type ActionIdentity struct {
+	Role         string
+	Name         string
+	AutomationID string
+	ClassName    string
+	Sensitive    bool
+}
+
+// ActionRequest is one UIA Pattern action on a snapshot ref.
+type ActionRequest struct {
+	// WindowID is the target top-level HWND.
+	WindowID uint64
+	// Ref is the snapshot-scoped ref, for diagnostics only.
+	Ref string
+	// Index is the zero-based DFS ordinal among non-root elements. Observation
+	// assigns refs in the same order, so eN maps to Index N-1.
+	Index int
+	// Action is the contract action type: click, invoke, set_value or scroll.
+	Action string
+	// Pattern is the optional invoke pattern (invoke/select/toggle/
+	// expand_collapse/scroll_into_view/set_value).
+	Pattern string
+	// Text is the set_value payload. It is never echoed in results or logs.
+	Text      string
+	Direction string
+	Amount    int
+	Expected  ActionIdentity
+}
+
+// ActionResult reports what the Pattern backend did. Injected is true once a
+// Pattern method has been invoked (even if it returned an error), so the
+// service never falls back after a possible side effect.
+type ActionResult struct {
+	Backend   string
+	Pattern   string
+	Injected  bool
+	Sensitive bool
+	Detail    map[string]any
+}
+
+// ActionSource is the optional write path of the UIA provider. It is separate
+// from TreeSource so observation can be implemented/tested without a write
+// surface. Non-Windows platforms do not implement it.
+type ActionSource interface {
+	ActionsAvailable() bool
+	Execute(ctx context.Context, req ActionRequest) (*ActionResult, error)
 }
 
 // unsupportedSource is returned on non-Windows platforms.

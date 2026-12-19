@@ -1416,11 +1416,11 @@ func (s *execSession) actAXClick(fields map[string]json.RawMessage, stdout io.Wr
 }
 
 func (s *execSession) actAXSetText(fields map[string]json.RawMessage, stdout io.Writer) int {
-	return s.actAX(fields, "set_text", stdout)
+	return s.actAX(fields, "set_value", stdout)
 }
 
 func (s *execSession) actAXPerform(fields map[string]json.RawMessage, stdout io.Writer) int {
-	return s.actAX(fields, "perform", stdout)
+	return s.actAX(fields, "invoke", stdout)
 }
 
 func (s *execSession) actAX(fields map[string]json.RawMessage, kind string, stdout io.Writer) int {
@@ -1455,7 +1455,7 @@ func (s *execSession) actAX(fields map[string]json.RawMessage, kind string, stdo
 			count = int(value)
 		}
 		action["click_count"] = count
-	case "set_text":
+	case "set_value":
 		text, exists, err := commandString(fields, "text")
 		if err != nil || !exists || text == "" {
 			return s.failure(stdout, "INVALID_ARGS", "act.ax.set_text requires text", 2)
@@ -1464,7 +1464,7 @@ func (s *execSession) actAX(fields map[string]json.RawMessage, kind string, stdo
 			return s.failure(stdout, "INVALID_ARGS", "set_text text exceeds 64 KiB", 2)
 		}
 		action["text"] = text
-	case "perform":
+	case "invoke":
 		pattern, _, err := commandString(fields, "action")
 		if err != nil {
 			return s.failure(stdout, "INVALID_ARGS", err.Error(), 2)

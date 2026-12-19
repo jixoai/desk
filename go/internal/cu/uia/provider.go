@@ -19,12 +19,14 @@ var defaultLimitations = []string{
 	"password_values_masked",
 }
 
-// Provider is the read-only UIA observer. It is lazy: constructing it never
-// touches COM. Observe is only called for Profiles whose observe chain
-// explicitly contains "uia".
+// Provider is the UIA observer and optional Pattern action executor. It is
+// lazy: constructing it never touches COM. Observe is called only for Profiles
+// whose observe chain contains "uia"; Execute is called only when the pinned
+// act chain contains "uia_pattern".
 type Provider struct {
-	cfg    Config
-	source TreeSource
+	cfg     Config
+	source  TreeSource
+	actions ActionSource
 	// gate serializes UIA/COM calls. A provider that never returns must not
 	// accumulate an unbounded number of hung observation goroutines; later
 	// calls fail closed at their own timeout while one call is in flight.
@@ -49,11 +51,20 @@ func New(cfg Config) (*Provider, error) {
 	if cfg.ObserveTimeout <= 0 {
 		cfg.ObserveTimeout = DefaultObserveTimeout
 	}
+	if cfg.ActionTimeout <= 0 {
+		cfg.ActionTimeout = DefaultActionTimeout
+	}
 	source := cfg.Source
 	if source == nil {
 		source = newPlatformSource()
 	}
-	return &Provider{cfg: cfg, source: source, gate: make(chan struct{}, 1)}, nil
+	actions := cfg.ActionSource
+	if actions == nil {
+		if candidate, ok := source.(ActionSource); ok {
+			actions = candidate
+		}
+	}
+	return &Provider{cfg: cfg, source: source, actions: actions, gate: make(chan struct{}, 1)}, nil
 }
 
 // Available reports whether a tree source is available. It never touches COM
@@ -63,6 +74,60 @@ func (p *Provider) Available() bool {
 		return false
 	}
 	return p.source.Available()
+}
+
+// ActionsAvailable reports whether this platform/provider can execute Pattern
+// actions. It is a static capability check and never touches COM.
+func (p *Provider) ActionsAvailable() bool {
+	if p == nil || p.actions == nil {
+		return false
+	}
+	return p.actions.ActionsAvailable()
+}
+
+// Execute runs one UIA Pattern action on a snapshot ref. It serializes with
+// observation through the same single-flight gate, enforces the provider's
+// own timeout and returns typed errors. It never injects coordinates or
+// keyboard/mouse input.
+func (p *Provider) Execute(ctx context.Context, req ActionRequest) (*ActionResult, error) {
+	if !p.ActionsAvailable() {
+		return nil, ErrNotSupported
+	}
+	if req.WindowID == 0 {
+		return nil, ErrNoTarget
+	}
+	if req.Index < 0 {
+		return nil, ErrNoTarget
+	}
+	actionCtx, cancel := context.WithTimeout(ctx, p.cfg.ActionTimeout)
+	defer cancel()
+	return p.runAction(actionCtx, req)
+}
+
+func (p *Provider) runAction(ctx context.Context, req ActionRequest) (*ActionResult, error) {
+	if err := p.acquire(ctx); err != nil {
+		return nil, err
+	}
+	done := make(chan actionResult, 1)
+	go func() {
+		defer p.release()
+		result, err := p.actions.Execute(ctx, req)
+		done <- actionResult{result: result, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		// A blocked COM call cannot be interrupted. The service treats a UIA
+		// action timeout as uncertain because a Pattern method may already have
+		// run; it must not retry or fall back.
+		return nil, fmt.Errorf("%w: %v", ErrTimeout, ctx.Err())
+	case result := <-done:
+		return result.result, result.err
+	}
+}
+
+type actionResult struct {
+	result *ActionResult
+	err    error
 }
 
 // Observe returns a semantic UIA snapshot for the requested window. Any

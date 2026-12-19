@@ -12,7 +12,9 @@ import (
 	"runtime"
 )
 
-// windowsSource is the COM-backed, read-only UIA tree reader.
+// windowsSource is the COM-backed UIA tree reader and Pattern executor. The
+// observation path is read-only; Execute uses the separate ActionSource write
+// path and never injects keyboard/mouse input.
 //
 // Threading contract:
 //   - Every call locks its goroutine to one OS thread and initializes an MTA
@@ -28,6 +30,114 @@ type windowsSource struct{}
 func newPlatformSource() TreeSource { return &windowsSource{} }
 
 func (*windowsSource) Available() bool { return true }
+
+func (*windowsSource) ActionsAvailable() bool { return patternActionsSupported }
+
+// Execute runs one Pattern action on the element at the recorded DFS ordinal.
+// It re-traverses the live control-view tree on a dedicated MTA thread, verifies
+// the snapshot identity and only then acquires/calls a Pattern. Missing or
+// changed elements fail closed; there is no coordinate or keyboard fallback in
+// this backend.
+func (*windowsSource) Execute(ctx context.Context, req ActionRequest) (*ActionResult, error) {
+	if req.WindowID == 0 {
+		return nil, ErrNoTarget
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	release, err := initializeCOM()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	automation, err := createAutomation()
+	if err != nil {
+		return nil, err
+	}
+	defer automation.release()
+	root, err := automation.elementFromHandle(uintptr(req.WindowID))
+	if err != nil {
+		return nil, err
+	}
+	defer root.release()
+	walker, err := automation.controlViewWalker()
+	if err != nil {
+		return nil, err
+	}
+	defer walker.release()
+	cache, err := buildCache(automation)
+	if err != nil {
+		return nil, err
+	}
+	defer cache.release()
+
+	target, err := findNthElement(ctx, walker, &cache, root, req.Index)
+	if err != nil {
+		return nil, err
+	}
+	defer target.release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	node := readNode(target, true)
+	if !identityMatches(node, req.Expected) {
+		return nil, fmt.Errorf("%w: the element at the recorded position no longer matches the snapshot", ErrNoTarget)
+	}
+	return executePattern(ctx, node, windowsPatternAccess{target: target}, req)
+}
+
+// windowsPatternAccess resolves one Pattern interface for the target element.
+// Acquisition is not a side effect; executePattern sets Injected only once a
+// Pattern method is about to be invoked.
+type windowsPatternAccess struct {
+	target element
+}
+
+func (a windowsPatternAccess) acquire(name string) (patternDriver, error) {
+	var iid *guid
+	switch name {
+	case "invoke":
+		iid = &iidInvokePattern
+	case "select":
+		iid = &iidSelectionItemPattern
+	case "toggle":
+		iid = &iidTogglePattern
+	case "expand_collapse":
+		iid = &iidExpandCollapsePattern
+	case "scroll_into_view":
+		iid = &iidScrollItemPattern
+	case "set_value":
+		iid = &iidValuePattern
+	case "scroll":
+		iid = &iidScrollPattern
+	default:
+		return nil, fmt.Errorf("%w: pattern %q is not supported", ErrNotSupported, name)
+	}
+	driver, err := a.target.pattern(iid)
+	if err != nil {
+		return nil, err
+	}
+	return driver, nil
+}
+
+var _ patternDriver = pattern{}
+var _ patternAccess = windowsPatternAccess{}
+
+// findNthElement walks the same control-view DFS order as observation (root is
+// not counted) and returns the element at the zero-based ordinal. Every
+// non-target element is released on all paths; the returned element is owned by
+// the caller.
+func findNthElement(ctx context.Context, walker treeWalker, cache *cacheRequest, root element, index int) (element, error) {
+	return walkToNth(ctx, nthOps[element]{
+		first:   func(parent element) (element, error) { return walker.firstChild(parent, cache) },
+		next:    func(current element) (element, error) { return walker.nextSibling(current, cache) },
+		release: func(current element) { current.release() },
+		valid:   func(current element) bool { return current.valid() },
+	}, root, index)
+}
 
 func (*windowsSource) Observe(ctx context.Context, req Request) (*Tree, error) {
 	if req.WindowID == 0 {

@@ -18,6 +18,7 @@ var (
 	ErrTimeout         = errors.New("cdp: observation timed out")
 	ErrProtocol        = errors.New("cdp: protocol error")
 	ErrPayloadTooLarge = errors.New("cdp: payload exceeds the configured limit")
+	ErrNotSupported    = errors.New("cdp: action is not supported")
 )
 
 // ProtocolError is a CDP error response.

@@ -292,6 +292,16 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if s.desktop.Available() && s.input.Available() {
 		backends = append(backends, "desk_macro")
 	}
+	if s.uia != nil && s.uia.ActionsAvailable() {
+		// Static capability advertisement only: no COM initialization and no
+		// Profile probing. The write path still requires an explicit
+		// uia_pattern entry in the pinned Profile act chain.
+		backends = append(backends, "uia_pattern")
+	}
+	if s.cdp != nil && s.cdp.ActionsAvailable() {
+		// Static capability advertisement only: no socket is opened here.
+		backends = append(backends, "cdp")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"contract_version": ContractVersion,

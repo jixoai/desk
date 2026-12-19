@@ -102,6 +102,155 @@ func (p *Provider) Endpoint() string {
 	return p.cfg.Endpoint
 }
 
+// ActionsAvailable reports whether structured DOM actions can be attempted.
+// It never opens a socket; the actual call still fails closed if the endpoint
+// disappeared.
+func (p *Provider) ActionsAvailable() bool { return p.Available() }
+
+// Execute runs one structured DOM action on a snapshot ref inside its own
+// frame. It re-validates the loopback WebSocket endpoint, re-checks the frame
+// and element identity and performs a DOM action (click/set_value/scroll).
+// It never captures screenshots, never uses OCR and never injects coordinates.
+func (p *Provider) Execute(ctx context.Context, req ActionRequest) (*ActionResult, error) {
+	if !p.Available() {
+		return nil, ErrUnavailable
+	}
+	notSent := &ActionResult{Backend: "cdp", Pattern: req.Pattern, Injected: false, Detail: map[string]any{"frame_id": req.FrameID, "stage": "before_expression"}}
+	wsURL, err := validateWebSocketURL(req.Handle.WebSocketURL)
+	if err != nil {
+		return notSent, err
+	}
+	if strings.TrimSpace(req.FrameID) == "" {
+		return notSent, fmt.Errorf("%w: the ref has no frame", ErrNoTarget)
+	}
+	actionCtx, cancel := context.WithTimeout(ctx, p.cfg.CommandTimeout)
+	defer cancel()
+	conn, err := p.dial(actionCtx, wsURL)
+	if err != nil {
+		return notSent, err
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "action complete")
+	client := &wsClient{conn: conn, timeout: p.cfg.CommandTimeout}
+	if err := client.call(actionCtx, "Page.enable", nil, nil); err != nil && errors.Is(err, ErrTimeout) {
+		return notSent, err
+	}
+	value, sent, err := p.evaluateRaw(actionCtx, client, req.FrameID, buildActionScript(req))
+	if err != nil {
+		if !sent {
+			return notSent, err
+		}
+		// The action expression was already sent; a timeout or protocol
+		// exception may have happened after a DOM side effect. Report it as
+		// possibly injected so the service never falls back or retries.
+		return &ActionResult{Backend: "cdp", Pattern: req.Pattern, Injected: true, Detail: map[string]any{"frame_id": req.FrameID}}, err
+	}
+	var outcome actionOutcome
+	if len(value) > 0 && string(value) != "null" {
+		if err := json.Unmarshal(value, &outcome); err != nil {
+			// The expression was sent and may already have mutated the DOM; a
+			// malformed result must not be reported as a clean pre-action failure.
+			return &ActionResult{Backend: "cdp", Pattern: req.Pattern, Injected: true, Detail: map[string]any{"frame_id": req.FrameID}},
+				fmt.Errorf("%w: action result is invalid: %v", ErrProtocol, err)
+		}
+	}
+	if !outcome.Found || !outcome.Matched {
+		return nil, fmt.Errorf("%w: the element at the recorded position no longer matches the snapshot", ErrNoTarget)
+	}
+	if !outcome.OK {
+		partial := &ActionResult{
+			Backend:   "cdp",
+			Pattern:   outcome.Pattern,
+			Injected:  outcome.Injected,
+			Sensitive: outcome.Sensitive,
+		}
+		switch outcome.Reason {
+		case "unsupported", "disabled", "readonly":
+			return partial, fmt.Errorf("%w: the element cannot express %q (%s)", ErrNotSupported, req.Action, outcome.Reason)
+		case "element_missing", "element_changed":
+			return partial, fmt.Errorf("%w: %s", ErrNoTarget, outcome.Reason)
+		default:
+			return partial, fmt.Errorf("%w: the DOM action failed (%s)", ErrProtocol, outcome.Reason)
+		}
+	}
+	pattern := outcome.Pattern
+	if pattern == "" {
+		pattern = req.Action
+	}
+	return &ActionResult{
+		Backend:   "cdp",
+		Pattern:   pattern,
+		Injected:  outcome.Injected,
+		Sensitive: outcome.Sensitive,
+		Detail: map[string]any{
+			"frame_id": req.FrameID,
+			"pattern":  pattern,
+		},
+	}, nil
+}
+
+type actionOutcome struct {
+	Found     bool   `json:"found"`
+	Matched   bool   `json:"matched"`
+	Injected  bool   `json:"injected"`
+	OK        bool   `json:"ok"`
+	Reason    string `json:"reason"`
+	Pattern   string `json:"pattern"`
+	Role      string `json:"role"`
+	Sensitive bool   `json:"sensitive"`
+}
+
+// evaluateRaw creates an isolated world in frameID and evaluates one
+// expression, returning the raw by-value result. It also reports whether the
+// expression was sent: failures before that point cannot have injected input.
+func (p *Provider) evaluateRaw(ctx context.Context, client *wsClient, frameID, expression string) (json.RawMessage, bool, error) {
+	var world struct {
+		ExecutionContextID int `json:"executionContextId"`
+	}
+	if err := client.call(ctx, "Page.createIsolatedWorld", map[string]any{
+		"frameId":   frameID,
+		"worldName": "desk-cu-action",
+	}, &world); err != nil {
+		if errors.Is(err, ErrProtocol) {
+			return nil, false, fmt.Errorf("%w: the frame is no longer available", ErrNoTarget)
+		}
+		return nil, false, err
+	}
+	if world.ExecutionContextID == 0 {
+		return nil, false, fmt.Errorf("%w: Page.createIsolatedWorld returned no context", ErrProtocol)
+	}
+	var response struct {
+		Result struct {
+			Type  string          `json:"type"`
+			Value json.RawMessage `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text      string `json:"text"`
+			Exception *struct {
+				Description string `json:"description"`
+			} `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	if err := client.call(ctx, "Runtime.evaluate", map[string]any{
+		"expression":    expression,
+		"contextId":     world.ExecutionContextID,
+		"returnByValue": true,
+		"awaitPromise":  true,
+		"userGesture":   true,
+	}, &response); err != nil {
+		// The expression was sent; a timeout/protocol failure may have happened
+		// after a DOM side effect.
+		return nil, true, err
+	}
+	if response.ExceptionDetails != nil {
+		message := response.ExceptionDetails.Text
+		if response.ExceptionDetails.Exception != nil && response.ExceptionDetails.Exception.Description != "" {
+			message = response.ExceptionDetails.Exception.Description
+		}
+		return nil, true, fmt.Errorf("%w: Runtime.evaluate exception: %s", ErrProtocol, truncateText(message, 180))
+	}
+	return response.Result.Value, true, nil
+}
+
 // targetInfo mirrors one entry of /json/list.
 type targetInfo struct {
 	ID                   string `json:"id"`
@@ -263,6 +412,10 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 			if !frameLocal {
 				normalized, ok := normalizeBounds(raw.Rect, eval.Metrics, req)
 				if !ok {
+					// The element is still part of the visible DOM walk; dropping it
+					// must not silently mark the snapshot complete, and later refs
+					// keep their original ordinal (below).
+					snapshot.Complete = false
 					continue
 				}
 				bounds = &normalized
@@ -293,6 +446,7 @@ func (p *Provider) Observe(ctx context.Context, req Request) (*Snapshot, error) 
 				States:  states,
 				Actions: dedupeActions(raw.Actions),
 				Scroll:  elementScroll(raw.Scroll),
+				Ordinal: elementIndex,
 			}
 			if elementIndex == eval.FocusIndex {
 				snapshot.Focus = &Focus{Ref: element.Ref, FrameID: frame.FrameID, Bounds: bounds}

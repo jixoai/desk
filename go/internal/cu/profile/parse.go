@@ -297,7 +297,7 @@ func parseConstraints(raw json.RawMessage, path string, issues *issueList) (*Con
 	return constraints, valid
 }
 
-func parseFallback(raw json.RawMessage, path string, issues *issueList, uiaEnabled, isDefault bool) (*Fallback, bool) {
+func parseFallback(raw json.RawMessage, path string, issues *issueList, uiaEnabled, cdpEnabled, isDefault bool) (*Fallback, bool) {
 	if isJSONNull(raw) {
 		issues.add(path, "fallback must be an object")
 		return nil, false
@@ -335,6 +335,9 @@ func parseFallback(raw json.RawMessage, path string, issues *issueList, uiaEnabl
 			} else if !uiaEnabled && contains(list, ObserveUIA) {
 				issues.add(joinPath(path, "observe"), "fallback references uia but the profile observe chain does not enable uia")
 				valid = false
+			} else if !cdpEnabled && contains(list, ObserveCDP) {
+				issues.add(joinPath(path, "observe"), "fallback references cdp but the profile observe chain does not enable cdp")
+				valid = false
 			}
 			fallback.Observe = list
 			hasChain = true
@@ -355,6 +358,9 @@ func parseFallback(raw json.RawMessage, path string, issues *issueList, uiaEnabl
 				}
 			} else if !uiaEnabled && contains(list, ActUIAPattern) {
 				issues.add(joinPath(path, "act"), "fallback references uia_pattern but the profile observe chain does not enable uia")
+				valid = false
+			} else if !cdpEnabled && contains(list, ActCDP) {
+				issues.add(joinPath(path, "act"), "fallback references cdp but the profile observe chain does not enable cdp")
 				valid = false
 			}
 			fallback.Act = list
@@ -455,9 +461,10 @@ func parseAppProfile(raw json.RawMessage, path string, issues *issueList, stored
 	}
 
 	uiaEnabled := contains(observe, ObserveUIA)
+	cdpEnabled := contains(observe, ObserveCDP)
 	var fallback *Fallback
 	if value, exists := object["fallback"]; exists {
-		parsed, ok := parseFallback(value, joinPath(path, "fallback"), issues, uiaEnabled, false)
+		parsed, ok := parseFallback(value, joinPath(path, "fallback"), issues, uiaEnabled, cdpEnabled, false)
 		if !ok {
 			valid = false
 		}
@@ -466,6 +473,10 @@ func parseAppProfile(raw json.RawMessage, path string, issues *issueList, stored
 
 	if contains(act, ActUIAPattern) && !uiaEnabled {
 		issues.add(joinPath(path, "act"), "the act chain contains uia_pattern but the observe chain does not enable uia")
+		valid = false
+	}
+	if contains(act, ActCDP) && !cdpEnabled {
+		issues.add(joinPath(path, "act"), "the act chain contains cdp but the observe chain does not enable cdp")
 		valid = false
 	}
 
@@ -535,7 +546,7 @@ func parseDefaultProfile(raw json.RawMessage, path string, issues *issueList, st
 
 	var fallback *Fallback
 	if value, exists := object["fallback"]; exists {
-		parsed, ok := parseFallback(value, joinPath(path, "fallback"), issues, false, true)
+		parsed, ok := parseFallback(value, joinPath(path, "fallback"), issues, false, false, true)
 		if !ok {
 			valid = false
 		}
