@@ -57,6 +57,9 @@ public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）�
   指向它，并设置 hidden titlebar / transparent window 供 `NativeShell` 绘制窗口材质。
 - 状态色一律走 SG semantic tone（`Dot`/`Badge`/`Alert` 的 success/warning/muted），
   不再出现 emerald/amber 或 `bg-card`/`border-border` 一类手写 shadcn class。
+  SG 的 `Badge`/`Dot` 在创建时读取 tone（NSH 组件体只运行一次），运行中变化的
+  状态由 `src/ui/status.tsx` 用 `If` 分支切换静态 tone；该消费方限制见上游
+  `jixoai/nsh-solid-glass#79`。
 - coach 浮窗仍是独立的透明、无边框、不抢焦点 `Window.open` 面板；它用 SG
   `Card`/`Button`/`Alert` 组件，但**不套 shell**（shell 假定普通可激活窗口）。
 - 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带

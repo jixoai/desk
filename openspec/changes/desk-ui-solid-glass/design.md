@@ -54,6 +54,10 @@ coach 浮窗必须继续 `Window.open` + `kind: "panel"` + `floating` + `transpa
 
 所有颜色来自 SG `token()`/`toneInk()`；页面不写死颜色，不覆盖 `Card`/`Button`/`Badge` 的表面。
 
+### D8. SG tone 是创建时属性，动态状态用 `If` 分支
+
+SG `Badge`/`Dot`/`Button` 在组件体里把 `tone`/`variant` 读成局部常量；NSH 组件体只运行一次，所以运行中变化的 `tone={status()}` 不会更新外观。`src/ui/status.tsx` 把每种 tone 拆成独立的 `If` 分支，状态变化时以静态 tone 重新挂载 SG 组件；没有复制控件外观，也没有本地颜色覆盖。该消费方 API 限制已登记为上游 `jixoai/nsh-solid-glass#79`（不是已知 issue 的重复）。
+
 ## 风险与验证
 
 - `nsh check/test/build` 需要 NSH CLI 与 macOS 桌面；本机（Windows）不可用，记录为未覆盖，PR 后在 macOS 实机执行并补截图。
