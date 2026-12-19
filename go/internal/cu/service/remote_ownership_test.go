@@ -465,11 +465,17 @@ func TestUnreadableRemoteClaimFailsClosed(t *testing.T) {
 
 func TestRemotePreemptionKeepsAISlotBusyUntilCleanupFinishes(t *testing.T) {
 	h := startRemoteServer(t)
+	// Never leave the action goroutine parked on releaseGate, even if an
+	// assertion below fails: -race and t.Cleanup must both stay clean.
+	t.Cleanup(func() {
+		h.input.setBlockRelease(false)
+		h.input.unblockRelease()
+	})
 	token := h.token(t)
 	snapshotID, version := h.snapshot(t, token, "task-remote-generation")
 
 	h.input.blockDrag = true
-	h.input.blockRelease = true
+	h.input.setBlockRelease(true)
 	drag := map[string]any{
 		"request_id":       "20000000-0000-4000-8000-000000000090",
 		"task_id":          "task-remote-generation",
@@ -525,8 +531,8 @@ func TestRemotePreemptionKeepsAISlotBusyUntilCleanupFinishes(t *testing.T) {
 	}
 
 	// Let A finish; its deferred ReleaseAI must clear only its own generation.
-	h.input.blockRelease = false
-	close(h.input.releaseGate)
+	h.input.setBlockRelease(false)
+	h.input.unblockRelease()
 	select {
 	case got := <-results:
 		if got.err != nil {

@@ -191,14 +191,15 @@ type fakeInput struct {
 	// blockRelease holds the action in its cleanup phase so tests can prove a
 	// new AI action cannot acquire (and race ReleaseAll) while a preempted one
 	// is still returning.
-	blockRelease   bool
-	releaseStarted chan struct{}
-	releaseGate    chan struct{}
-	releaseOnce    sync.Once
-	failClick      error
-	failType       error
-	releaseErr     error
-	keyError       error
+	blockRelease    bool
+	releaseStarted  chan struct{}
+	releaseGate     chan struct{}
+	releaseOnce     sync.Once
+	releaseGateOnce sync.Once
+	failClick       error
+	failType        error
+	releaseErr      error
+	keyError        error
 	// noClickPixelChange lets tests model a click that has no visual effect.
 	noClickPixelChange bool
 }
@@ -298,6 +299,20 @@ func (f *fakeInput) ReleaseAll() error {
 		<-f.releaseGate
 	}
 	return nil
+}
+
+// setBlockRelease is the race-free way for tests to arm or disarm the cleanup
+// block while a server goroutine may be inside ReleaseAll.
+func (f *fakeInput) setBlockRelease(block bool) {
+	f.mu.Lock()
+	f.blockRelease = block
+	f.mu.Unlock()
+}
+
+// unblockRelease lets a blocked ReleaseAll finish. It is idempotent so tests can
+// register it in t.Cleanup and still unblock explicitly on the happy path.
+func (f *fakeInput) unblockRelease() {
+	f.releaseGateOnce.Do(func() { close(f.releaseGate) })
 }
 
 func startObserveActServer(t *testing.T) (*testServer, *fakeDesktop, *fakeInput) {
