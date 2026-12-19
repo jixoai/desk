@@ -12,7 +12,7 @@
 - [x] 2.3 `apps/fde2e-desk/theme.solid-glass.json` 为 stock 逐字节副本；`nsh.json` 指向它并配置 hidden titlebar / transparent window
 - [x] 2.4 `scripts/solid-glass-imports.mjs --app apps/fde2e-desk`：barrel 唯一入口、禁 `nsh/base` 直连、禁遗留 emerald/amber/shadcn token；`--self-test` 通过
 - [x] 2.5 CI build job checkout submodules + 运行 import gate、主题等价与 native UI 测试；README 记录 NSH runtime 无 pin（上游基线 0.10.1）
-- [x] 2.6 `apps/fde2e-desk/THIRD_PARTY_NOTICES.md`；submodule LICENSE/NOTICE 随源码树保留，README 记录二进制分发时应在签名前放入 Resources
+- [x] 2.6 `apps/fde2e-desk/THIRD_PARTY_NOTICES.md`；submodule LICENSE/NOTICE 随源码树保留，`install-app.sh` 打包前校验其存在，README 记录二进制分发时应在签名前放入 Resources
 
 ## 3. 主窗口与页面
 
