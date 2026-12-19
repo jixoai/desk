@@ -19,6 +19,13 @@ DEFAULT_IDENTITY="Developer ID Application: kai liao (5ZB5F9Q2M9)"
 
 cd "$APP_DIR"
 
+# SG 是 git submodule；打包前确认许可文件在源码树里，避免分发时缺 NOTICE。
+SG_DIR="$APP_DIR/../../third_party/nsh-solid-glass"
+if [ ! -f "$SG_DIR/LICENSE" ] || [ ! -f "$SG_DIR/NOTICE" ]; then
+  echo "缺少 NSH-Solid-Glass 的 LICENSE/NOTICE：先 git submodule update --init --recursive" >&2
+  exit 1
+fi
+
 SIGN="${NSH_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 HAS_SIGN=0
 if [ "$SIGN" != "adhoc" ] && security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN"; then

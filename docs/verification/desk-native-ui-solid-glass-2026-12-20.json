@@ -31,6 +31,7 @@
     { "command": "pnpm test:native-ui", "exit": 0, "result": "all native gates and tests passed" },
     { "command": "pnpm typecheck", "exit": 0, "result": "packages shared/web/agent/relay passed" },
     { "command": "pnpm test", "exit": 0, "result": "build + package tests passed; Node suites 68/68 and 4/4" },
+    { "command": "bash -n apps/fde2e-desk/scripts/install-app.sh", "exit": 0, "result": "shell syntax ok; script checks submodule LICENSE/NOTICE before packaging" },
     { "command": "TypeScript transpile syntax check (App.tsx, CoachCard.tsx, CodecChips.tsx, ui-routing.ts, ui-state.ts, barrel)", "exit": 0, "result": "no syntax diagnostics" }
   ],
   "not_covered": [
