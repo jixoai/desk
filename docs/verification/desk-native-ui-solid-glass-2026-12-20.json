@@ -13,8 +13,9 @@
   },
   "nsh_runtime": {
     "repo_pin": null,
+    "pin_note": "No repo-wide runtime pin; the only nsh version pin is the CI native job's native-shell/setup-nsh v0.10.1. Packaging/install scripts carry no version.",
     "target_baseline": "nsh 0.10.1 (b799cb0), matching nsh-solid-glass sg-v1.6.0",
-    "ci_native_job": "native-shell/setup-nsh v1.0.0 pins v0.10.1 and runs nsh check/test/build + install-app.sh --package-only"
+    "ci_native_job": "native-shell/setup-nsh v1.0.0 pins v0.10.1, prefers preinstalled runner cargo, timeout 90m, runs nsh check/test/build + install-app.sh --package-only (ad-hoc)"
   },
   "vendor": {
     "submodule": "third_party/nsh-solid-glass",
@@ -35,7 +36,7 @@
   },
   "commands": [
     { "command": "openspec validate desk-ui-solid-glass --strict", "exit": 0, "result": "Change 'desk-ui-solid-glass' is valid" },
-    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — direct/normalized/multiline/.jsx/dynamic/require/template vendor imports, nsh/base, named/arbitrary colours and barrel drift rejected" },
+    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, App.ts, src/vendor, src/third_party, createRequire/require.resolve/aliased require, nsh/base, named/arbitrary colour+shadow styles and barrel drift rejected; clean twin (incl. text-[13px]) passes" },
     { "command": "node scripts/solid-glass-imports.mjs --app apps/fde2e-desk", "exit": 0, "result": "clean — exactly one barrel export, no nsh/base, no legacy local styles" },
     { "command": "node apps/fde2e-desk/test/model.test.mjs", "exit": 0, "result": "7/7 passed" },
     { "command": "node apps/fde2e-desk/test/codec-policy.test.mjs", "exit": 0, "result": "22/22 passed" },
@@ -46,7 +47,8 @@
     { "command": "pnpm test:native-ui", "exit": 0, "result": "all native gates and tests passed" },
     { "command": "pnpm typecheck", "exit": 0, "result": "packages shared/web/agent/relay passed" },
     { "command": "pnpm test", "exit": 0, "result": "build + package tests passed; Node suites 68/68 and 4/4" },
-    { "command": "bash -n apps/fde2e-desk/scripts/install-app.sh", "exit": 0, "result": "shell syntax ok; packages notices, re-signs, verifies, supports --package-only" },
+    { "command": "bash -n apps/fde2e-desk/scripts/install-app.sh", "exit": 0, "result": "shell syntax ok; packages notices, re-signs, verifies, supports --package-only; unknown arg and --package-only with trailing arg exit 2" },
+    { "command": "fake nsh/codesign install-app.sh --package-only (temp fixture outside repo)", "exit": 0, "result": "success: three license files written, re-sign preserves entitlements+runtime, verify passes, temp entitlements removed; failure: simulated re-sign failure exits 1 and EXIT trap removes temp entitlements" },
     { "command": "nsh 0.10.0 check (temp copy, stubbed native, no Rust)", "exit": 0, "result": "type check passed after fixing the shell.ts lane predicate" },
     { "command": "nsh 0.10.0 test (temp copy, stubbed native, no Rust)", "exit": 0, "result": "3/3 native-ui.test.ts passed" },
     { "command": "nsh 0.10.0 build (temp copy, stubbed native, no Rust)", "exit": 0, "result": "Built App.tsx (235.9 KB js / 547.7 KB bytecode)" },
@@ -55,7 +57,8 @@
   "not_covered": [
     "nsh 0.10.1 check/test/build on the unmodified macOS app — covered by the new CI native job, not by this Windows host",
     "macOS native shell titlebar/transparent material, TCC prompts, tray, coach floating window on a real desktop",
-    "before/after screenshots — require a macOS NSH host"
+    "before/after screenshots — require a macOS NSH host",
+    "Developer ID signing, entitlements retention under Developer ID, notarization, stapling and spctl acceptance — CI only exercises the ad-hoc path; verify on the signing machine (commands in apps/fde2e-desk/README.md)"
   ],
-  "follow_up": "Before merge, confirm the CI native job (nsh 0.10.1) is green and capture before/after screenshots on a real macOS desktop. The headless runner cannot cover TCC prompts, tray, or the coach panel. If the shell titlebar or transparent window behaves differently, adjust only the nsh.json window block and re-run the theme/import gates."
+  "follow_up": "Before merge, confirm the CI native job (nsh 0.10.1) is green and capture before/after screenshots on a real macOS desktop. The headless runner cannot cover TCC prompts, tray, or the coach panel. On the signing machine, verify Developer ID re-signing (including --timestamp before notarization), notarization/staple and spctl (see README). If the shell titlebar or transparent window behaves differently, adjust only the nsh.json window block and re-run the theme/import gates."
 }

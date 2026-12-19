@@ -10,8 +10,8 @@
 - [x] 2.1 `third_party/nsh-solid-glass` submodule pin `sg-v1.6.0`（`f709e9f`），`.gitmodules` 入库
 - [x] 2.2 `apps/fde2e-desk/src/ui/solid-glass.ts` 唯一 barrel 导出 `src/sg/index`
 - [x] 2.3 `apps/fde2e-desk/theme.solid-glass.json` 为 stock 逐字节副本；`nsh.json` 指向它并配置 hidden titlebar / transparent window
-- [x] 2.4 `scripts/solid-glass-imports.mjs --app apps/fde2e-desk`：barrel 必须是唯一 public index export；tokenizer 覆盖多行 import、`.jsx`、`./`/`../` 归一化、动态 import/require、template literal；禁 `nsh/base`、命名/任意颜色/字面颜色；`--self-test` 覆盖全部绕过用例
-- [x] 2.5 CI build job checkout submodules + 运行 import gate、主题等价与 native UI 测试；新增 macOS `native` job（`native-shell/setup-nsh` 固定 nsh `v0.10.1`）运行 `nsh check`/`nsh test`/`nsh build`/`install-app.sh --package-only`；README 记录仓库无 runtime pin、目标基线 0.10.1
+- [x] 2.4 `scripts/solid-glass-imports.mjs --app apps/fde2e-desk`：barrel 必须是唯一 public index export；tokenizer 扫描 `App.*`（含 `App.ts`）与 `src/**`（含 `src/vendor`、`src/third_party`，只跳过构建/缓存），覆盖多行 import、`.jsx`、`./`/`../`/query 归一化解析（fixture 用独立匹配 vendor 根，不靠字面 vendor 子串）、动态 import/`require()`/`require.resolve()`/`createRequire`/别名 require/template literal；禁 `nsh/base`、命名/任意颜色与阴影（非颜色任意尺寸如 `text-[13px]` 允许）、圆角、字面颜色；`--self-test` 覆盖全部绕过用例
+- [x] 2.5 CI build job checkout submodules + 运行 import gate、主题等价与 native UI 测试；新增 macOS `native` job（`native-shell/setup-nsh` 固定 nsh `v0.10.1`，优先 runner 预装 cargo，`timeout-minutes: 90`）运行 `nsh check`/`nsh test`/`nsh build`/`install-app.sh --package-only`；README 记录无仓库级 runtime pin（唯一 pin 是该 CI job 的 `v0.10.1`，脚本不带版本）、目标基线 0.10.1
 - [x] 2.6 `apps/fde2e-desk/THIRD_PARTY_NOTICES.md`（含 SG 与 DeepLethe theme MIT 全文）；submodule LICENSE/NOTICE 由 `install-app.sh` 写入 `.app/Contents/Resources/licenses/` 后重签并校验；`--package-only` 供 CI 验证
 
 ## 3. 主窗口与页面
@@ -34,5 +34,5 @@
 - [x] 5.1 Node 测试：`model.test.mjs` 7/7、`codec-policy.test.mjs` 22/22、theme 4/4、routing 6/6、UI 映射 9/9、window config 3/3、import gate self-test PASS；本地 nsh 0.10.0 临时副本（去掉 Rust 依赖 + stub native）`nsh check`/`nsh test` 3/3/`nsh build` 通过，并借此修复 `shell.ts` lane predicate 的 `subscribers` 类型错误
 - [x] 5.2 `openspec validate desk-ui-solid-glass --strict` 通过
 - [x] 5.3 README 更新：SG 消费/pin/gate/主题/工具链限制/打包许可/macOS 实机待办
-- [ ] 5.4 合并前 macOS 实机走查：主窗口/托盘/TCC/coach 浮窗/页面路由/前后截图（CI `native` job 已覆盖 0.10.1 的 `nsh check`/`nsh test`/`nsh build`/`--package-only`，但 headless runner 无法覆盖真实桌面与 TCC 提示）
+- [ ] 5.4 合并前 macOS 实机走查：主窗口/托盘/TCC/coach 浮窗/页面路由/前后截图（CI `native` job 已覆盖 0.10.1 的 `nsh check`/`nsh test`/`nsh build`/`--package-only`，但 headless runner 无法覆盖真实桌面与 TCC 提示）；另需在签名机复核 Developer ID 重签/entitlements/DR/公证/staple/`spctl`（CI 仅 ad-hoc，不覆盖）
 - [x] 5.5 PR `jixoai/desk#32` 已打开（不合并）；branch `feat/desk-native-ui-solid-glass-wheat7`，worktree 干净

@@ -12,10 +12,17 @@
 //      door. The barrel itself must be exactly one `export * from` of the
 //      public index: no extra `nsh/base` or demo export.
 //   2. Consumer files must not import `nsh/base` directly: controls come from
-//      the Solid Glass barrel, not a second hand-styled layer.
+//      the Solid Glass barrel, not a second hand-styled layer. Indirect
+//      loaders (`createRequire`, `require.resolve`, aliased `require`) and
+//      dynamic/template specifiers are rejected too.
 //   3. Consumer files must not carry old shadcn/Tailwind colour utilities
-//      (named or arbitrary), rounding utilities or literal colours. Surfaces
-//      come from SG materials and theme tokens.
+//      (named, or arbitrary colour/shadow values), rounding utilities or
+//      literal colours. Arbitrary non-colour sizes such as `text-[13px]` are
+//      allowed. Surfaces come from SG materials and theme tokens.
+//
+// All `src/**` code files are scanned, including any `vendor`/`third_party`
+// subdirectory (only build/cache dirs are skipped), plus `App.*` entries
+// including `App.ts`.
 //
 // Usage (cwd-independent):
 //   node <repo>/scripts/solid-glass-imports.mjs --app apps/fde2e-desk
@@ -37,12 +44,20 @@ const DEFAULT_APP = path.join(ROOT, "apps", "fde2e-desk");
 const BARREL = path.join("src", "ui", "solid-glass.ts");
 const BARREL_SPECIFIER = "../../../../third_party/nsh-solid-glass/src/sg/index";
 const VENDOR_SG = "third_party/nsh-solid-glass/src/sg";
-const VENDOR_SG_ABS = path.resolve(ROOT, VENDOR_SG);
+const DEFAULT_VENDOR_SG_ABS = path.resolve(ROOT, VENDOR_SG);
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const APP_ENTRIES = ["App.tsx", "App.jsx", "App.js", "App.mjs", "App.cjs", "App.mts", "App.cts"];
+const APP_ENTRIES = ["App.tsx", "App.ts", "App.jsx", "App.js", "App.mjs", "App.cjs", "App.mts", "App.cts"];
 
 const COLOR =
   "black|white|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|primary|secondary|muted|foreground|background|card|popover|border|input|ring|destructive|accent|success|warning|info";
+
+// Arbitrary colour/shadow utilities, not arbitrary sizes: `text-[13px]` is
+// allowed while `bg-[red]`, `text-[#fff]`, `bg-[rgb(...)]` and
+// `shadow-[0_0_2px_black]` are rejected.
+const ARBITRARY_COLOUR = new RegExp(
+  `\\b(?:bg|text|border|ring|fill|stroke|from|to|via|outline|decoration|divide|placeholder|caret|accent)-\\[(?:[^\\]]*?(?:#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|oklch\\(|color-mix\\(|color:|var\\(--)[^\\]]*|(?:${COLOR})(?:\\/\\d+)?)\\]`,
+  "g",
+);
 
 /** The old local style vocabulary. Comments are stripped first. */
 const LEGACY_STYLE = [
@@ -50,14 +65,17 @@ const LEGACY_STYLE = [
     `\\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow|outline|decoration|divide|placeholder|caret|accent)-(?:${COLOR})(?:-\\d+)?\\b`,
     "g",
   ),
-  /\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow|outline|decoration|divide|placeholder|caret|accent)-\[[^\]]+\]/g,
+  ARBITRARY_COLOUR,
+  /\bshadow-\[[^\]]+\]/g,
   /\brounded-(?:none|sm|md|lg|xl|2xl|3xl|full)\b/g,
   /\brounded-\[[^\]]+\]/g,
   /#[0-9a-fA-F]{3,8}\b/g,
   /\b(?:oklch|rgba?|hsla?)\(/g,
 ];
 
-const SKIP_DIRS = new Set([".nsh", "node_modules", "dist", ".git", "vendor", "third_party"]);
+// `vendor`/`third_party` under src are intentionally scanned: hiding a second
+// copy of SG there must not bypass the one-door rule.
+const SKIP_DIRS = new Set([".nsh", "node_modules", "dist", ".git"]);
 
 function walk(dir, files = []) {
   let entries;
@@ -339,8 +357,19 @@ function specifiersOf(source) {
       continue;
     }
 
-    if (token.value === "require" && isPunct(tokens[i + 1], "(")) {
-      found.push({ kind: "require", line: token.line, column: token.column });
+    if (token.value === "createRequire") {
+      found.push({ kind: "createRequire", line: token.line, column: token.column });
+      continue;
+    }
+
+    if (token.value === "require") {
+      if (isPunct(tokens[i + 1], "(")) {
+        found.push({ kind: "require", line: token.line, column: token.column });
+      } else if (isPunct(tokens[i + 1], ".") && isIdent(tokens[i + 2], "resolve")) {
+        found.push({ kind: "requireResolve", line: token.line, column: token.column });
+      } else {
+        found.push({ kind: "requireAlias", line: token.line, column: token.column });
+      }
     }
   }
   return found;
@@ -355,13 +384,15 @@ function resolveSpecifier(file, specifier) {
 }
 
 /** Whether a specifier reaches the vendored public layer, after resolution. */
-function reachesVendorSg(file, specifier) {
-  const clean = specifier.split(/[?#]/)[0].replaceAll("\\", "/");
-  if (clean.includes(VENDOR_SG)) return true;
+function reachesVendorSg(file, specifier, vendorSgAbs) {
   const resolved = resolveSpecifier(file, specifier);
-  if (resolved === null) return false;
-  const relative = path.relative(VENDOR_SG_ABS, resolved);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  if (resolved !== null) {
+    const relative = path.relative(vendorSgAbs, resolved);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  }
+  // Bare specifiers cannot be resolved from the app directory; still reject
+  // any direct spelling of the vendored path.
+  return specifier.split(/[?#]/)[0].replaceAll("\\", "/").includes(VENDOR_SG);
 }
 
 function escapeRegExp(value) {
@@ -379,7 +410,7 @@ function barrelProblem(barrelPath) {
 }
 
 /** The violations for one app root. */
-function scan(appDir) {
+function scan(appDir, vendorSgAbs = DEFAULT_VENDOR_SG_ABS) {
   const srcRoot = path.join(appDir, "src");
   if (!fs.existsSync(srcRoot)) throw new Error(`no src directory at ${srcRoot} (pass --app <dir>)`);
   const files = walk(srcRoot);
@@ -427,6 +458,30 @@ function scan(appDir) {
           });
           continue;
         }
+        if (record.kind === "requireResolve") {
+          violations.push({
+            file: display,
+            line: record.line,
+            reason: "require.resolve() is not allowed — import the Solid Glass barrel statically",
+          });
+          continue;
+        }
+        if (record.kind === "requireAlias") {
+          violations.push({
+            file: display,
+            line: record.line,
+            reason: "require alias/reference is not allowed — import the Solid Glass barrel statically",
+          });
+          continue;
+        }
+        if (record.kind === "createRequire") {
+          violations.push({
+            file: display,
+            line: record.line,
+            reason: "createRequire() is not allowed — import the Solid Glass barrel statically",
+          });
+          continue;
+        }
         if (record.kind === "template") {
           violations.push({
             file: display,
@@ -435,7 +490,7 @@ function scan(appDir) {
           });
           continue;
         }
-        if (reachesVendorSg(file, record.specifier)) {
+        if (reachesVendorSg(file, record.specifier, vendorSgAbs)) {
           violations.push({
             file: display,
             line: record.line,
@@ -484,66 +539,123 @@ function runSelfTest() {
   const app = path.join(dir, "apps", "fde2e-desk");
   const ui = path.join(app, "src", "ui");
   const screens = path.join(app, "src", "screens");
+  const vendorSrc = path.join(app, "src", "vendor");
+  const thirdPartySrc = path.join(app, "src", "third_party");
+  const vendorSg = path.join(dir, "third_party", "nsh-solid-glass", "src", "sg");
   fs.mkdirSync(ui, { recursive: true });
   fs.mkdirSync(screens, { recursive: true });
+  fs.mkdirSync(vendorSrc, { recursive: true });
+  fs.mkdirSync(thirdPartySrc, { recursive: true });
+  fs.mkdirSync(vendorSg, { recursive: true });
   const write = (file, text) => fs.writeFileSync(file, `${text}\n`);
   const writeBarrel = (specifier) => write(path.join(ui, "solid-glass.ts"), `export * from "${specifier}";`);
 
+  // Every bad specifier below uses a normalized relative path (`/./`,
+  // `/../src`) and resolves against this fixture's matching vendor root, so
+  // none can pass via the literal "third_party/nsh-solid-glass/src/sg"
+  // substring shortcut. `VENDOR_REL` itself therefore must not contain it.
+  const VENDOR_REL = "../../../../third_party/nsh-solid-glass/src/./sg";
+  write(path.join(vendorSg, "index.ts"), "export {};");
+  write(path.join(vendorSg, "ui.ts"), "export {};");
   write(path.join(app, "App.tsx"), 'import { Button } from "./src/ui/solid-glass";\nexport const ok = Button;');
+  write(path.join(app, "App.ts"), 'export const entry = "clean";');
   writeBarrel(BARREL_SPECIFIER);
   write(path.join(ui, "good.ts"), 'import { Badge } from "./solid-glass";\nexport const ok = Badge;');
+  write(
+    path.join(ui, "good.tsx"),
+    'import { Badge } from "./solid-glass";\nexport const ok = <View class="text-[13px] border-[1.5px]" />;',
+  );
   write(path.join(screens, "comment.ts"), '// legacy bg-emerald-950 #ff0000 rounded-xl is only prose\nexport const ok = 1;');
 
   const problems = [];
-  const clean = scan(app);
+  if (VENDOR_REL.includes(VENDOR_SG)) {
+    problems.push("self-test fixtures must not contain the literal vendor substring");
+  }
+  const clean = scan(app, vendorSg);
   if (clean.length > 0) problems.push(`the clean fixture reports ${clean.length} violation(s): ${JSON.stringify(clean)}`);
 
   const badFiles = {
-    "bad-direct.tsx": 'import { Btn } from "../../../../third_party/nsh-solid-glass/src/sg/ui";\nexport const bad = Btn;',
-    "bad-dot.ts": 'export { Btn } from "../../../../third_party/nsh-solid-glass/src/sg/./ui";',
-    "bad-dotdot.ts": 'export * from "../../../../third_party/nsh-solid-glass/src/sg/../sg/ui";',
-    "bad-multiline.tsx": 'import {\n  Btn,\n  Chip,\n} from "../../../../third_party/nsh-solid-glass/src/sg/index";\nexport const bad = [Btn, Chip];',
-    "bad.jsx": 'import { Btn } from "../../../../third_party/nsh-solid-glass/src/sg/ui";\nexport const bad = Btn;',
-    "bad-dynamic.ts": 'export const load = () => import("../../../../third_party/nsh-solid-glass/src/sg/ui");',
-    "bad-require.ts": 'const x = require("../../../../third_party/nsh-solid-glass/src/sg/ui");\nexport const bad = x;',
-    "bad-template.ts": 'export const load = () => import(`../../../../third_party/nsh-solid-glass/src/sg/ui`);',
-    "bad-template-static.ts": 'import x from `../../../../third_party/nsh-solid-glass/src/sg/ui`;\nexport const bad = x;',
+    "bad-direct.tsx": `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
+    "bad-dot.ts": `export { Btn } from "${VENDOR_REL}/./ui";`,
+    "bad-dot-after-pkg.ts": 'export { Btn } from "../../../../third_party/nsh-solid-glass/./src/sg/ui";',
+    "bad-dotdot.ts": 'export * from "../../../../third_party/nsh-solid-glass/src/../src/sg/ui";',
+    "bad-multiline.tsx": `import {\n  Btn,\n  Chip,\n} from "${VENDOR_REL}/index";\nexport const bad = [Btn, Chip];`,
+    "bad.jsx": `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
+    "bad-dynamic.ts": `export const load = () => import("${VENDOR_REL}/ui");`,
+    "bad-require.ts": `const x = require("${VENDOR_REL}/ui");\nexport const bad = x;`,
+    "bad-require-resolve.ts": `export const p = require.resolve("${VENDOR_REL}/ui");`,
+    "bad-require-alias.ts": `const load = require;\nexport const bad = load("${VENDOR_REL}/ui");`,
+    "bad-create-require.ts": `import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport const bad = req("${VENDOR_REL}/ui");`,
+    "bad-template.ts": `export const load = () => import(\`${VENDOR_REL}/ui\`);`,
+    "bad-template-static.ts": `import x from \`${VENDOR_REL}/ui\`;\nexport const bad = x;`,
     "bad-base.tsx": 'import { Button as BaseButton } from "nsh/base";\nexport const bad = BaseButton;',
     "bad-style.tsx": 'export const bad = <View class="bg-black text-red-500 border-gray-200 rounded-xl" />;',
     "bad-arbitrary.tsx": 'export const bad = <View class="bg-[red] text-[10px] rounded-[9px]" />;',
+    "bad-arbitrary-colours.tsx":
+      'export const bad = (\n  <View class="text-[#fff]" />\n  <View class="shadow-[0_0_2px_black]" />\n);',
     "bad-hex.ts": 'export const bad = { color: "#12ab34" };',
   };
   for (const [name, text] of Object.entries(badFiles)) write(path.join(screens, name), text);
+  write(path.join(vendorSrc, "bad-vendor-dir.ts"), `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`);
+  write(
+    path.join(thirdPartySrc, "bad-third-party-dir.ts"),
+    `import { Btn } from "${VENDOR_REL}/ui";\nexport const bad = Btn;`,
+  );
+  write(
+    path.join(app, "App.ts"),
+    `import { Btn } from "../../third_party/nsh-solid-glass/src/./sg/ui";\nexport const bad = Btn;`,
+  );
 
-  const bad = scan(app);
+  const bad = scan(app, vendorSg);
   const expect = (label, predicate) => {
     if (!bad.some(predicate)) problems.push(`missing violation: ${label}`);
   };
   expect("direct vendor import", (v) => v.file.endsWith("bad-direct.tsx") && v.reason.includes("vendored"));
   expect("normalized ./ vendor path", (v) => v.file.endsWith("bad-dot.ts") && v.reason.includes("vendored"));
+  expect(
+    "normalized package-dot vendor path",
+    (v) => v.file.endsWith("bad-dot-after-pkg.ts") && v.reason.includes("vendored"),
+  );
   expect("normalized ../ vendor path", (v) => v.file.endsWith("bad-dotdot.ts") && v.reason.includes("vendored"));
   expect("multi-line import", (v) => v.file.endsWith("bad-multiline.tsx") && v.reason.includes("vendored"));
   expect(".jsx import", (v) => v.file.endsWith("bad.jsx") && v.reason.includes("vendored"));
   expect("dynamic import", (v) => v.file.endsWith("bad-dynamic.ts") && v.reason.includes("dynamic import"));
   expect("require", (v) => v.file.endsWith("bad-require.ts") && v.reason.includes("require()"));
+  expect("require.resolve", (v) => v.file.endsWith("bad-require-resolve.ts") && v.reason.includes("require.resolve()"));
+  expect("aliased require", (v) => v.file.endsWith("bad-require-alias.ts") && v.reason.includes("require alias"));
+  expect("createRequire", (v) => v.file.endsWith("bad-create-require.ts") && v.reason.includes("createRequire()"));
   expect("template dynamic import", (v) => v.file.endsWith("bad-template.ts") && v.reason.includes("dynamic import"));
   expect("template static specifier", (v) => v.file.endsWith("bad-template-static.ts") && v.reason.includes("template-literal"));
+  expect("App.ts entry", (v) => v.file.endsWith("fde2e-desk/App.ts") && v.reason.includes("vendored"));
+  expect("src/vendor import", (v) => v.file.endsWith("src/vendor/bad-vendor-dir.ts") && v.reason.includes("vendored"));
+  expect(
+    "src/third_party import",
+    (v) => v.file.endsWith("src/third_party/bad-third-party-dir.ts") && v.reason.includes("vendored"),
+  );
   expect("nsh/base import", (v) => v.file.endsWith("bad-base.tsx") && v.reason.includes("nsh/base"));
   expect("named colour class", (v) => v.file.endsWith("bad-style.tsx") && v.reason.includes("bg-black"));
   expect("arbitrary colour class", (v) => v.file.endsWith("bad-arbitrary.tsx") && v.reason.includes("bg-[red]"));
+  expect("arbitrary hex colour", (v) => v.file.endsWith("bad-arbitrary-colours.tsx") && v.reason.includes("text-[#fff]"));
+  expect(
+    "arbitrary shadow",
+    (v) => v.file.endsWith("bad-arbitrary-colours.tsx") && v.reason.includes("shadow-[0_0_2px_black]"),
+  );
   expect("literal hex", (v) => v.file.endsWith("bad-hex.ts") && v.reason.includes("#12ab34"));
 
   for (const name of Object.keys(badFiles)) fs.rmSync(path.join(screens, name));
-  const cleanAgain = scan(app);
+  fs.rmSync(vendorSrc, { recursive: true, force: true });
+  fs.rmSync(thirdPartySrc, { recursive: true, force: true });
+  write(path.join(app, "App.ts"), 'export const entry = "clean";');
+  const cleanAgain = scan(app, vendorSg);
   if (cleanAgain.length > 0) problems.push(`the clean twin still reports ${cleanAgain.length} violation(s)`);
 
   writeBarrel("../../../../third_party/nsh-solid-glass/src/sg/ui");
-  const drifted = scan(app);
+  const drifted = scan(app, vendorSg);
   if (!drifted.some((v) => v.file.endsWith("src/ui/solid-glass.ts") && v.reason.includes("exactly one export"))) {
     problems.push("a drifted barrel (src/sg/ui) produced no barrel violation");
   }
   write(path.join(ui, "solid-glass.ts"), `export * from "${BARREL_SPECIFIER}";\nexport * from "nsh/base";\n`);
-  const extraExport = scan(app);
+  const extraExport = scan(app, vendorSg);
   if (!extraExport.some((v) => v.file.endsWith("src/ui/solid-glass.ts") && v.reason.includes("exactly one export"))) {
     problems.push("a barrel with an extra nsh/base export produced no barrel violation");
   }
@@ -556,7 +668,9 @@ function runSelfTest() {
     for (const problem of problems) console.error(`  ${problem}`);
     return 1;
   }
-  console.log("solid-glass-imports: self-test PASS — direct/normalized/multiline/.jsx/dynamic/require/template vendor imports, nsh/base, named/arbitrary colours and barrel drift are rejected; the clean twin passes");
+  console.log(
+    "solid-glass-imports: self-test PASS — normalized/direct/multiline/.jsx/dynamic/template vendor imports, App.ts, src/vendor, src/third_party, createRequire/require.resolve/aliased require, nsh/base, named/arbitrary colour+shadow styles and barrel drift are rejected; clean twin (incl. text-[13px]) passes",
+  );
   return 0;
 }
 

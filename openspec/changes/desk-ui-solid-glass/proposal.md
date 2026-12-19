@@ -29,7 +29,7 @@ Desk 的原生 macOS 应用（`apps/fde2e-desk`）目前只用 `nsh` / `nsh/desk
 ## Impact
 
 - 影响代码：`apps/fde2e-desk/App.tsx`、`apps/fde2e-desk/src/CoachCard.tsx`、`apps/fde2e-desk/src/CodecChips.tsx`、`apps/fde2e-desk/src/ui/solid-glass.ts`、`apps/fde2e-desk/src/ui-routing.ts`、`apps/fde2e-desk/nsh.json`、`apps/fde2e-desk/theme.solid-glass.json`、`apps/fde2e-desk/test/*`、`apps/fde2e-desk/README.md`、`apps/fde2e-desk/scripts/install-app.sh`、`apps/fde2e-desk/THIRD_PARTY_NOTICES.md`、仓库根 `scripts/solid-glass-imports.mjs`、`.github/workflows/ci.yml`、`package.json`、`.gitmodules`、`third_party/nsh-solid-glass`。
-- 新依赖：`jixoai/nsh-solid-glass@sg-v1.6.0`（MIT）；NSH runtime 上游基线为 0.10.1；本仓库当前没有 runtime pin，故不需要 bump。
+- 新依赖：`jixoai/nsh-solid-glass@sg-v1.6.0`（MIT）；NSH runtime 上游基线为 0.10.1；本仓库没有仓库级 runtime pin（唯一 pin 是 CI `native` job 固定的 `v0.10.1`，脚本不带版本），故不需要 bump。
 - 兼容性：`packages/web` 不动（React/Vite/Tailwind 无法消费 SG，见上游 `jixoai/nsh-solid-glass#75`）；`nsh` 的窗口/托盘/进程能力声明保持。
 - 风险：macOS 原生 shell 的标题栏/透明窗口、TCC/托盘/coach 浮窗只能在 macOS 实机验证；CI macOS `native` job 已覆盖 0.10.1 的 `nsh check/test/build` 与 ad-hoc 打包，真实桌面与截图仍需合并前人工走查。本地 Windows 只有 nsh 0.10.0，仅作临时副本上的 partial diagnostic。
 - 非目标：不改 relay / Go 桥 / agent / 远程控制协议；不强制 coach 浮窗使用 shell；不复制 SG 实现或打本地上游补丁。

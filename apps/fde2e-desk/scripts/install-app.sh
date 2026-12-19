@@ -2,13 +2,16 @@
 # 打包 fde2e desk 并安装到 /Applications。
 #
 # 用法：
-#   apps/fde2e-desk/scripts/install-app.sh
+#   apps/fde2e-desk/scripts/install-app.sh [--package-only]
 #
 # 签名：优先用 Developer ID（稳定身份）。原因不是「更正式」，而是 TCC 归因：
 # ad-hoc 签名的 designated requirement 是 cdhash，每次重打包都会变，
 # 于是「辅助功能 / 屏幕录制」的授权会一次次作废、用户被迫反复授权；
 # 有证书签名后 TCC 按「证书 + 包标识」认应用，授权跨重打包保留。
 # 可用 NSH_SIGN_IDENTITY 覆盖，填 adhoc 强制退回旧行为。
+#
+# 顺序：打包 → 写入许可 → 重签（更新封条）→ 校验；对外分发时公证/staple 必须
+# 在最终重签之后。Developer ID 的 --timestamp 与签名机核对命令见 README。
 
 set -euo pipefail
 
@@ -18,14 +21,28 @@ TARGET_APP="/Applications/fde2e desk.app"
 DEFAULT_IDENTITY="Developer ID Application: kai liao (5ZB5F9Q2M9)"
 
 INSTALL=1
-if [ "${1:-}" = "--package-only" ]; then
-  INSTALL=0
-elif [ -n "${1:-}" ]; then
-  echo "未知参数：$1（只支持 --package-only）" >&2
+if [ "$#" -gt 1 ]; then
+  echo "参数过多：$*（只支持 --package-only）" >&2
   exit 2
 fi
+case "${1:-}" in
+  "") ;;
+  --package-only) INSTALL=0 ;;
+  *)
+    echo "未知参数：$1（只支持 --package-only）" >&2
+    exit 2
+    ;;
+esac
 
 cd "$APP_DIR"
+
+TMP_ENTITLEMENTS=""
+cleanup_tmp_entitlements() {
+  if [ -n "${TMP_ENTITLEMENTS:-}" ]; then
+    rm -f "$TMP_ENTITLEMENTS"
+  fi
+}
+trap cleanup_tmp_entitlements EXIT
 
 # SG 是 git submodule；打包前确认许可文件在源码树里，避免分发时缺 NOTICE。
 SG_DIR="$APP_DIR/../../third_party/nsh-solid-glass"
@@ -55,7 +72,8 @@ resign_app() {
   local app="$1"
   local sign_id="$2"
   local entitlements
-  entitlements="$(mktemp "${TMPDIR:-/tmp}/fde2e-desk-entitlements.XXXXXX")"
+  TMP_ENTITLEMENTS="$(mktemp "${TMPDIR:-/tmp}/fde2e-desk-entitlements.XXXXXX")"
+  entitlements="$TMP_ENTITLEMENTS"
   local has_entitlements=0
   if codesign -d --entitlements :- "$app" > "$entitlements" 2>/dev/null && [ -s "$entitlements" ]; then
     has_entitlements=1
@@ -76,6 +94,7 @@ resign_app() {
     codesign --force --deep --sign "$sign_id" "$app"
   fi
   rm -f "$entitlements"
+  TMP_ENTITLEMENTS=""
   codesign --verify --deep --strict "$app"
 }
 

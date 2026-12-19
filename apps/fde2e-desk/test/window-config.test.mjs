@@ -1,7 +1,9 @@
-// Static guard for the two window contracts that cannot share one minSize:
-// the main window is 860×700 / min 760×560, while the coach panel is a fixed
-// 460×480 transparent, non-focusable overlay. A source check keeps a later
-// edit from letting the main-window minimum clamp the coach.
+// Static source-text drift guard for the two window contracts that cannot
+// share one minSize: the main window is 860×700 / min 760×560, while the coach
+// panel is a fixed 460×480 transparent, non-focusable overlay. This test does
+// NOT run AppKit or prove runtime window constraints; it only fails if a later
+// edit changes nsh.json or removes the explicit coach options. Real min/max
+// enforcement is checked on macOS during the manual walkthrough (task 5.4).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
