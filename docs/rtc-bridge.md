@@ -76,8 +76,10 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
   两个远程 owner。续租按 session 并行执行，单轮总等待上限 2 秒（小于租约），一个慢
   store/lock 不会拖住其它 session；首 claim 前即启动续租循环，claim 成功后立即唤醒一轮。
   超过单轮上限仍未完成的 session 会立刻关闭输入转发（不需要等卡住的 store 返回）；该续租
-  返回时会发现 gate 已关并自行清理声明，若 store 调用永不返回则由 3 秒租约过期兜底，避免
-  “租约已过期但 viewer 仍可注入”的窗口。每个 session 同时最多一个
+  返回时通常会重新检查到 gate 已关并自行清理声明。若 timer 恰好落在 Heartbeat 成功与
+  重新检查之间，续租会看到 gate 仍开而保留刷新后的租约；下一轮（≤750ms+）发现 gate 已关
+  后再清理，期间输入已关，无安全影响。只有 store 调用永不返回时才由 3 秒租约过期兜底，
+  避免“租约已过期但 viewer 仍可注入”的窗口。每个 session 同时最多一个
   续租 goroutine：store 永久挂起时后续轮次跳过该 session，不会每个 tick 累积一个协程。
   注意 2 秒是「本轮开始」到上限，而非距上次成功续租：正常单 owner 从最后一次成功续租到
   关闭转发最多约 2.75 秒；极端多 target/慢盘下理论可能略超 3 秒租约（desk-cu 会先按租约
@@ -91,8 +93,11 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
   保留内部 ownership 标记：会话仍在时心跳会重试清理，会话关闭时则由租约过期兜底
   （fail closed）。关闭类路径（DELETE/reap/peer 断开/进程退出）先关 gate/连接再做有界
   drain；若 `remoteMu` 被卡住的续租持有，teardown 最多等 1 秒后放弃清理声明，交给租约。
-  显式 release 仍可能等待正在进行的续租 store 调用（正常受 1 秒锁超时约束），但输入在等待
-  之前就已关闭。session 被删除、reap、peer 断开或桥正常退出时只释放自己持有的声明；
+  显式 claim/release 等待 `remoteMu` 各有 3 秒上限（高于 store 本地锁与文件锁合计约 2 秒
+  的正常上限）；超时后不再无限挂起 viewer 请求，而是返回 503。release 在等待前就已关闭
+  输入，超时后还会再关一次 gate，保证等待期间被并发 claim 重新打开的输入不会继续转发；
+  claim 超时则不改动现有状态，由仍持锁的操作（续租/并发 claim）决定最终归属。session 被
+  删除、reap、peer 断开或桥正常退出时只释放自己持有的声明；
   释放他人的声明是 no-op。没有声明（只读 viewer）的 release/close 不读写 store，store
   不可用时也不会返回 503。
 - 只有 `wantInput` 为真且当前引擎连接确实是输入模式时，桥才转发 16 字节输入记录；
@@ -117,9 +122,19 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
   不会保持“有输入、无 claim”的状态。单条输入记录写入（含等待引擎客户端写锁）最多等 1 秒，
   帧 pump 的 ACK 写最多等 2 秒；释放会先关闭转发闸门并 `CloseNow`，因此即使引擎连接回收在
   极端情况下滞后，也不再接受新记录。残余：若 store 调用本身永久挂起（非正常 I/O；正常实现
-  受 1 秒锁超时约束），每个 session 最多留下一个等待中的续租 goroutine；teardown 会在 1 秒
-  后放弃等待 `remoteMu`，但若挂起发生在 teardown 自己的 `Release` 调用上，Close 仍会等待它。
-  租约过期仍会让 `desk-cu` 恢复，不会永久锁死输入。
+  的本地锁与文件锁各最多等 1 秒，极端合计约 2 秒），每个 session 最多留下一个等待中的续租
+  goroutine；teardown 会在 1 秒后放弃等待 `remoteMu`，但若挂起发生在 teardown 自己的
+  `Release` 调用上，Close 仍会等待它。租约过期仍会让 `desk-cu` 恢复，不会永久锁死输入。
+- 释放路径刻意先 `CloseNow` 再等待在途记录：这样不会继承卡死的 socket 写，但引擎客户端
+  内部已排队的一条 16 字节记录（例如 blur 触发的 release-all）可能被丢弃；回环连接下罕见，
+  且输入本就正在关闭。
+- claim/release/wait 中持 `remoteMu` 的同步 `CloseNow` 不在 `Server.Close` 的受跟踪异步
+  关闭等待范围内；`coder/websocket` 的 `CloseNow` 很快，且 terminal teardown 已对
+  `remoteMu` 有界等待，当前可接受。
+- 超时 release 与并发 claim 的窄窗口：若同一 session 的 claim 已持有 `remoteMu`、在
+  release 的 3 秒预算之后才完成，claim 仍是权威结果并会重新开启输入，而 release 已返回
+  `503`。viewer 必须把 `503` 当作“控制可能仍在我方”处理（重试或保留控制态）；租约本身
+  没有被绕过。
 
 ## 媒体
 

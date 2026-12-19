@@ -216,9 +216,10 @@ func TestSessionCloseBoundsStuckRecordWrite(t *testing.T) {
 // lease (or a later close) instead of blocking shutdown forever.
 func TestCloseBypassesHungRenewal(t *testing.T) {
 	store := newHangingHeartbeatStore()
-	// LIFO cleanup: the renewal must be released before Server.Close runs.
-	t.Cleanup(store.unblock)
 	server, _ := newRemoteBridgeServer(t, nil)
+	// LIFO cleanup: release the blocked renewal before Server.Close (registered
+	// by newRemoteBridgeServer) waits on remoteMu.
+	t.Cleanup(store.unblock)
 	server.remote = store
 	server.remoteHeartbeatTimeout = time.Second
 	session := addRemoteSession(server, "viewer-a")
@@ -264,6 +265,70 @@ func TestCloseBypassesHungRenewal(t *testing.T) {
 
 	// Recovery: the late renewal sees the gate is off and clears the claim
 	// itself. A later close is then a no-op for the store.
+	store.unblock()
+	select {
+	case <-roundDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("heartbeat round did not finish after the store recovered")
+	}
+	waitForTestCondition(t, 2*time.Second, "renewal to leave its slot", func() bool {
+		return !session.renewInFlight.Load()
+	})
+	session.close()
+	if calls := store.releaseCalls(); calls != 1 {
+		t.Fatalf("late renewal/close saw %d release(s), want 1", calls)
+	}
+}
+
+// TestClaimAndReleaseHandlersTimeOutOnHungRemoteLock proves the HTTP entry
+// points no longer wait forever for remoteMu: a renewal stuck inside the store
+// holds the lock, and both handlers answer 503 inside their budget instead of
+// pinning the viewer request.
+func TestClaimAndReleaseHandlersTimeOutOnHungRemoteLock(t *testing.T) {
+	store := newHangingHeartbeatStore()
+	server, _ := newRemoteBridgeServer(t, nil)
+	// LIFO cleanup: release the blocked renewal before Server.Close (registered
+	// by newRemoteBridgeServer) waits on remoteMu.
+	t.Cleanup(store.unblock)
+	server.remote = store
+	server.remoteHeartbeatTimeout = time.Second
+	server.remoteHandlerLockTimeout = 50 * time.Millisecond
+	session := addRemoteSession(server, "viewer-a")
+	setSessionInputState(session, true, true)
+
+	roundDone := make(chan struct{})
+	go func() {
+		server.heartbeatRemoteClaims()
+		close(roundDone)
+	}()
+	select {
+	case <-store.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("renewal never reached the store")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		handler func(http.ResponseWriter, *http.Request)
+	}{
+		{"claim", server.handleClaimInput},
+		{"release", server.handleReleaseInput},
+	} {
+		started := time.Now()
+		recorder := remoteRequest("viewer-a", tc.handler)
+		if recorder.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s timeout = %d, want 503", tc.name, recorder.Code)
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("%s waited %s for a hung lock, want the bounded handler budget", tc.name, elapsed)
+		}
+	}
+
+	// The timed-out release still failed closed: input is off even though the
+	// claim is left to the late renewal.
+	if wantInput, claimed := sessionInputState(session); wantInput || !claimed {
+		t.Fatalf("timed-out release state: want=%v claimed=%v, want input off and claim pending", wantInput, claimed)
+	}
 	store.unblock()
 	select {
 	case <-roundDone:
@@ -338,10 +403,10 @@ func (s *hangingHeartbeatStore) releaseCalls() int {
 // returns after the deadline clears its stale claim.
 func TestHungStoreDoesNotAccumulateRenewGoroutines(t *testing.T) {
 	store := newHangingHeartbeatStore()
-	// LIFO cleanup: release the blocked renewal before Server.Close waits for
-	// remoteMu.
-	t.Cleanup(store.unblock)
 	server, _ := newRemoteBridgeServer(t, nil)
+	// LIFO cleanup: release the blocked renewal before Server.Close (registered
+	// by newRemoteBridgeServer) waits on remoteMu.
+	t.Cleanup(store.unblock)
 	server.remote = store
 	// The first round gets a long deadline so the renewal is guaranteed to
 	// enter the store before the fail-closed path can flip the gate. Measured
