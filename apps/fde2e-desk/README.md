@@ -30,25 +30,49 @@ macOS 在应用重启前，探针看不到刚勾选的授权（stale）。因此
 - 但状态只显示中性的「待重启生效」，**绝不装成已授权**；
 - 两步都收敛后，只给**一次**「重启生效」CTA；若全部已被探针确认，则不给重启按钮。
 
-这套语义在 `src/model.ts` 里是纯函数，`test/model.test.mjs` 有真断言守着（6 条）。
+这套语义在 `src/model.ts` 里是纯函数，`test/model.test.mjs` 有真断言守着（7 条）。
 
 ## 架构切分
 
 ```text
-App.tsx          界面：两步向导 / 就绪页 / 服务日志
+App.tsx          界面：SG NativeShell + 授权 / 服务两页
 src/model.ts     纯状态机：什么算已授权、什么算收敛、何时给重启（无副作用）
+src/ui-routing.ts 页面路由纯函数：全绿进服务页、重置回授权页
+src/ui-state.ts  授权 / 编码 / 服务状态 → SG tone 的纯映射
 src/shell.ts     副作用：探针快照、设置深链、读注册配置、落盘已提交、托管服务进程
+src/ui/solid-glass.ts 唯一 barrel：只导出 third_party/nsh-solid-glass/src/sg/index
 ext/…-native     Rust：只有三个 TCC 探针 + 设置深链（TSX 够不到的系统调用）
 ```
 
 Rust 侧刻意做大最小：没有 UI 逻辑、没有文件 IO，只有 FFI 探针。
 
+## UI 层：NSH-Solid-Glass（唯一 UI 库）
+
+原生界面只消费 [NSH-Solid-Glass](https://github.com/jixoai/nsh-solid-glass) 的
+public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）：
+
+- 所有控件从 `src/ui/solid-glass.ts` 导入；**不要**直接 import
+  `third_party/nsh-solid-glass/src/sg/**`，也**不要**直接 import `nsh/base` 手写控件。
+- `theme.solid-glass.json` 是 submodule 内 stock 主题的逐字节副本；`nsh.json`
+  指向它，并设置 hidden titlebar / transparent window 供 `NativeShell` 绘制窗口材质。
+- 状态色一律走 SG semantic tone（`Dot`/`Badge`/`Alert` 的 success/warning/muted），
+  不再出现 emerald/amber 或 `bg-card`/`border-border` 一类手写 shadcn class。
+- coach 浮窗仍是独立的透明、无边框、不抢焦点 `Window.open` 面板；它用 SG
+  `Card`/`Button`/`Alert` 组件，但**不套 shell**（shell 假定普通可激活窗口）。
+- 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带
+  `--self-test`）检查唯一入口、禁 `nsh/base` 直连、禁遗留颜色/圆角 token；
+  `test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
+- 许可：submodule 的 `LICENSE`/`NOTICE` 与 `THIRD_PARTY_NOTICES.md` 随源码树保留；
+  二进制分发时应在签名前把这三份文件放进 `.app/Contents/Resources/licenses/`
+  （当前本地安装脚本不擅自改签名后的 bundle）。
+
 ## 开发与交付
 
 ```bash
+git submodule update --init --recursive   # 首次或换机后
 nsh run                 # 本地开发（热更新）
 nsh check               # Rust 编译 + TS 类型检查
-node test/model.test.mjs  # 状态机断言
+pnpm test:native-ui     # 模型/编码/主题/路由/UI 映射 + import gate（仓库根执行）
 scripts/install-app.sh  # 打包 → 安装到 /Applications
 ```
 
@@ -128,6 +152,15 @@ codesign -d -r- "/Applications/fde2e desk.app" 2>&1 | tail -1
 - 界面已按截图走查修正：状态芯片语义色、去掉误导性进度条、浮窗贴右不遮挡、按钮主次归位。
 - **已实测通过**：一键重置授权记录（tccutil 三连 + submitted 清空 + 界面回退待授权）、
   新式深链直接命中辅助功能面板、主窗口与浮窗都渲染出双路径引导卡。
+
+### 2026-12-19：UI 迁移到 NSH-Solid-Glass
+
+- 主窗口改为 SG `NativeShell`（授权 / 服务两页），coach 浮窗改为 SG `Card`/`Button`/`Alert`；
+  删除手写 `PrimaryButton`/`SecondaryButton`、emerald/amber 色值与 shadcn class。
+- `theme.solid-glass.json` / `nsh.json` / barrel / import gate / 主题等价测试已落地；
+  `pnpm test:native-ui` 覆盖模型、编码、主题、路由、UI tone 映射与 import gate。
+- **未覆盖**：本次在 Windows 工作区完成，未运行 `nsh check` / `nsh test` / `nsh build`、
+  未做 macOS 实机截图与 TCC 走查；PR 合并前需在 macOS 上补跑并记录证据。
 
 ### 必须保留的能力声明
 

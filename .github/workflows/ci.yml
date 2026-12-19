@@ -21,6 +21,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The native app vendors NSH-Solid-Glass as a pinned submodule; its
+          # theme/import gates and native UI tests read it directly.
+          submodules: recursive
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
@@ -32,6 +36,8 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Native app: one Solid Glass door, stock theme, routing/state and model tests.
+      - run: pnpm test:native-ui
       # 依赖包先有 dist 才能被其它包解析（clean checkout 下没有构建产物）
       - run: pnpm typecheck
       - run: pnpm build
