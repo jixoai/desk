@@ -1,16 +1,25 @@
 package service
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
 
 // ownershipState is the machine-level input mutex. Holders are "none",
-// "user", "remote_viewer" or "ai:<token_id>".
+// "remote_viewer" or "ai:<token_id>:<generation>".
+//
+// aiHolder is the unique identity of the AI action that currently owns an input
+// slot. It survives remote preemption: while a preempted action is still
+// cleaning up, a new AI action must not be able to acquire (and then race the
+// old action's ReleaseAll). ReleaseAI only clears the exact generation it
+// acquired, so a stale cleanup can never clear a newer action.
 type ownershipState struct {
-	mu       sync.Mutex
-	holder   string
-	takeover bool
+	mu         sync.Mutex
+	holder     string
+	aiHolder   string
+	generation uint64
+	takeover   bool
 }
 
 func newOwnershipState() *ownershipState {
@@ -25,37 +34,46 @@ func (o *ownershipState) AcquireAI(tokenID string) (string, *apiError) {
 	if o.takeover {
 		return "", userTakeoverError()
 	}
-	holder := "ai:" + tokenID
-	switch {
-	case o.holder == "" || o.holder == "none":
-		o.holder = holder
-		return holder, nil
-	case o.holder == holder || hasPrefix(o.holder, "ai:"):
-		return "", inputDeniedOwnership("ai")
-	case o.holder == "user":
-		return "", userTakeoverError()
-	case o.holder == "remote_viewer":
+	if o.holder == "remote_viewer" {
 		return "", inputDeniedOwnership("remote")
-	default:
-		return "", inputDeniedOwnership(o.holder)
 	}
+	if o.aiHolder != "" {
+		// A preempted AI action is still active/cleaning up. Its ReleaseAll
+		// could race this request, so keep the AI slot occupied.
+		return "", inputDeniedOwnership("ai")
+	}
+	if o.holder != "" && o.holder != "none" {
+		// Legacy/unknown holder: fail closed instead of overwriting it.
+		return "", inputDeniedOwnership("ai")
+	}
+	o.generation++
+	holder := fmt.Sprintf("ai:%s:%d", tokenID, o.generation)
+	o.holder = holder
+	o.aiHolder = holder
+	return holder, nil
 }
 
-// ReleaseAI releases the AI claim if this action still owns it. Stop/takeover
-// paths leave the claim in place until the action itself exits.
+// ReleaseAI releases the exact AI action generation it acquired. A preempted
+// action (holder replaced by remote_viewer or restored later) only clears the
+// AI slot; it never touches the holder another actor owns.
 func (o *ownershipState) ReleaseAI(holder string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.aiHolder != holder {
+		return
+	}
+	o.aiHolder = ""
 	if o.holder == holder {
 		o.holder = "none"
 	}
 }
 
-// HasAIOwner reports whether any AI action currently holds input.
+// HasAIOwner reports whether any AI action is still active, including one that
+// was preempted by a remote viewer and is cleaning up.
 func (o *ownershipState) HasAIOwner() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return hasPrefix(o.holder, "ai:")
+	return o.aiHolder != ""
 }
 
 // MarkTakeover records that the local user took over input.
@@ -79,39 +97,47 @@ func (o *ownershipState) ClearTakeover() {
 	o.mu.Unlock()
 }
 
-// AcquireRemote reserves input for a remote viewer. It is a placeholder for a
-// future remote CU bridge; the existing WebRTC viewer does not call it.
-func (o *ownershipState) AcquireRemote() *apiError {
+// AcquireRemote records a remote viewer claim. The local user takeover latch is
+// deliberately independent: it stays higher priority for `act` while latched.
+//
+// A remote claim preempts a running AI action by replacing the holder, but it
+// keeps aiHolder set. That blocks a new AI action until the preempted action
+// finishes its cleanup, so the new action cannot race the old ReleaseAll. It
+// returns true when this call changed the holder, which drives the one-shot
+// user_takeover event.
+func (o *ownershipState) AcquireRemote() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.holder == "remote_viewer" {
-		return nil
-	}
-	if o.holder != "" && o.holder != "none" {
-		return inputDeniedOwnership(ownerLabel(o.holder))
+		return false
 	}
 	o.holder = "remote_viewer"
-	return nil
+	return true
 }
 
-// ReleaseRemote releases the remote viewer placeholder claim.
-func (o *ownershipState) ReleaseRemote() {
+// ReleaseRemote gives the remote viewer's ownership back. If a preempted AI
+// action is still active, its holder is restored so new AI requests remain
+// denied with ownership "ai" until that exact action releases. Otherwise the
+// holder returns to none. The local takeover latch is untouched.
+func (o *ownershipState) ReleaseRemote() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.holder == "remote_viewer" {
+	if o.holder != "remote_viewer" {
+		return false
+	}
+	if o.aiHolder != "" {
+		o.holder = o.aiHolder
+	} else {
 		o.holder = "none"
 	}
+	return true
 }
 
-func ownerLabel(holder string) string {
-	if hasPrefix(holder, "ai:") {
-		return "ai"
-	}
-	return holder
-}
-
-func hasPrefix(value, prefix string) bool {
-	return len(value) >= len(prefix) && value[:len(prefix)] == prefix
+// RemoteOwned reports whether the remote viewer holds input.
+func (o *ownershipState) RemoteOwned() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.holder == "remote_viewer"
 }
 
 // actionState is shared between the running action and its canceller.

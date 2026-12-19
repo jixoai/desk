@@ -70,6 +70,14 @@ func ControlPath(stateDir string) string {
 	return filepath.Join(CUStateDir(stateDir), "control.json")
 }
 
+// RemoteOwnerPath is the remote viewer input claim. desk-rtc writes it while a
+// viewer holds control and desk-cu reads it to arbitrate AI input ownership.
+// Like ControlPath it is a private sibling under <stateDir>/cu/ with no HTTP
+// surface.
+func RemoteOwnerPath(stateDir string) string {
+	return filepath.Join(CUStateDir(stateDir), "remote-viewer.json")
+}
+
 // FramesDir holds observation frames in later slices.
 func FramesDir(stateDir string) string {
 	return filepath.Join(CUStateDir(stateDir), "frames")

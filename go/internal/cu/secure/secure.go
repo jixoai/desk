@@ -100,19 +100,47 @@ func ReadFile(path string) ([]byte, bool, error) {
 // same secure directory. An in-process mutex serializes goroutines; an OS file
 // lock (released automatically if the holder dies) serializes processes.
 func WithLock(path string, fn func() error) error {
+	return WithLockTimeout(path, 10*time.Second, fn)
+}
+
+// WithLockTimeout is WithLock with a bounded wait for the cross-process lock.
+// Lease-bearing callers use a wait shorter than their TTL so a stuck lock is a
+// fail-closed error before the lease silently expires.
+func WithLockTimeout(path string, wait time.Duration, fn func() error) error {
+	if wait <= 0 {
+		wait = 10 * time.Second
+	}
 	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	local := localLock(path)
-	local.Lock()
+	if !acquireLocalLock(local, wait) {
+		return fmt.Errorf("secure: timed out waiting for local lock %s", path)
+	}
 	defer local.Unlock()
 
-	release, err := acquireFileLock(path, 10*time.Second)
+	release, err := acquireFileLock(path, wait)
 	if err != nil {
 		return err
 	}
 	defer release()
 	return fn()
+}
+
+// acquireLocalLock bounds same-process contention too. Without it a hung
+// operation holding the local mutex would block lease renewals indefinitely,
+// even though the cross-process lock has a wait bound.
+func acquireLocalLock(lock *sync.Mutex, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		if lock.TryLock() {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 var lockRegistry sync.Map

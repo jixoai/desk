@@ -22,6 +22,7 @@ import (
 	"github.com/jixoai/desk/go/internal/cu/idempotency"
 	"github.com/jixoai/desk/go/internal/cu/macro"
 	"github.com/jixoai/desk/go/internal/cu/profile"
+	"github.com/jixoai/desk/go/internal/cu/remotestate"
 	"github.com/jixoai/desk/go/internal/cu/secure"
 	"github.com/jixoai/desk/go/internal/cu/uia"
 )
@@ -56,6 +57,10 @@ type Config struct {
 	MaxObserveResponseBytes int
 	// DisableInputMonitor is used by tests and headless hosts.
 	DisableInputMonitor bool
+	// RemotePollInterval overrides how often the service notices a remote
+	// viewer claim. Zero uses the default (100ms); negative disables polling
+	// so tests can drive the transition explicitly.
+	RemotePollInterval time.Duration
 }
 
 // Server is the desk-cu loopback service.
@@ -90,6 +95,17 @@ type Server struct {
 
 	endpointPath string
 	controlPath  string
+	remote       *remotestate.Store
+
+	remotePollInterval time.Duration
+	remoteRefreshMu    sync.Mutex
+	remoteMu           sync.Mutex
+	remoteActive       bool
+	remoteUnknown      bool
+	// remoteAnnouncePending remembers a remote takeover transition that was
+	// suppressed because a local takeover was latched; it is published once
+	// resume clears the local latch.
+	remoteAnnouncePending bool
 
 	listener  net.Listener
 	http      *http.Server
@@ -186,6 +202,10 @@ func New(cfg Config) (*Server, error) {
 	if maxObserveResponseBytes <= 0 {
 		maxObserveResponseBytes = defaultObserveResponseBytes
 	}
+	remotePollInterval := cfg.RemotePollInterval
+	if remotePollInterval == 0 {
+		remotePollInterval = defaultRemotePollInterval
+	}
 
 	server := &Server{
 		stateDir:     stateDir,
@@ -212,10 +232,14 @@ func New(cfg Config) (*Server, error) {
 		actions:      newActionRegistry(now),
 		endpointPath: cudirs.EndpointPath(stateDir),
 		controlPath:  cudirs.ControlPath(stateDir),
-		parent:       cfg.ParentPipe,
-		port:         cfg.Port,
-		done:         make(chan struct{}),
-		served:       make(chan error, 1),
+		remote:       remotestate.New(cudirs.RemoteOwnerPath(stateDir), now),
+
+		remotePollInterval: remotePollInterval,
+
+		parent: cfg.ParentPipe,
+		port:   cfg.Port,
+		done:   make(chan struct{}),
+		served: make(chan error, 1),
 
 		maxObserveResponseBytes: maxObserveResponseBytes,
 	}
@@ -334,6 +358,9 @@ func (s *Server) Start() error {
 			s.unsubscribe = unsubscribe
 		}
 	}
+	// Apply a claim left by a running bridge before serving: a restarted CU
+	// service must not briefly believe it owns input.
+	s.refreshRemote(false)
 	go s.pollLoop()
 	go s.serveLoop()
 	s.watchParent()
@@ -397,21 +424,32 @@ func (s *Server) StopAI() (Control, error) {
 	return control, nil
 }
 
-// ResumeAI clears the stop gate and the user takeover latch.
+// ResumeAI clears the stop gate and the user takeover latch. A still-live
+// remote viewer claim is deliberately not cleared here: after resume the AI
+// remains denied with ownership "remote" until the viewer releases control.
 func (s *Server) ResumeAI() (Control, error) {
 	control, err := RequestResume(s.controlPath)
 	if err != nil {
 		return Control{}, err
 	}
 	s.ownership.ClearTakeover()
+	// Use the announcing refresh: if a remote transition was suppressed while
+	// the local takeover was latched, resume publishes it now.
+	s.refreshRemote(true)
 	s.applyControl(control)
 	return control, nil
 }
 
 // handleUserInput is invoked by the low-level input monitor for physical input.
-// It only takes over when an AI action currently holds input.
+// It latches a takeover when AI or a remote viewer currently owns input. Local
+// user input wins over both, but the remote claim is kept so it still protects
+// input after the local takeover is resumed or released.
 func (s *Server) handleUserInput() {
-	if !s.ownership.HasAIOwner() {
+	if !s.ownership.HasAIOwner() && !s.remoteActiveNow() {
+		return
+	}
+	if s.ownership.TakeoverActive() {
+		// Physical input often arrives as a burst; publish the takeover once.
 		return
 	}
 	s.ownership.MarkTakeover()
@@ -465,12 +503,24 @@ func (s *Server) pollLoop() {
 	defer profileTicker.Stop()
 	defer windowTicker.Stop()
 	defer cleanupTicker.Stop()
+
+	// A negative interval disables the remote poll (used by focused tests that
+	// drive applyRemote explicitly). The startup refresh already ran in Start.
+	var remoteC <-chan time.Time
+	if s.remotePollInterval > 0 {
+		remoteTicker := time.NewTicker(s.remotePollInterval)
+		defer remoteTicker.Stop()
+		remoteC = remoteTicker.C
+	}
+
 	for {
 		select {
 		case <-s.done:
 			return
 		case <-controlTicker.C:
 			s.applyControl(ReadControl(s.controlPath))
+		case <-remoteC:
+			s.refreshRemote(true)
 		case <-profileTicker.C:
 			if event, changed, err := s.profiles.Reload(); err != nil {
 				s.logger.Warn("profile reload failed", "err", err)

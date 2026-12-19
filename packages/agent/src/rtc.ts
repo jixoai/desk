@@ -3,6 +3,7 @@ import { accessSync, constants } from 'node:fs';
 import net from 'node:net';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cuStateDir } from './cu.js';
 import type { Logger } from './log.js';
 
 /** desk-rtc 是 Go 写的 WebRTC 桥；它只监听回环，由隧道把 /__rtc/* 转发进来。 */
@@ -81,6 +82,47 @@ async function waitHealthy(port: number): Promise<boolean> {
 /** Public STUN used by default so hole punching can work across NATs. */
 const DEFAULT_STUN_SERVERS = 'stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302';
 
+export interface RtcArgsOptions {
+  enginePort: number;
+  token: string | null;
+  tokenFile?: string | null;
+  listen: string;
+  platform: string;
+  /**
+   * Desk state root shared with desk-cu. The bridge writes the remote input
+   * claim under <stateDir>/cu/remote-viewer.json so desk-cu aborts AI before a
+   * remote viewer injects input.
+   */
+  stateDir: string;
+  stunServers?: string;
+  turnServer?: string;
+}
+
+/**
+ * Build the desk-rtc argv. Extracted so the --state-dir wiring is testable
+ * without spawning the bridge.
+ */
+export function buildRtcArgs(options: RtcArgsOptions): string[] {
+  const args = [
+    '--engine-port', String(options.enginePort),
+    '--listen', options.listen,
+    '--platform', options.platform,
+    '--state-dir', options.stateDir,
+  ];
+  if (options.token) args.push('--token', options.token);
+  if (options.tokenFile) args.push('--token-file', options.tokenFile);
+  // Without STUN the bridge only gathers host candidates on private addresses, which a
+  // browser on another network can never reach. Public STUN lets both sides learn their
+  // NAT mapping so ICE can punch a direct path; DESK_STUN_SERVERS overrides the list and an
+  // empty value disables it.
+  const stun = options.stunServers ?? DEFAULT_STUN_SERVERS;
+  for (const server of stun.split(',')) {
+    if (server.trim()) args.push('--ice-server', server.trim());
+  }
+  if (options.turnServer?.trim()) args.push('--ice-server', options.turnServer.trim());
+  return args;
+}
+
 export async function startRtcBridge(options: {
   enginePort: number;
   token: string | null;
@@ -95,23 +137,18 @@ export async function startRtcBridge(options: {
   }
 
   const port = await freePort();
-  const args = [
-    '--engine-port', String(options.enginePort),
-    '--listen', `127.0.0.1:${port}`,
-    '--platform', process.platform,
-  ];
-  if (options.token) args.push('--token', options.token);
-  if (options.tokenFile) args.push('--token-file', options.tokenFile);
-  // Without STUN the bridge only gathers host candidates on private addresses, which a
-  // browser on another network can never reach. Public STUN lets both sides learn their
-  // NAT mapping so ICE can punch a direct path; DESK_STUN_SERVERS overrides the list and an
-  // empty value disables it.
-  const stun = process.env.DESK_STUN_SERVERS ?? DEFAULT_STUN_SERVERS;
-  for (const server of stun.split(',')) {
-    if (server.trim()) args.push('--ice-server', server.trim());
-  }
-  const turn = process.env.DESK_TURN_SERVER?.trim();
-  if (turn) args.push('--ice-server', turn);
+  const args = buildRtcArgs({
+    enginePort: options.enginePort,
+    token: options.token,
+    tokenFile: options.tokenFile,
+    listen: `127.0.0.1:${port}`,
+    platform: process.platform,
+    // The bridge and desk-cu must agree on the claim path; route both through
+    // the same resolver instead of each inventing a default.
+    stateDir: cuStateDir(),
+    stunServers: process.env.DESK_STUN_SERVERS ?? DEFAULT_STUN_SERVERS,
+    turnServer: process.env.DESK_TURN_SERVER,
+  });
 
   // stdin stays an open pipe for the bridge's parent-death watchdog: closing it (or the
   // agent dying) makes the bridge exit instead of lingering as an orphan.

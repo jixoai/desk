@@ -464,6 +464,10 @@ func (r *macroRunner) gate() string {
 		r.state.setReason("user_takeover")
 		return "user_takeover"
 	}
+	if r.s.remoteDenial() != nil {
+		r.state.setReason("user_takeover")
+		return "user_takeover"
+	}
 	if r.ctx.Err() != nil {
 		reason := "cancelled"
 		if errors.Is(r.ctx.Err(), context.DeadlineExceeded) {

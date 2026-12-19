@@ -218,9 +218,13 @@ agent 启动引擎时默认请求硬件 HEVC：
   对 Bearer/Basic token、`dcu1_` 密钥、`token=`/`secret=`、`pairing_code=`/`pairing code:`/
   `配对码：` 以及 Crockford 一次性码做脱敏。子进程环境走白名单，只传路径/临时目录/
   `DESK_CU_*` 等必要变量，不传 relay/engine token、`lan.key` 或任何 provider key。
-- **状态位置**：CU 可变状态在 `<stateDir>/cu/`（profiles、idempotency、frames、control），
-  鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即 `~/.config/fde2e-desk`）。
-  `control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机用户可写。
+- **状态位置**：CU 可变状态在 `<stateDir>/cu/`（profiles、idempotency、frames、control、
+  remote-viewer），鉴权摘要在 `<configDir>/cu/auth.json`（`configDir` 即
+  `~/.config/fde2e-desk`）。`control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机
+  用户可写。`remote-viewer.json` 是 `desk-rtc` 写入、`desk-cu` 读取的远程输入所有权租约
+  （3s lease，750ms 心跳；桥崩溃后自动过期）；本地用户输入与 `desk-cu stop` 优先级更高。
+  桥在 claim/heartbeat 写入失败或丢失时立即关闭输入（fail closed）；标准 WebSocket viewer
+  不经过桥，因此不写该租约，远程所有权只覆盖 WebRTC viewer 路径。
 - **物理像素**：`desk-cu serve` 在启动最前启用 PerMonitorV2 DPI awareness
   （`SetProcessDpiAwarenessContext(-4)`，必要时回退 `SetProcessDpiAwareness(2)`）；
   失败则拒绝启动，避免把虚拟化坐标写进 `capture_bounds`/`monitors` 或用于输入换算。

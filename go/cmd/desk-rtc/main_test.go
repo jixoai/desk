@@ -1,10 +1,52 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/pion/webrtc/v4"
+
+	"github.com/jixoai/desk/go/internal/cu/cudirs"
 )
+
+func envWithStateDir(value string) func(string) string {
+	return func(key string) string {
+		if key == "DESK_CU_STATE_DIR" {
+			return value
+		}
+		return ""
+	}
+}
+
+func TestResolveStateDirPrecedence(t *testing.T) {
+	explicit, err := resolveStateDir("C:/explicit-state", envWithStateDir("C:/env-state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit != "C:/explicit-state" {
+		t.Fatalf("explicit state dir = %q", explicit)
+	}
+
+	fromEnv, err := resolveStateDir("  ", envWithStateDir("C:/env-state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromEnv != "C:/env-state" {
+		t.Fatalf("env state dir = %q", fromEnv)
+	}
+
+	fallback, err := resolveStateDir("", envWithStateDir(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := cudirs.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(fallback) != filepath.Clean(want) {
+		t.Fatalf("fallback state dir = %q, want %q", fallback, want)
+	}
+}
 
 func TestBuildICEServersAddsTURNCredentials(t *testing.T) {
 	servers, err := buildICEServers(
