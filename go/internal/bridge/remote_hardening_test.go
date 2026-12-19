@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,24 @@ import (
 
 func discardTestLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// runRemoteRequestBounded calls an HTTP handler in a goroutine and fails the
+// test if it does not return within timeout. A regression back to an unbounded
+// Lock() would otherwise hang the whole test binary instead of failing fast.
+func runRemoteRequestBounded(t *testing.T, id string, handler func(http.ResponseWriter, *http.Request), timeout time.Duration) *httptest.ResponseRecorder {
+	t.Helper()
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- remoteRequest(id, handler)
+	}()
+	select {
+	case recorder := <-result:
+		return recorder
+	case <-time.After(timeout):
+		t.Fatalf("handler did not return within %s", timeout)
+		return nil
+	}
 }
 
 func waitForTestCondition(t *testing.T, timeout time.Duration, description string, condition func() bool) {
@@ -315,12 +334,22 @@ func TestClaimAndReleaseHandlersTimeOutOnHungRemoteLock(t *testing.T) {
 		{"release", server.handleReleaseInput},
 	} {
 		started := time.Now()
-		recorder := remoteRequest("viewer-a", tc.handler)
+		recorder := runRemoteRequestBounded(t, "viewer-a", tc.handler, 2*time.Second)
 		if recorder.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%s timeout = %d, want 503", tc.name, recorder.Code)
 		}
+		if body := recorder.Body.String(); !strings.Contains(body, "remote_state_busy") {
+			t.Fatalf("%s timeout body = %q, want remote_state_busy", tc.name, body)
+		}
 		if elapsed := time.Since(started); elapsed > time.Second {
 			t.Fatalf("%s waited %s for a hung lock, want the bounded handler budget", tc.name, elapsed)
+		}
+		if tc.name == "claim" {
+			// A claim timeout must not touch the current ownership state; the
+			// still-running renewal remains authoritative.
+			if wantInput, claimed := sessionInputState(session); !wantInput || !claimed {
+				t.Fatalf("claim timeout changed state: want=%v claimed=%v, want unchanged input on and claim pending", wantInput, claimed)
+			}
 		}
 	}
 
@@ -341,6 +370,117 @@ func TestClaimAndReleaseHandlersTimeOutOnHungRemoteLock(t *testing.T) {
 	session.close()
 	if calls := store.releaseCalls(); calls != 1 {
 		t.Fatalf("late renewal/close saw %d release(s), want 1", calls)
+	}
+}
+
+// closeBlockingEngineStream keeps claimInput inside its synchronous CloseNow
+// (and therefore inside remoteMu) after wantInput has been enabled, letting a
+// concurrent release time out while the claim owns the gate.
+type closeBlockingEngineStream struct {
+	entered     chan struct{}
+	unblock     chan struct{}
+	enteredOnce sync.Once
+}
+
+func newCloseBlockingEngineStream() *closeBlockingEngineStream {
+	return &closeBlockingEngineStream{entered: make(chan struct{}), unblock: make(chan struct{})}
+}
+
+func (e *closeBlockingEngineStream) Read(ctx context.Context) (nsli.Message, error) {
+	<-ctx.Done()
+	return nsli.Message{}, ctx.Err()
+}
+
+func (e *closeBlockingEngineStream) Ack(context.Context, uint32, uint32) error { return nil }
+
+func (e *closeBlockingEngineStream) SendInput(context.Context, []byte) error { return nil }
+
+func (e *closeBlockingEngineStream) CloseNow() {
+	e.enteredOnce.Do(func() { close(e.entered) })
+	<-e.unblock
+}
+
+// TestReleaseTimeoutReclosesInputEnabledWhileWaiting covers the second
+// stopInputForwarding branch in releaseRemoteInput: the claim holds remoteMu
+// and re-enables input while release is waiting for that lock, so the release
+// timeout must still leave the gate off when it answers 503.
+func TestReleaseTimeoutReclosesInputEnabledWhileWaiting(t *testing.T) {
+	claimBlocked := make(chan struct{})
+	var claimUnblockOnce sync.Once
+	unblockClaim := func() { claimUnblockOnce.Do(func() { close(claimBlocked) }) }
+	store := &controllableRemoteStore{claimEntered: make(chan struct{}), claimBlocked: claimBlocked}
+	server, _ := newRemoteBridgeServer(t, nil)
+	server.remote = store
+	server.remoteHeartbeatInterval = time.Hour
+	server.remoteHandlerLockTimeout = 500 * time.Millisecond
+	session := addRemoteSession(server, "viewer-a")
+	stream := newCloseBlockingEngineStream()
+	var streamUnblockOnce sync.Once
+	unblockStream := func() { streamUnblockOnce.Do(func() { close(stream.unblock) }) }
+	// LIFO cleanup: let the blocked claim finish before Server.Close waits on
+	// remoteMu.
+	t.Cleanup(func() {
+		unblockClaim()
+		unblockStream()
+	})
+	session.mu.Lock()
+	session.engineConn = stream
+	session.mu.Unlock()
+
+	claimDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { claimDone <- remoteRequest("viewer-a", server.handleClaimInput) }()
+	select {
+	case <-store.claimEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("claim never reached the store")
+	}
+
+	// The claim holds remoteMu inside store.Claim. Start release so it turns
+	// input off and blocks waiting for remoteMu.
+	releaseDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { releaseDone <- remoteRequest("viewer-a", server.handleReleaseInput) }()
+	time.Sleep(100 * time.Millisecond)
+
+	// Let the claim finish its store call and enable input. claimInput then
+	// blocks in CloseNow while still holding remoteMu, so the waiting release
+	// cannot acquire the lock and times out with the claim having re-enabled
+	// input during the wait.
+	unblockClaim()
+	waitForTestCondition(t, 2*time.Second, "claim to enable input while holding remoteMu", func() bool {
+		wantInput, _ := sessionInputState(session)
+		return wantInput
+	})
+	select {
+	case <-stream.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("claim did not enter the synchronous CloseNow under remoteMu")
+	}
+
+	select {
+	case releaseRecorder := <-releaseDone:
+		if releaseRecorder.Code != http.StatusServiceUnavailable {
+			t.Fatalf("release timeout = %d, want 503", releaseRecorder.Code)
+		}
+		if body := releaseRecorder.Body.String(); !strings.Contains(body, "remote_state_busy") {
+			t.Fatalf("release timeout body = %q, want remote_state_busy", body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("release handler did not honour its lock timeout")
+	}
+	if wantInput, _ := sessionInputState(session); wantInput {
+		t.Fatal("timed-out release left input enabled after a concurrent claim re-enabled it")
+	}
+
+	// The concurrent claim is still authoritative: it completes with 204 while
+	// input stays off until the next heartbeat clears or renews the claim.
+	unblockStream()
+	select {
+	case claimRecorder := <-claimDone:
+		if claimRecorder.Code != http.StatusNoContent {
+			t.Fatalf("concurrent claim = %d, want 204", claimRecorder.Code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("claim did not finish after CloseNow unblocked")
 	}
 }
 
