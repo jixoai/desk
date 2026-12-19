@@ -83,6 +83,18 @@ CU 契约规定输入所有权是机器级互斥量。远程 viewer 与本地 AI
 - viewer 的 offer/ICE/媒体/数据通道行为不变；AI 始终直连 `desk-cu` 回环 API，不经过本桥
   或 WebRTC 解码回路。
 
+已知边界（不改变上面的协议，但需要在客户端/运维侧知晓）：
+
+- 内置 viewer 在 claim 返回 `409`/`503` 时不会自动回滚页面上的“控制中”状态，也还没有显式
+  “释放控制”按钮；失败时输入不会开启，但 UI 需要后续补齐。
+- 标准 WebSocket viewer（引擎自带 `/`）不经过 `desk-rtc`，因此不写 `remote-viewer.json`；
+  机器级远程所有权目前只覆盖 WebRTC viewer 路径。WebSocket 回退时仍以本地用户输入与
+  `desk-cu stop` 为准。
+- agent 会显式传 `--state-dir`；若旧版 `desk-rtc` 不认识该参数，桥会启动失败并回退
+  WebSocket，而不是隔裂地写错目录。
+- 心跳/claim 的写入在 Windows 上会经过 `icacls` 目录保护；失败时桥立即关闭输入（fail closed），
+  不会保持“有输入、无 claim”的状态。
+
 ## 媒体
 
 - 单路 H.264，方向 sendonly（浏览器 recvonly）。

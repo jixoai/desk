@@ -463,6 +463,201 @@ func TestUnreadableRemoteClaimFailsClosed(t *testing.T) {
 	}
 }
 
+func TestRemotePreemptionKeepsAISlotBusyUntilCleanupFinishes(t *testing.T) {
+	h := startRemoteServer(t)
+	token := h.token(t)
+	snapshotID, version := h.snapshot(t, token, "task-remote-generation")
+
+	h.input.blockDrag = true
+	h.input.blockRelease = true
+	drag := map[string]any{
+		"request_id":       "20000000-0000-4000-8000-000000000090",
+		"task_id":          "task-remote-generation",
+		"idempotency_key":  "task-remote-generation:step-a",
+		"snapshot_id":      snapshotID,
+		"snapshot_version": version,
+		"action": map[string]any{
+			"type":        "drag",
+			"from":        map[string]any{"space": "normalized_0_1", "x": 0.2, "y": 0.2},
+			"to":          map[string]any{"space": "normalized_0_1", "x": 0.5, "y": 0.5},
+			"duration_ms": 2000,
+		},
+		"timeout_ms": 10000,
+	}
+	type result struct {
+		status  int
+		payload map[string]any
+		err     error
+	}
+	results := make(chan result, 1)
+	client := &http.Client{Timeout: 20 * time.Second}
+	go func() {
+		status, payload, err := rawJSONRequest(client, http.MethodPost, h.base+"/cu/v1/act", token, drag)
+		results <- result{status: status, payload: payload, err: err}
+	}()
+	select {
+	case <-h.input.dragStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("action A did not start")
+	}
+
+	// Remote preempts A, then releases while A is still inside ReleaseAll.
+	h.claim(t, "sess-a")
+	select {
+	case <-h.input.releaseStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("action A did not reach cleanup")
+	}
+	h.release(t, "sess-a")
+
+	// A still owns the AI slot: a same-token action B must not acquire and race
+	// A's ReleaseAll (which is deliberately still blocked).
+	status, payload := h.act(t, token, "20000000-0000-4000-8000-000000000091",
+		"task-remote-generation", "task-remote-generation:step-b", snapshotID, version)
+	if status != http.StatusConflict || errorCode(payload) != "input_denied" {
+		t.Fatalf("action B during A cleanup = %d %+v", status, payload)
+	}
+	if details := errorDetails(payload); details["ownership"] != "ai" {
+		t.Fatalf("action B ownership = %+v", details)
+	}
+	if clicks := h.clicks(); clicks != 0 {
+		t.Fatalf("action B injected while A cleaned up: %d clicks", clicks)
+	}
+
+	// Let A finish; its deferred ReleaseAI must clear only its own generation.
+	h.input.blockRelease = false
+	close(h.input.releaseGate)
+	select {
+	case got := <-results:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if errorCode(got.payload) != "user_takeover" {
+			t.Fatalf("action A result = %d %+v", got.status, got.payload)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("action A did not finish after cleanup was unblocked")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for h.server.ownership.HasAIOwner() {
+		if time.Now().After(deadline) {
+			t.Fatal("action A never released its AI generation")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	status, payload = h.act(t, token, "20000000-0000-4000-8000-000000000092",
+		"task-remote-generation", "task-remote-generation:step-c", snapshotID, version)
+	if status != 200 || payload["ok"] != true {
+		t.Fatalf("action C after A cleanup = %d %+v", status, payload)
+	}
+	if clicks := h.clicks(); clicks != 1 {
+		t.Fatalf("clicks after A cleanup = %d", clicks)
+	}
+}
+
+func TestRemoteClaimDeferredEventPublishesAfterResume(t *testing.T) {
+	h := startRemoteServer(t)
+	subscriber, _, _, _ := h.server.Events().Subscribe("test", 0)
+	defer h.server.Events().Unsubscribe(subscriber)
+
+	h.server.ownership.MarkTakeover()
+	h.claim(t, "sess-a")
+	if events := drainEvents(subscriber); countTakeover(events, "remote_viewer") != 0 {
+		t.Fatalf("remote event overrode a latched local takeover: %+v", events)
+	}
+
+	if _, err := h.server.ResumeAI(); err != nil {
+		t.Fatal(err)
+	}
+	events := drainEvents(subscriber)
+	if count := countTakeover(events, "remote_viewer"); count != 1 {
+		t.Fatalf("deferred remote event count = %d, want 1: %+v", count, events)
+	}
+}
+
+func TestRemotePreemptionCancelsWithStoppedReasonWhenGateIsSet(t *testing.T) {
+	h := startRemoteServer(t)
+	token := h.token(t)
+	snapshotID, version := h.snapshot(t, token, "task-remote-stop-reason")
+
+	h.input.blockDrag = true
+	drag := map[string]any{
+		"request_id":       "20000000-0000-4000-8000-0000000000a0",
+		"task_id":          "task-remote-stop-reason",
+		"idempotency_key":  "task-remote-stop-reason:step-a",
+		"snapshot_id":      snapshotID,
+		"snapshot_version": version,
+		"action": map[string]any{
+			"type":        "drag",
+			"from":        map[string]any{"space": "normalized_0_1", "x": 0.2, "y": 0.2},
+			"to":          map[string]any{"space": "normalized_0_1", "x": 0.5, "y": 0.5},
+			"duration_ms": 2000,
+		},
+		"timeout_ms": 10000,
+	}
+	type result struct {
+		payload map[string]any
+		err     error
+	}
+	results := make(chan result, 1)
+	client := &http.Client{Timeout: 20 * time.Second}
+	go func() {
+		_, payload, err := rawJSONRequest(client, http.MethodPost, h.base+"/cu/v1/act", token, drag)
+		results <- result{payload: payload, err: err}
+	}()
+	select {
+	case <-h.input.dragStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("action did not start")
+	}
+
+	// Simulate a stop gate that is already set when the remote claim is noticed.
+	// Writing the control file keeps the 250ms poll from clearing the in-memory
+	// gate back to false while the claim is processed.
+	if _, err := RequestStop(h.server.ControlPath()); err != nil {
+		t.Fatal(err)
+	}
+	h.server.stateMu.Lock()
+	h.server.stopped = true
+	h.server.stateMu.Unlock()
+	h.claim(t, "sess-a")
+
+	select {
+	case got := <-results:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if errorCode(got.payload) != "stopped" {
+			t.Fatalf("cancel reason = %+v, want stopped", got.payload)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote claim did not cancel the stopped action")
+	}
+
+	// Cleanup: clear the stop gate and release the remote claim.
+	if _, err := h.server.ResumeAI(); err != nil {
+		t.Fatal(err)
+	}
+	h.release(t, "sess-a")
+}
+
+func TestOwnershipCancelReasonHonorsStopGate(t *testing.T) {
+	h := startRemoteServer(t)
+	h.server.stateMu.Lock()
+	h.server.stopped = true
+	h.server.stateMu.Unlock()
+	if reason := h.server.ownershipCancelReason(); reason != "stopped" {
+		t.Fatalf("cancel reason with stop gate = %q", reason)
+	}
+	h.server.stateMu.Lock()
+	h.server.stopped = false
+	h.server.stateMu.Unlock()
+	if reason := h.server.ownershipCancelReason(); reason != "user_takeover" {
+		t.Fatalf("cancel reason without stop gate = %q", reason)
+	}
+}
+
 func TestDirectAIActDoesNotDependOnViewerBridgeState(t *testing.T) {
 	// Task 2.3 regression: the local CU loopback API is independent of the
 	// WebRTC viewer. A claim file changes ownership; its absence must leave

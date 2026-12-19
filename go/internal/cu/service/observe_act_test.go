@@ -188,16 +188,28 @@ type fakeInput struct {
 	released    int
 	blockDrag   bool
 	dragStarted chan struct{}
-	failClick   error
-	failType    error
-	releaseErr  error
-	keyError    error
+	// blockRelease holds the action in its cleanup phase so tests can prove a
+	// new AI action cannot acquire (and race ReleaseAll) while a preempted one
+	// is still returning.
+	blockRelease   bool
+	releaseStarted chan struct{}
+	releaseGate    chan struct{}
+	releaseOnce    sync.Once
+	failClick      error
+	failType       error
+	releaseErr     error
+	keyError       error
 	// noClickPixelChange lets tests model a click that has no visual effect.
 	noClickPixelChange bool
 }
 
 func newFakeInput(fake *fakeDesktop) *fakeInput {
-	return &fakeInput{desktop: fake, dragStarted: make(chan struct{})}
+	return &fakeInput{
+		desktop:        fake,
+		dragStarted:    make(chan struct{}),
+		releaseStarted: make(chan struct{}),
+		releaseGate:    make(chan struct{}),
+	}
 }
 
 func (f *fakeInput) Available() bool { return true }
@@ -279,7 +291,12 @@ func (f *fakeInput) ReleaseAll() error {
 	}
 	f.mu.Lock()
 	f.released++
+	block := f.blockRelease
 	f.mu.Unlock()
+	if block {
+		f.releaseOnce.Do(func() { close(f.releaseStarted) })
+		<-f.releaseGate
+	}
 	return nil
 }
 

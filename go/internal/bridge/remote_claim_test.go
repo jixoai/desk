@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -57,6 +58,19 @@ func addRemoteSession(server *Server, id string) *Session {
 	return session
 }
 
+func sessionInputState(session *Session) (wantInput, remoteClaimed bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.wantInput, session.remoteClaimed
+}
+
+func setSessionInputState(session *Session, wantInput, remoteClaimed bool) {
+	session.mu.Lock()
+	session.wantInput = wantInput
+	session.remoteClaimed = remoteClaimed
+	session.mu.Unlock()
+}
+
 func remoteRequest(id string, handler func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/sessions/"+id, nil)
 	request.SetPathValue("id", id)
@@ -77,7 +91,7 @@ func TestRemoteClaimHandlerWritesIdempotentLeaseAndReleasesOwner(t *testing.T) {
 	if err != nil || !active || claim.SessionID != "viewer-a" {
 		t.Fatalf("claim state: %+v active=%v err=%v", claim, active, err)
 	}
-	if !first.wantInput {
+	if wantInput, _ := sessionInputState(first); !wantInput {
 		t.Fatal("claim did not request engine input")
 	}
 
@@ -94,7 +108,7 @@ func TestRemoteClaimHandlerWritesIdempotentLeaseAndReleasesOwner(t *testing.T) {
 	if err != nil || !active || claim.SessionID != "viewer-a" {
 		t.Fatalf("foreign claim stole control: %+v active=%v err=%v", claim, active, err)
 	}
-	if second.wantInput {
+	if wantInput, _ := sessionInputState(second); wantInput {
 		t.Fatal("foreign claim still switched the second viewer to input")
 	}
 
@@ -169,13 +183,299 @@ func TestHeartbeatDropsInputWhenAnotherSessionOwnsTheClaim(t *testing.T) {
 	}
 	server.heartbeatRemoteClaims()
 
-	if session.wantInput {
-		t.Fatal("session kept forwarding input after losing the claim")
-	}
-	if claimed := func() bool { session.mu.Lock(); defer session.mu.Unlock(); return session.remoteClaimed }(); claimed {
-		t.Fatal("lost claim is still marked as owned")
+	if wantInput, claimed := sessionInputState(session); wantInput || claimed {
+		t.Fatalf("session kept input after losing the claim: want=%v claimed=%v", wantInput, claimed)
 	}
 	if claim, active, err := server.remote.Active(); err != nil || !active || claim.SessionID != "viewer-b" {
 		t.Fatalf("new owner state: %+v active=%v err=%v", claim, active, err)
+	}
+}
+
+// controllableRemoteStore lets tests block inside Claim so claim/release
+// interleaving is deterministic instead of timing-based.
+type controllableRemoteStore struct {
+	mu           sync.Mutex
+	owner        string
+	claimEntered chan struct{}
+	claimBlocked chan struct{}
+	enteredOnce  sync.Once
+	claimErr     error
+	heartbeatErr error
+	releaseErr   error
+	releases     int
+}
+
+func (s *controllableRemoteStore) Active() (remotestate.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner == "" {
+		return remotestate.Claim{}, false, nil
+	}
+	return remotestate.Claim{SchemaVersion: 1, SessionID: s.owner, Owner: remotestate.OwnerRemoteViewer}, true, nil
+}
+
+func (s *controllableRemoteStore) Claim(sessionID string, pid int) (remotestate.Claim, error) {
+	if s.claimEntered != nil {
+		s.enteredOnce.Do(func() { close(s.claimEntered) })
+	}
+	if s.claimBlocked != nil {
+		<-s.claimBlocked
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.claimErr != nil {
+		return remotestate.Claim{}, s.claimErr
+	}
+	if s.owner != "" && s.owner != sessionID {
+		return remotestate.Claim{}, remotestate.ErrOwned
+	}
+	s.owner = sessionID
+	return remotestate.Claim{SchemaVersion: 1, SessionID: sessionID, Owner: remotestate.OwnerRemoteViewer}, nil
+}
+
+func (s *controllableRemoteStore) Heartbeat(sessionID string) (remotestate.Claim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.heartbeatErr != nil {
+		return remotestate.Claim{}, s.heartbeatErr
+	}
+	if s.owner != sessionID {
+		return remotestate.Claim{}, remotestate.ErrNotOwner
+	}
+	return remotestate.Claim{SchemaVersion: 1, SessionID: sessionID, Owner: remotestate.OwnerRemoteViewer}, nil
+}
+
+func (s *controllableRemoteStore) Release(sessionID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.releaseErr != nil {
+		return false, s.releaseErr
+	}
+	if s.owner != sessionID {
+		return false, nil
+	}
+	s.owner = ""
+	s.releases++
+	return true, nil
+}
+
+func TestHeartbeatFailsClosedOnAnyStoreError(t *testing.T) {
+	cases := []struct {
+		name      string
+		store     *controllableRemoteStore
+		wantInput bool
+		claimed   bool
+	}{
+		{
+			name:      "write error while claimed",
+			store:     &controllableRemoteStore{owner: "viewer-a", heartbeatErr: errors.New("disk full")},
+			wantInput: true,
+			claimed:   true,
+		},
+		{
+			name:      "claim is no longer ours",
+			store:     &controllableRemoteStore{owner: "viewer-b"},
+			wantInput: true,
+			claimed:   true,
+		},
+		{
+			name:      "input active without a claim flag",
+			store:     &controllableRemoteStore{owner: "viewer-a"},
+			wantInput: true,
+			claimed:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &Server{
+				opts:          Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+				sessions:      map[string]*Session{},
+				remote:        tc.store,
+				heartbeatStop: make(chan struct{}),
+			}
+			t.Cleanup(server.Close)
+			session := addRemoteSession(server, "viewer-a")
+			setSessionInputState(session, tc.wantInput, tc.claimed)
+
+			server.heartbeatRemoteClaims()
+
+			if want, claimed := sessionInputState(session); want || claimed {
+				t.Fatalf("heartbeat left input enabled: want=%v claimed=%v", want, claimed)
+			}
+		})
+	}
+}
+
+func TestClaimFailureDropsExistingInput(t *testing.T) {
+	t.Run("store write error", func(t *testing.T) {
+		store := &controllableRemoteStore{owner: "viewer-a", claimErr: errors.New("write denied")}
+		server := &Server{
+			opts:          Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+			sessions:      map[string]*Session{},
+			remote:        store,
+			heartbeatStop: make(chan struct{}),
+		}
+		t.Cleanup(server.Close)
+		session := addRemoteSession(server, "viewer-a")
+		// Simulate a previous claim/input that must not survive a failed re-claim.
+		setSessionInputState(session, true, true)
+
+		if status := remoteRequest("viewer-a", server.handleClaimInput).Code; status != http.StatusServiceUnavailable {
+			t.Fatalf("claim status = %d, want 503", status)
+		}
+		if want, claimed := sessionInputState(session); want || claimed {
+			t.Fatalf("failed claim left input enabled: want=%v claimed=%v", want, claimed)
+		}
+	})
+
+	t.Run("foreign owner", func(t *testing.T) {
+		store := &controllableRemoteStore{owner: "viewer-b"}
+		server := &Server{
+			opts:          Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+			sessions:      map[string]*Session{},
+			remote:        store,
+			heartbeatStop: make(chan struct{}),
+		}
+		t.Cleanup(server.Close)
+		session := addRemoteSession(server, "viewer-a")
+		setSessionInputState(session, true, true)
+
+		if status := remoteRequest("viewer-a", server.handleClaimInput).Code; status != http.StatusConflict {
+			t.Fatalf("claim status = %d, want 409", status)
+		}
+		if want, claimed := sessionInputState(session); want || claimed {
+			t.Fatalf("foreign claim left input enabled: want=%v claimed=%v", want, claimed)
+		}
+		if claim, active, err := store.Active(); err != nil || !active || claim.SessionID != "viewer-b" {
+			t.Fatalf("foreign claim was disturbed: %+v active=%v err=%v", claim, active, err)
+		}
+	})
+}
+
+func TestConcurrentClaimReleaseCannotLeaveUnclaimedInput(t *testing.T) {
+	store := &controllableRemoteStore{
+		claimEntered: make(chan struct{}),
+		claimBlocked: make(chan struct{}),
+	}
+	server := &Server{
+		opts:          Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		sessions:      map[string]*Session{},
+		remote:        store,
+		heartbeatStop: make(chan struct{}),
+	}
+	t.Cleanup(server.Close)
+	addRemoteSession(server, "viewer-a")
+
+	claimDone := make(chan int, 1)
+	releaseDone := make(chan int, 1)
+	go func() { claimDone <- remoteRequest("viewer-a", server.handleClaimInput).Code }()
+	<-store.claimEntered
+	// Release must wait for the in-flight claim; otherwise it could clear the
+	// claim while the claim handler later turns input on.
+	go func() { releaseDone <- remoteRequest("viewer-a", server.handleReleaseInput).Code }()
+	select {
+	case status := <-releaseDone:
+		t.Fatalf("release completed while claim held the session lock: %d", status)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(store.claimBlocked)
+
+	if status := <-claimDone; status != http.StatusNoContent {
+		t.Fatalf("claim status = %d", status)
+	}
+	if status := <-releaseDone; status != http.StatusNoContent {
+		t.Fatalf("release status = %d", status)
+	}
+	if want, claimed := sessionInputState(server.sessions["viewer-a"]); want || claimed {
+		t.Fatalf("claim/release left input enabled: want=%v claimed=%v", want, claimed)
+	}
+	store.mu.Lock()
+	owner := store.owner
+	releases := store.releases
+	store.mu.Unlock()
+	if owner != "" || releases != 1 {
+		t.Fatalf("store owner=%q releases=%d", owner, releases)
+	}
+}
+
+func TestClaimCompletedAfterSessionCloseFailsClosed(t *testing.T) {
+	store := &controllableRemoteStore{
+		claimEntered: make(chan struct{}),
+		claimBlocked: make(chan struct{}),
+	}
+	server := &Server{
+		opts:          Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		sessions:      map[string]*Session{},
+		remote:        store,
+		heartbeatStop: make(chan struct{}),
+	}
+	t.Cleanup(server.Close)
+	session := addRemoteSession(server, "viewer-a")
+
+	claimDone := make(chan int, 1)
+	go func() { claimDone <- remoteRequest("viewer-a", server.handleClaimInput).Code }()
+	<-store.claimEntered
+	session.cancel()
+	close(store.claimBlocked)
+
+	if status := <-claimDone; status != http.StatusConflict {
+		t.Fatalf("claim after close = %d, want 409", status)
+	}
+	if want, claimed := sessionInputState(session); want || claimed {
+		t.Fatalf("closed session kept input: want=%v claimed=%v", want, claimed)
+	}
+	store.mu.Lock()
+	owner := store.owner
+	store.mu.Unlock()
+	if owner != "" {
+		t.Fatalf("claim written after session close was not cleaned up: owner=%q", owner)
+	}
+}
+
+// TestViewerRoutesRemainRegistered guards task 2.3: the remote ownership work
+// must not remove or shadow the existing viewer/signaling routes. This runs in
+// CI (not locally, to avoid firewall/UAC prompts); it binds no sockets.
+func TestViewerRoutesRemainRegistered(t *testing.T) {
+	server := New(Options{
+		StateDir: t.TempDir(),
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	handler := server.Handler()
+	cases := []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{http.MethodGet, "/healthz", http.StatusOK},
+		{http.MethodGet, "/ice", http.StatusOK},
+		{http.MethodGet, "/version", http.StatusOK},
+		{http.MethodGet, "/viewer", http.StatusOK},
+		{http.MethodGet, "/sessions", http.StatusOK},
+	}
+	for _, tc := range cases {
+		request := httptest.NewRequest(tc.method, tc.path, nil)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, recorder.Code, tc.want)
+		}
+	}
+}
+
+func TestBridgeStateDirPrecedenceMatchesCLI(t *testing.T) {
+	explicit := t.TempDir()
+	fromEnv := t.TempDir()
+	t.Setenv("DESK_CU_STATE_DIR", fromEnv)
+
+	server := New(Options{StateDir: explicit, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	store, ok := server.remote.(*remotestate.Store)
+	if !ok || filepath.Clean(store.Path()) != filepath.Clean(cudirs.RemoteOwnerPath(explicit)) {
+		t.Fatalf("explicit state dir not honored: %+v", server.remote)
+	}
+
+	fallback := New(Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	store, ok = fallback.remote.(*remotestate.Store)
+	if !ok || filepath.Clean(store.Path()) != filepath.Clean(cudirs.RemoteOwnerPath(fromEnv)) {
+		t.Fatalf("DESK_CU_STATE_DIR fallback not honored: %+v", fallback.remote)
 	}
 }

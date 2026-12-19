@@ -11,19 +11,31 @@ import (
 // recovers within a small multiple of this interval.
 const defaultRemotePollInterval = 100 * time.Millisecond
 
-// refreshRemote reads the remote viewer claim from disk. announce controls the
-// one-shot user_takeover event: startup applies the initial state silently,
-// while polls and act gates announce a real transition.
+// refreshRemote reads the remote viewer claim from disk and applies it as one
+// serialized snapshot. remoteRefreshMu prevents an older read (which stalled
+// between read and apply) from overwriting a newer one and resurrecting a
+// released remote owner. announce controls the one-shot user_takeover event:
+// startup applies the initial state silently, while polls and act gates
+// announce a real transition.
 func (s *Server) refreshRemote(announce bool) {
 	if s.remote == nil {
 		return
 	}
+	s.remoteRefreshMu.Lock()
+	defer s.remoteRefreshMu.Unlock()
+
 	claim, active, err := s.remote.Active()
 	if err != nil {
 		// The claim file exists but cannot be read (I/O, permissions). Fail
 		// closed: believing "no remote viewer" here could inject input while a
-		// viewer is in control.
-		s.logger.Warn("remote input claim unreadable; denying AI input", "err", err)
+		// viewer is in control. Log only on the transition to unreadable so a
+		// persistent error does not spam ten times per second.
+		s.remoteMu.Lock()
+		alreadyUnknown := s.remoteUnknown
+		s.remoteMu.Unlock()
+		if !alreadyUnknown {
+			s.logger.Warn("remote input claim unreadable; denying AI input", "err", err)
+		}
 		s.applyRemote(remotestate.Claim{}, false, false, announce)
 		return
 	}
@@ -31,15 +43,10 @@ func (s *Server) refreshRemote(announce bool) {
 }
 
 // applyRemote reconciles one observed remote claim with the ownership mutex.
-// It is the only writer of remoteActive/remoteUnknown, so the user_takeover
-// event is published once per ownership transition instead of on every poll.
+// It is the only writer of remoteActive/remoteUnknown. announce is true for
+// polls and act gates; a transition suppressed by a local takeover is kept as
+// remoteAnnouncePending and published once the local takeover clears.
 func (s *Server) applyRemote(claim remotestate.Claim, active, known, announce bool) {
-	var (
-		transitioned bool
-		takeover     bool
-		becameOwner  bool
-	)
-
 	s.remoteMu.Lock()
 	previousActive := s.remoteActive
 	previousUnknown := s.remoteUnknown
@@ -49,35 +56,59 @@ func (s *Server) applyRemote(claim remotestate.Claim, active, known, announce bo
 		if !previousUnknown {
 			// We no longer know whether a remote viewer owns input. Stop any
 			// running action; the gate stays closed until a read succeeds.
-			s.interruptActions("user_takeover")
+			s.interruptActions(s.ownershipCancelReason())
 		}
 		return
 	}
 	s.remoteUnknown = false
 	s.remoteActive = active
+
+	var (
+		transitioned   bool
+		shouldAnnounce bool
+	)
 	if active {
-		becameOwner = s.ownership.AcquireRemote()
+		becameOwner := s.ownership.AcquireRemote()
 		transitioned = !previousActive || becameOwner
-		takeover = s.ownership.TakeoverActive()
+		takeover := s.ownership.TakeoverActive()
+		if transitioned {
+			if takeover {
+				// The local user already saw user_takeover(user_input). Defer
+				// the remote event until resume clears the local latch.
+				s.remoteAnnouncePending = true
+			} else {
+				s.remoteAnnouncePending = false
+			}
+		}
+		if announce && !takeover && (transitioned || s.remoteAnnouncePending) {
+			s.remoteAnnouncePending = false
+			shouldAnnounce = true
+		}
 	} else {
 		transitioned = previousActive
+		s.remoteAnnouncePending = false
 		s.ownership.ReleaseRemote()
 	}
 	s.remoteMu.Unlock()
 
-	if !active || !transitioned {
-		return
+	if active && transitioned {
+		// A remote claim preempts a running AI action. The ownership holder is
+		// already remote_viewer, so the action's deferred ReleaseAI is a no-op
+		// except for clearing its unique AI generation.
+		s.interruptActions(s.ownershipCancelReason())
 	}
-	// A remote claim preempts a running AI action. The ownership holder is
-	// already remote_viewer, so the action's deferred ReleaseAI is a no-op.
-	s.interruptActions("user_takeover")
-	if takeover || !announce {
-		// The local user already saw user_takeover(user_input); do not replace
-		// that signal with a second event. The remote claim is still recorded
-		// and takes effect after resume/release.
-		return
+	if shouldAnnounce {
+		s.publishRemoteTakeover()
 	}
-	s.publishRemoteTakeover()
+}
+
+// ownershipCancelReason keeps stop as the dominant cancellation reason. A stop
+// gate that is already set must not be reported as a remote/user takeover.
+func (s *Server) ownershipCancelReason() string {
+	if s.Stopped() {
+		return "stopped"
+	}
+	return "user_takeover"
 }
 
 func (s *Server) publishRemoteTakeover() {

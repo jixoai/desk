@@ -98,9 +98,14 @@ type Server struct {
 	remote       *remotestate.Store
 
 	remotePollInterval time.Duration
+	remoteRefreshMu    sync.Mutex
 	remoteMu           sync.Mutex
 	remoteActive       bool
 	remoteUnknown      bool
+	// remoteAnnouncePending remembers a remote takeover transition that was
+	// suppressed because a local takeover was latched; it is published once
+	// resume clears the local latch.
+	remoteAnnouncePending bool
 
 	listener  net.Listener
 	http      *http.Server
@@ -428,7 +433,9 @@ func (s *Server) ResumeAI() (Control, error) {
 		return Control{}, err
 	}
 	s.ownership.ClearTakeover()
-	s.refreshRemote(false)
+	// Use the announcing refresh: if a remote transition was suppressed while
+	// the local takeover was latched, resume publishes it now.
+	s.refreshRemote(true)
 	s.applyControl(control)
 	return control, nil
 }

@@ -138,6 +138,15 @@ func (o Options) token() string {
 	return o.Token
 }
 
+// remoteClaimStore is the subset of remotestate.Store the bridge needs. An
+// interface lets tests inject a deterministic store for claim/release races.
+type remoteClaimStore interface {
+	Active() (remotestate.Claim, bool, error)
+	Claim(sessionID string, pid int) (remotestate.Claim, error)
+	Heartbeat(sessionID string) (remotestate.Claim, error)
+	Release(sessionID string) (bool, error)
+}
+
 // Server terminates WebRTC sessions for viewers.
 type Server struct {
 	opts Options
@@ -164,7 +173,7 @@ type Server struct {
 
 	// remote is the desk-cu remote viewer input claim. It is shared through the
 	// user-private state directory; the bridge is the only writer.
-	remote          *remotestate.Store
+	remote          remoteClaimStore
 	heartbeatOnce   sync.Once
 	heartbeatStop   chan struct{}
 	heartbeatClosed sync.Once
@@ -212,6 +221,10 @@ func New(opts Options) *Server {
 	}
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" {
+		// Match desk-rtc's CLI precedence even for programmatic callers.
+		stateDir = strings.TrimSpace(os.Getenv("DESK_CU_STATE_DIR"))
+	}
+	if stateDir == "" {
 		resolved, err := cudirs.StateDir()
 		if err != nil {
 			opts.Log.Warn("cannot resolve the desk state directory; remote input claims will fail closed", "err", err)
@@ -219,7 +232,7 @@ func New(opts Options) *Server {
 			stateDir = resolved
 		}
 	}
-	var remote *remotestate.Store
+	var remote remoteClaimStore
 	if stateDir != "" {
 		remote = remotestate.New(cudirs.RemoteOwnerPath(stateDir), time.Now)
 	}
@@ -338,37 +351,27 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
-	if s.remote == nil {
-		http.Error(w, "remote_state_unavailable: the desk state directory is not available", http.StatusServiceUnavailable)
-		return
-	}
-	if _, err := s.remote.Claim(session.id, os.Getpid()); err != nil {
-		if errors.Is(err, remotestate.ErrOwned) {
+	if err := session.claimRemoteInput(s.remote); err != nil {
+		switch {
+		case errors.Is(err, errSessionClosed):
+			http.Error(w, "session_closed: the viewer session is closing", http.StatusConflict)
+		case errors.Is(err, remotestate.ErrOwned):
 			http.Error(w, "input_owned: input is controlled by another viewer session", http.StatusConflict)
-			return
+		default:
+			http.Error(w, "remote_state_unavailable: cannot write the remote input claim", http.StatusServiceUnavailable)
 		}
-		http.Error(w, "remote_state_unavailable: cannot write the remote input claim", http.StatusServiceUnavailable)
-		return
-	}
-	session.startRemoteClaim()
-	if session.ctx != nil && session.ctx.Err() != nil {
-		// The session closed between the map lookup and the claim write. Drop
-		// the just-written claim instead of leaving the machine blocked until
-		// the lease expires.
-		_ = session.releaseRemoteClaim()
-		http.Error(w, "session_closed: the viewer session is closing", http.StatusConflict)
 		return
 	}
 	s.ensureRemoteHeartbeat()
-	session.claimInput()
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleReleaseInput hands input ownership back without touching the peer connection, so a
 // viewer can toggle control on a live session instead of renegotiating it.
 //
-// The engine connection is closed first, then the shared claim is cleared. If the order were
-// reversed, desk-cu could let AI resume while a stale input-capable engine dial still existed.
+// releaseRemoteInput closes the engine input connection first, then clears the shared claim.
+// If the order were reversed, desk-cu could let AI resume while a stale input-capable engine
+// dial still existed.
 func (s *Server) handleReleaseInput(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	session := s.sessions[r.PathValue("id")]
@@ -377,8 +380,7 @@ func (s *Server) handleReleaseInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
-	session.releaseInput()
-	if err := session.releaseRemoteClaim(); err != nil {
+	if err := session.releaseRemoteInput(); err != nil {
 		http.Error(w, "remote_state_unavailable: cannot clear the remote input claim", http.StatusServiceUnavailable)
 		return
 	}
@@ -950,11 +952,15 @@ type Session struct {
 	startOnce   sync.Once
 
 	mu sync.Mutex
+	// remoteMu serializes the whole remote-input lifecycle: claim write + engine
+	// switch, release (engine off then claim clear), heartbeat checks and session
+	// teardown. Lock order is remoteMu -> mu; no path takes mu then remoteMu.
+	remoteMu sync.Mutex
 	// wantInput is set once the viewer cut over and released its WebSocket stream.
 	wantInput bool
 	// remoteClaimed reports whether this session owns the cross-process remote
 	// input claim. It is cleared before the claim file is removed, so the
-	// heartbeat loop stops renewing a released session.
+	// heartbeat loop stops renewing a released session. Guarded by mu.
 	remoteClaimed bool
 	inputDC       *webrtc.DataChannel
 	eventsDC      *webrtc.DataChannel
@@ -1103,28 +1109,22 @@ func (s *Server) remoteHeartbeatLoop() {
 }
 
 func (s *Server) heartbeatRemoteClaims() {
-	if s.remote == nil {
-		return
-	}
 	s.mu.Lock()
 	targets := make([]*Session, 0, len(s.sessions))
 	for _, session := range s.sessions {
 		session.mu.Lock()
-		claimed := session.remoteClaimed
+		active := session.wantInput || session.remoteClaimed
 		session.mu.Unlock()
-		if claimed {
+		if active {
 			targets = append(targets, session)
 		}
 	}
 	s.mu.Unlock()
+	// Every session that might be injecting must prove it still owns a claim.
+	// renewRemoteClaim fails closed on any store error, including write/lock
+	// failures that are not ErrNotOwner.
 	for _, session := range targets {
-		if _, err := s.remote.Heartbeat(session.id); err != nil {
-			if errors.Is(err, remotestate.ErrNotOwner) {
-				session.remoteClaimLost()
-				continue
-			}
-			s.opts.Log.Warn("failed to renew the remote input claim", "session", session.id, "err", err)
-		}
+		session.renewRemoteClaim(s.remote)
 	}
 }
 
@@ -1181,8 +1181,9 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 // this session's remote input claim; callers that removed the session from the
 // map must not leave the machine blocked until the lease expires.
 func (s *Session) close() {
-	s.releaseInput()
-	_ = s.releaseRemoteClaim()
+	// releaseRemoteInput turns engine input off before clearing the claim and
+	// serializes with an in-flight claim/heartbeat.
+	_ = s.releaseRemoteInput()
 	s.cancel()
 	if s.pc != nil {
 		_ = s.pc.Close()
@@ -1217,22 +1218,55 @@ func (s *Session) claimInput() {
 	conn.Close()
 }
 
-// startRemoteClaim marks this session as the remote claim owner. The claim file
-// itself is written by handleClaimInput before the engine switches to input.
-func (s *Session) startRemoteClaim() {
+var (
+	// errSessionClosed means the viewer session ended before its claim could be
+	// installed; the caller surfaces a conflict and never enables input.
+	errSessionClosed = errors.New("bridge: viewer session is closing")
+	// errRemoteStateUnavailable means the shared claim store is unusable.
+	errRemoteStateUnavailable = errors.New("bridge: remote input state is unavailable")
+)
+
+// claimRemoteInput installs the cross-process claim and switches the engine to
+// input mode as one serialized sequence. It never leaves wantInput enabled
+// without a live claim: any failure first drops input.
+func (s *Session) claimRemoteInput(store remoteClaimStore) error {
+	s.remoteMu.Lock()
+	defer s.remoteMu.Unlock()
+	if store == nil {
+		s.dropRemoteInputLocked(nil)
+		return errRemoteStateUnavailable
+	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		s.dropRemoteInputLocked(store)
+		return errSessionClosed
+	}
+	if _, err := store.Claim(s.id, os.Getpid()); err != nil {
+		s.dropRemoteInputLocked(store)
+		return err
+	}
 	s.mu.Lock()
 	s.remoteClaimed = true
 	s.mu.Unlock()
+	// The session may have closed while the claim write was in flight.
+	if s.ctx != nil && s.ctx.Err() != nil {
+		s.dropRemoteInputLocked(store)
+		return errSessionClosed
+	}
+	s.claimInput()
+	return nil
 }
 
-// releaseRemoteClaim drops this session's claim. It is safe to call repeatedly
-// and from the session close/reap/shutdown paths.
-func (s *Session) releaseRemoteClaim() error {
+// releaseRemoteInput serializes with claim/heartbeat and always turns engine
+// input off before clearing the shared claim. Returning an error means the file
+// could not be cleared; the lease still expires and input is already off.
+func (s *Session) releaseRemoteInput() error {
+	s.remoteMu.Lock()
+	defer s.remoteMu.Unlock()
+	s.releaseInput()
 	s.mu.Lock()
-	claimed := s.remoteClaimed
 	s.remoteClaimed = false
 	s.mu.Unlock()
-	if !claimed || s.srv.remote == nil {
+	if s.srv.remote == nil {
 		return nil
 	}
 	if _, err := s.srv.remote.Release(s.id); err != nil {
@@ -1242,19 +1276,55 @@ func (s *Session) releaseRemoteClaim() error {
 	return nil
 }
 
-// remoteClaimLost handles a heartbeat that found the claim owned by someone
-// else (or gone). Continuing to forward input would inject into a machine whose
-// ownership moved on, so the session drops back to view-only.
-func (s *Session) remoteClaimLost() {
+// dropRemoteInputLocked fails closed while remoteMu is held: input goes off
+// before the claim is cleared. It is used for claim errors and closed sessions.
+func (s *Session) dropRemoteInputLocked(store remoteClaimStore) {
+	s.releaseInput()
 	s.mu.Lock()
-	claimed := s.remoteClaimed
+	hadClaim := s.remoteClaimed
 	s.remoteClaimed = false
 	s.mu.Unlock()
-	if !claimed {
+	if hadClaim && store != nil {
+		if _, err := store.Release(s.id); err != nil {
+			s.srv.opts.Log.Warn("failed to clear a stale remote input claim", "session", s.id, "err", err)
+		}
+	}
+}
+
+// renewRemoteClaim is the heartbeat's fail-closed check. It is called for every
+// session with wantInput or remoteClaimed set; any inconsistent state or store
+// error immediately drops engine input and requires a fresh claim.
+func (s *Session) renewRemoteClaim(store remoteClaimStore) {
+	s.remoteMu.Lock()
+	defer s.remoteMu.Unlock()
+	s.mu.Lock()
+	wantInput := s.wantInput
+	claimed := s.remoteClaimed
+	s.mu.Unlock()
+	if !wantInput && !claimed {
 		return
 	}
+	if store == nil || !wantInput || !claimed {
+		s.failClosedRemoteLocked(store, "input is active without a valid remote claim")
+		return
+	}
+	if _, err := store.Heartbeat(s.id); err != nil {
+		s.failClosedRemoteLocked(store, err.Error())
+	}
+}
+
+func (s *Session) failClosedRemoteLocked(store remoteClaimStore, reason string) {
 	s.releaseInput()
-	s.srv.opts.Log.Warn("remote input claim lost; stopping viewer input", "session", s.id)
+	s.mu.Lock()
+	hadClaim := s.remoteClaimed
+	s.remoteClaimed = false
+	s.mu.Unlock()
+	if hadClaim && store != nil {
+		if _, err := store.Release(s.id); err != nil {
+			s.srv.opts.Log.Warn("failed to clear the remote input claim after loss", "session", s.id, "err", err)
+		}
+	}
+	s.srv.opts.Log.Warn("remote input claim lost; stopping viewer input", "session", s.id, "reason", reason)
 }
 
 func (s *Session) startStreams() {
@@ -1280,7 +1350,9 @@ func (s *Session) installEngineConn(conn *engine.Client, dialingInput bool) bool
 // wait tears the session down once its peer connection ends.
 func (s *Session) wait() {
 	<-s.ctx.Done()
-	_ = s.releaseRemoteClaim()
+	// Peer-close path uses the same ordering as an explicit release: engine
+	// input goes off before the shared claim is cleared.
+	_ = s.releaseRemoteInput()
 	s.mu.Lock()
 	if s.engineConn != nil {
 		s.engineConn.Close()

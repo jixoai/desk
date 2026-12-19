@@ -292,7 +292,11 @@ func (s *Server) handleAct(w http.ResponseWriter, r *http.Request) {
 	defer s.actions.discard(active)
 	// Re-check the gates after registration: a stop/takeover/remote claim that
 	// arrived while the target was being prepared must cancel this action
-	// instead of letting it start with a stale decision.
+	// instead of letting it start with a stale decision. Stop is checked before
+	// and after the refresh so its reason wins over a concurrent remote claim.
+	if s.Stopped() {
+		active.Cancel("stopped")
+	}
 	s.refreshRemote(true)
 	if s.Stopped() {
 		active.Cancel("stopped")

@@ -39,6 +39,10 @@ const (
 	// DefaultHeartbeatInterval must leave room for several missed beats inside
 	// one lease: 750ms * 4 = 3s.
 	DefaultHeartbeatInterval = 750 * time.Millisecond
+	// DefaultLockWait is deliberately shorter than DefaultLeaseTTL: a stuck
+	// cross-process lock must surface as an error and fail input closed before
+	// the lease expires and desk-cu would otherwise allow AI.
+	DefaultLockWait = time.Second
 )
 
 var (
@@ -89,6 +93,11 @@ func NewWithLease(path string, now func() time.Time, ttl time.Duration) *Store {
 // Path returns the claim file location.
 func (s *Store) Path() string { return s.path }
 
+// leaseLock serializes claim mutations with a wait shorter than the lease.
+func (s *Store) leaseLock(fn func() error) error {
+	return secure.WithLockTimeout(s.path, DefaultLockWait, fn)
+}
+
 // LeaseTTL returns the configured lease duration.
 func (s *Store) LeaseTTL() time.Duration { return s.ttl }
 
@@ -127,7 +136,7 @@ func (s *Store) Claim(sessionID string, pid int) (Claim, error) {
 		return Claim{}, errors.New("remotestate: session id is required")
 	}
 	var result Claim
-	err := secure.WithLock(s.path, func() error {
+	err := s.leaseLock(func() error {
 		current, hasCurrent, readErr := s.readLocked()
 		if readErr != nil {
 			return readErr
@@ -170,7 +179,7 @@ func (s *Store) Heartbeat(sessionID string) (Claim, error) {
 		return Claim{}, errors.New("remotestate: session id is required")
 	}
 	var result Claim
-	err := secure.WithLock(s.path, func() error {
+	err := s.leaseLock(func() error {
 		current, hasCurrent, readErr := s.readLocked()
 		if readErr != nil {
 			return readErr
@@ -205,7 +214,7 @@ func (s *Store) Release(sessionID string) (bool, error) {
 		return false, errors.New("remotestate: session id is required")
 	}
 	released := false
-	err := secure.WithLock(s.path, func() error {
+	err := s.leaseLock(func() error {
 		current, hasCurrent, readErr := s.readLocked()
 		if readErr != nil {
 			return readErr

@@ -223,6 +223,8 @@ agent 启动引擎时默认请求硬件 HEVC：
   `~/.config/fde2e-desk`）。`control.json` 是本机停止/恢复闸门，没有 HTTP 面，只有本机
   用户可写。`remote-viewer.json` 是 `desk-rtc` 写入、`desk-cu` 读取的远程输入所有权租约
   （3s lease，750ms 心跳；桥崩溃后自动过期）；本地用户输入与 `desk-cu stop` 优先级更高。
+  桥在 claim/heartbeat 写入失败或丢失时立即关闭输入（fail closed）；标准 WebSocket viewer
+  不经过桥，因此不写该租约，远程所有权只覆盖 WebRTC viewer 路径。
 - **物理像素**：`desk-cu serve` 在启动最前启用 PerMonitorV2 DPI awareness
   （`SetProcessDpiAwarenessContext(-4)`，必要时回退 `SetProcessDpiAwareness(2)`）；
   失败则拒绝启动，避免把虚拟化坐标写进 `capture_bounds`/`monitors` 或用于输入换算。
