@@ -55,7 +55,7 @@ resign_app() {
   local app="$1"
   local sign_id="$2"
   local entitlements
-  entitlements="$(mktemp -t fde2e-desk-entitlements)"
+  entitlements="$(mktemp "${TMPDIR:-/tmp}/fde2e-desk-entitlements.XXXXXX")"
   local has_entitlements=0
   if codesign -d --entitlements :- "$app" > "$entitlements" 2>/dev/null && [ -s "$entitlements" ]; then
     has_entitlements=1
