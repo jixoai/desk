@@ -36,7 +36,7 @@
 
 - [ ] 4.1 Desk 键鼠/文本/快捷键/滚动/拖拽后端：多屏/混合 DPI/缩放坐标、焦点与目标窗口、输入所有权、释放全部按键；验收：单测 + Windows 11 实机；进展：PR #11 已实现 SendInput 后端、PerMonitorV2 物理坐标、焦点/目标校验、释放全部按键与单测/DPI 冒烟；真实键鼠端到端与多屏/混合 DPI 实机验收留 5.x
 - [x] 4.2 参数化宏引擎（本次新建）：参数 schema、前置条件、步骤、后置验证、版本/存储；禁止盲坐标记录作为生产宏；验收：宏单测/失败负向用例；证据：PR #14（squash `5979af1`，head 复评 `ae68024` / rebase `36c8124`），`go/internal/cu/macro` 严格 schema/参数/条件校验、盲坐标拒绝、版本高水位/原子存储、`desk_macro` 后端与 `macroexec`（实时几何 guard、`MaxTotalActions=128` 展开/运行时预算、精确整数、标题脱敏、后置失败优先、纯观察语义）、CLI `macro validate|set|list|show` 与 1 MiB 输入上限；聚焦 Go 测试/vet/gofmt/openspec 与三平台 CI 通过，独立复核 `MERGE`（P0=0/P1=0）；剩余 P2 见 jixoai/desk#17；真实 Windows 11 验收留 5.x
-- [ ] 4.3 UIA 动作后端（Pattern）与 CDP 动作后端（可选）；错误分类与 Profile 声明的回退；验收：单测 + 实机
+- [ ] 4.3 UIA 动作后端（Pattern）与 CDP 动作后端（可选）；错误分类与 Profile 声明的回退；验收：单测 + 实机；进展：PR #24（squash `796efcf`，head `934859c`）落地 UIA Pattern（invoke/click/set_value/scroll，修正 ScrollAmount 枚举与 amd64/arm64 GUID ABI、COM 线程/单飞/释放、disabled/敏感值处理）、CDP 结构化 DOM 动作子集（与观测一致的 hidden walk、原始 ordinal+role/name/sensitive 身份复核、world 建失败不标记注入、post-send 失败 uncertain）、act 路由/Profile fallback（仅 pre-injection 声明 category、delivered/uncertain/verification/timeout/stop 不回退、element_missing 不回退旧坐标）、激活后 before 帧、attempts 诊断与 CLI `act.ax.*` 映射；fake UIA/真实 Node DOM 脚本/服务测试、vet/gofmt/openspec 与六发布目标 cross-build 通过，独立复核 `MERGE`（P0=0/P1=0）；P2 见 jixoai/desk#25；真实 Notepad/Office/Chrome/Edge/ARM64 实机验收留 5.1/5.3，完成后勾选
 - [x] 4.4 动作结果、before/after 快照、验证与超时/重试；用户接管、停止与幂等保护；破坏性动作 retryability/幂等键；验收：单测覆盖幂等/停止/接管；证据：PR #11（squash `997b3a2`），act 结果/验证/delivery/cancel/断连/幂等重放/注入前失败/停止竞态/接管与 released 回归测试通过；真实键鼠端到端留 5.x
 - [ ] 4.5 对监听 UIA 的应用/Profile，完全不触发 UIA；验收：像素+Desk 路径实机负向断言
 
