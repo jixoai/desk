@@ -95,12 +95,15 @@ const (
 	// and the 3s lease remains the fallback for the claim file.
 	closeRemoteLockTimeout = time.Second
 	// remoteHandlerLockTimeout bounds how long an HTTP claim/release handler
-	// waits for remoteMu. It is deliberately above one store lock budget, where
-	// the local lock and the file lock may each wait up to 1s (~2s total), so a
-	// normally slow renewal still serializes instead of returning a spurious
-	// 503. A permanently stuck holder now yields an explicit timeout instead of
-	// pinning the viewer request forever.
-	remoteHandlerLockTimeout = 3 * time.Second
+	// waits for remoteMu. One critical section can perform two store operations:
+	// a claim failure path runs Claim then Release, and a late renewal runs
+	// Heartbeat then Release to clear the refreshed lease. Each store operation
+	// may wait up to 1s on the local lock and 1s on the file lock (~2s), so two
+	// calls take ~4s plus icacls/fsync overhead. 5s covers that worst normal
+	// hold with margin, so a normally slow claim or renewal still serializes
+	// instead of returning a spurious 503. A permanently stuck holder yields an
+	// explicit timeout instead of pinning the viewer request forever.
+	remoteHandlerLockTimeout = 5 * time.Second
 	// remoteHeartbeatBatchTimeout caps one parallel renewal round. It is shorter
 	// than the 3s lease so a stuck session cannot delay every other session's
 	// renewal past expiry.
@@ -1213,13 +1216,13 @@ func (s *Server) remoteHeartbeatLoop() {
 // round waits at most remoteHeartbeatBatchTimeout; any target still pending at
 // that point has its input forwarding disabled immediately (fail closed). A
 // renewal that returns after the deadline normally rechecks the gate and clears
-// the claim it just refreshed. If the round deadline lands exactly between a
-// successful Heartbeat and that recheck, the renewal sees the gate still open
-// and leaves the refreshed lease in place; the next round (one heartbeat
-// interval later) sees the gate is off and clears it. Input is already off in
-// that window, so the delay is not a safety gap. Only a call that never returns
-// is left to the 3s lease. Any store error fails closed inside
-// renewRemoteClaim.
+// the claim it just refreshed. That recheck races the fail-closed gate flip: if
+// the flip wins s.mu first, the renewal sees wantInput false and clears
+// immediately. Only if the recheck reads wantInput true before the flip does
+// the refreshed lease survive to the next round (one heartbeat interval later),
+// which then sees the gate is off and clears it; input is already off in that
+// window, so the delay is not a safety gap. Only a call that never returns is
+// left to the 3s lease. Any store error fails closed inside renewRemoteClaim.
 //
 // A per-session in-flight flag admits at most one renewal goroutine per
 // session: when a store call hangs for good, later rounds skip that session
@@ -1376,11 +1379,17 @@ func (s *Server) waitAsyncEngineCloses() {
 // Close stops renewal and closes active sessions. It releases the remote input
 // claims that teardown can reach: each session waits at most
 // closeRemoteLockTimeout for remoteMu, so a renewal stuck inside a store call
-// may leave its claim to the 3s lease instead. It also waits for the tracked
-// async engine CloseNow goroutines, but not for synchronous CloseNow calls made
-// under remoteMu or by a session's own wait goroutine. desk-rtc calls it on
-// parent death or SIGTERM so a graceful bridge exit does not leave the machine
-// blocked until the lease expires. It is safe to call twice.
+// may leave its claim to the 3s lease instead. Waiting for remoteMu is itself
+// blocking: teardown may block for that budget, and if a concurrent claim
+// re-enabled input before it acquires the lock, teardown also runs a
+// synchronous CloseNow under remoteMu (claimInput/releaseInput/renew call
+// CloseNow synchronously while holding remoteMu). Those synchronous calls are
+// not covered by the tracked async-close wait. waitAsyncEngineCloses only waits
+// for the tracked CloseNow goroutines started by stopInputForwarding; it does
+// not wait for synchronous CloseNow calls made under remoteMu or by a session's
+// own wait goroutine. desk-rtc calls Close on parent death or SIGTERM so a
+// graceful bridge exit does not leave the machine blocked until the lease
+// expires. It is safe to call twice.
 func (s *Server) Close() {
 	s.heartbeatClosed.Do(func() { close(s.heartbeatStop) })
 	s.mu.Lock()
@@ -1722,9 +1731,10 @@ func (s *Session) renewRemoteClaim(store remoteClaimStore) {
 	// The heartbeat may have succeeded after a release or a round deadline
 	// already turned input off (stopInputForwarding does not take remoteMu).
 	// Clear the refreshed lease now instead of leaving it for another round.
-	// This recheck narrows but cannot eliminate the window: if the gate is
-	// flipped just after we read it, the next round sees the gate off and clears
-	// it, with input already off in between.
+	// This recheck narrows but cannot eliminate the race with the fail-closed
+	// flip: if the flip wins s.mu first we clear here, but if we read wantInput
+	// true just before it, the refreshed lease survives to the next round, which
+	// then sees the gate off and clears it with input already off in between.
 	s.mu.Lock()
 	stillWanted := s.wantInput
 	s.mu.Unlock()
