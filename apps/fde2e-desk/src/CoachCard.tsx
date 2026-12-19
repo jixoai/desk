@@ -7,6 +7,7 @@
 import { Text, View } from "nsh";
 import {
   Alert,
+  Badge,
   Button,
   Card,
   CardContent,
@@ -51,7 +52,10 @@ export function CoachCard() {
 
         <CardContent>
           <View style={{ gap: 3 }}>
-            <CardTitle>{granted() ? meta().title + " 已授权" : "开启「" + meta().title + "」"}</CardTitle>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <CardTitle>{granted() ? meta().title + " 已授权" : "开启「" + meta().title + "」"}</CardTitle>
+              {granted() ? <Badge tone="success" dot label="已生效" /> : null}
+            </View>
             <CardDescription>
               {granted() ? "这项已经生效，可以继续下一步。" : meta().why}
             </CardDescription>
