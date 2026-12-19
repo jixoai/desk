@@ -30,31 +30,79 @@ macOS 在应用重启前，探针看不到刚勾选的授权（stale）。因此
 - 但状态只显示中性的「待重启生效」，**绝不装成已授权**；
 - 两步都收敛后，只给**一次**「重启生效」CTA；若全部已被探针确认，则不给重启按钮。
 
-这套语义在 `src/model.ts` 里是纯函数，`test/model.test.mjs` 有真断言守着（6 条）。
+这套语义在 `src/model.ts` 里是纯函数，`test/model.test.mjs` 有真断言守着（7 条）。
 
 ## 架构切分
 
 ```text
-App.tsx          界面：两步向导 / 就绪页 / 服务日志
+App.tsx          界面：SG NativeShell + 授权 / 服务两页
 src/model.ts     纯状态机：什么算已授权、什么算收敛、何时给重启（无副作用）
+src/ui-routing.ts 页面路由纯函数：全绿进服务页、重置回授权页
+src/ui-state.ts  授权 / 编码 / 服务状态 → SG tone 的纯映射
 src/shell.ts     副作用：探针快照、设置深链、读注册配置、落盘已提交、托管服务进程
+src/ui/solid-glass.ts 唯一 barrel：只导出 third_party/nsh-solid-glass/src/sg/index
 ext/…-native     Rust：只有三个 TCC 探针 + 设置深链（TSX 够不到的系统调用）
 ```
 
 Rust 侧刻意做大最小：没有 UI 逻辑、没有文件 IO，只有 FFI 探针。
 
+## UI 层：NSH-Solid-Glass（唯一 UI 库）
+
+原生界面只消费 [NSH-Solid-Glass](https://github.com/jixoai/nsh-solid-glass) 的
+public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）：
+
+- 所有控件从 `src/ui/solid-glass.ts` 导入；**不要**直接 import
+  `third_party/nsh-solid-glass/src/sg/**`，也**不要**直接 import `nsh/base` 手写控件。
+- `theme.solid-glass.json` 是 submodule 内 stock 主题的逐字节副本；`nsh.json`
+  指向它，并设置 hidden titlebar / transparent window 供 `NativeShell` 绘制窗口材质。
+- 状态色一律走 SG semantic tone（`Dot`/`Badge`/`Alert` 的 success/warning/muted），
+  不再出现 emerald/amber 或 `bg-card`/`border-border` 一类手写 shadcn class。
+  SG 的 `Badge`/`Dot` 在创建时读取 tone（NSH 组件体只运行一次），运行中变化的
+  状态由 `src/ui/status.tsx` 用 `If` 分支切换静态 tone；该消费方限制见上游
+  `jixoai/nsh-solid-glass#79`。
+- coach 浮窗仍是独立的透明、无边框、不抢焦点 `Window.open` 面板；它用 SG
+  `Card`/`Button`/`Alert` 组件，但**不套 shell**（shell 假定普通可激活窗口）。
+- `NativeShell` 的控件文案走中文 `labels`；不保留外观 toggle（没有持久化偏好存储），
+  外观跟随系统，避免重启后设置悄悄失效。
+- 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带
+  `--self-test`）检查唯一入口、禁 `nsh/base` 直连、禁遗留颜色/圆角 token；
+  `test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
+- 许可：`install-app.sh` 在 `nsh package` 后把 submodule 的 `LICENSE`/`NOTICE` 与
+  `THIRD_PARTY_NOTICES.md`（含 SG MIT 与 DeepLethe theme MIT 全文）写入
+  `.app/Contents/Resources/licenses/`，按原身份、entitlements 与 runtime 选项重签，
+  再 `codesign --verify --deep --strict`；`--package-only` 用于 CI 验证打包与许可、
+  不安装到 `/Applications`。CI 用 ad-hoc 身份验证这条路径；Developer ID 沿用同一
+  脚本（保留 entitlements/runtime），需在签名机上再复核一次。
+
+### NSH runtime baseline
+
+- 本仓库目前**没有** nsh runtime pin：`nsh.lock` 只记录 `ext/fde2e-desk-native`
+  这个 nshm，workflows/scripts 里没有 nsh 版本号。
+- SG `sg-v1.6.0` 的 `INTEGRATION.md` 基线是 **nsh 0.10.1（`b799cb0`）**；本应用的
+  目标/验证版本同此。CI 的 `native` job 用 `native-shell/setup-nsh` 固定
+  `v0.10.1`，跑 `nsh check`/`nsh test`/`nsh build` 与 `install-app.sh --package-only`。
+- 本地 Windows 仅有 nsh 0.10.0（`C:\Users\gaube\AppData\Local\nsh\bin\nsh.exe`），
+  只能作为清晰的**部分诊断**，不能当作 0.10.1 的通过证据；macOS 真机与截图仍需单独走查。
+- 需要在本地固定 0.10.1 时，按 nsh 安装文档用 `NSH_VERSION=v0.10.1` 安装，或使用
+  `native-shell/setup-nsh`。
+
 ## 开发与交付
 
 ```bash
+git submodule update --init --recursive   # 首次或换机后
 nsh run                 # 本地开发（热更新）
 nsh check               # Rust 编译 + TS 类型检查
-node test/model.test.mjs  # 状态机断言
-scripts/install-app.sh  # 打包 → 安装到 /Applications
+nsh test                # 原生测试（CI native job 也跑）
+nsh build               # 原生打包构建
+pnpm test:native-ui     # 模型/编码/主题/路由/UI 映射 + import gate（仓库根执行）
+scripts/install-app.sh --package-only  # 打包 + 许可 + 重签验证，不装 /Applications
+scripts/install-app.sh                 # 打包 → 安装到 /Applications
 ```
 
 安装脚本用 `nsh package --target macos --sign <Developer ID>` 打包（本机默认身份
 `Developer ID Application: kai liao (5ZB5F9Q2M9)`，可用 `NSH_SIGN_IDENTITY` 覆盖），
-再替换 `/Applications/fde2e desk.app` 并注册到 LaunchServices。
+写入并校验许可后用同一身份重签，再替换 `/Applications/fde2e desk.app` 并注册到
+LaunchServices。
 
 **关于 notarize**：本机自用可以不做；但实测未公证的 Developer ID 应用在 macOS 26 上
 TCC 行为更不可控（详见 `docs/macos-tcc-diagnosis.md`），对外分发前应补
@@ -128,6 +176,18 @@ codesign -d -r- "/Applications/fde2e desk.app" 2>&1 | tail -1
 - 界面已按截图走查修正：状态芯片语义色、去掉误导性进度条、浮窗贴右不遮挡、按钮主次归位。
 - **已实测通过**：一键重置授权记录（tccutil 三连 + submitted 清空 + 界面回退待授权）、
   新式深链直接命中辅助功能面板、主窗口与浮窗都渲染出双路径引导卡。
+
+### 2026-12-19：UI 迁移到 NSH-Solid-Glass
+
+- 主窗口改为 SG `NativeShell`（授权 / 服务两页），coach 浮窗改为 SG `Card`/`Button`/`Alert`；
+  删除手写 `PrimaryButton`/`SecondaryButton`、emerald/amber 色值与 shadcn class。
+- `theme.solid-glass.json` / `nsh.json` / barrel / import gate / 主题等价测试已落地；
+  `pnpm test:native-ui` 覆盖模型、编码、主题、路由、UI tone 映射、窗口约束与 import gate。
+- **已覆盖**：本机 nsh 0.10.0 在临时副本（去掉 Rust 依赖 + stub native）上跑通
+  `nsh check` / `nsh test` 3/3 / `nsh build`；CI macOS `native` job 用 0.10.1 跑
+  `nsh check/test/build` 与 `install-app.sh --package-only`。
+- **未覆盖**：macOS 实机的标题栏/透明材质、TCC 提示、托盘、coach 浮窗与前后截图；
+  合并前需在 macOS 实机上补跑并记录证据。
 
 ### 必须保留的能力声明
 
