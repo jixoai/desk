@@ -11,7 +11,7 @@
     "test": "pnpm build && pnpm -r --if-present test && node --test packages/relay/test/*.test.mjs",
     "bundle": "node scripts/bundle-release.mjs",
     "test:package": "node scripts/test-package.mjs",
-    "test:native-ui": "node scripts/solid-glass-imports.mjs --self-test && node scripts/solid-glass-imports.mjs --app apps/fde2e-desk && node apps/fde2e-desk/test/model.test.mjs && node apps/fde2e-desk/test/codec-policy.test.mjs && node apps/fde2e-desk/test/theme-stock-equivalence.test.mjs && node apps/fde2e-desk/test/ui-routing.test.mjs && node apps/fde2e-desk/test/ui-state.test.mjs",
+    "test:native-ui": "node scripts/solid-glass-imports.mjs --self-test && node scripts/solid-glass-imports.mjs --app apps/fde2e-desk && node apps/fde2e-desk/test/model.test.mjs && node apps/fde2e-desk/test/codec-policy.test.mjs && node apps/fde2e-desk/test/theme-stock-equivalence.test.mjs && node apps/fde2e-desk/test/ui-routing.test.mjs && node apps/fde2e-desk/test/ui-state.test.mjs && node apps/fde2e-desk/test/window-config.test.mjs",
     "dev:web": "pnpm --filter @fde2e/desk-web dev",
     "relay": "pnpm --filter @fde2e/desk-relay start",
     "agent": "pnpm --filter @fde2e/desk-agent exec tsx src/cli.ts"

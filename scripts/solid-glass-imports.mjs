@@ -6,13 +6,16 @@
 // and `apps/fde2e-desk/src/ui/solid-glass.ts` is the consumer's only barrel.
 // Three rules:
 //
-//   1. Only that barrel may import `third_party/nsh-solid-glass/src/sg/**`,
-//      and it must export the public index exactly (not `src/sg/ui`, a demo
-//      file or an absolute path).
+//   1. Only that barrel may reach `third_party/nsh-solid-glass/src/sg/**`.
+//      Specifiers are tokenized (not line-matched) and resolved, so `./`,
+//      `../`, query strings, backticks and dynamic imports cannot make a second
+//      door. The barrel itself must be exactly one `export * from` of the
+//      public index: no extra `nsh/base` or demo export.
 //   2. Consumer files must not import `nsh/base` directly: controls come from
 //      the Solid Glass barrel, not a second hand-styled layer.
-//   3. Consumer files must not carry the old shadcn/emerald/amber style tokens
-//      or literal colours. Surfaces come from SG materials and theme tokens.
+//   3. Consumer files must not carry old shadcn/Tailwind colour utilities
+//      (named or arbitrary), rounding utilities or literal colours. Surfaces
+//      come from SG materials and theme tokens.
 //
 // Usage (cwd-independent):
 //   node <repo>/scripts/solid-glass-imports.mjs --app apps/fde2e-desk
@@ -34,16 +37,22 @@ const DEFAULT_APP = path.join(ROOT, "apps", "fde2e-desk");
 const BARREL = path.join("src", "ui", "solid-glass.ts");
 const BARREL_SPECIFIER = "../../../../third_party/nsh-solid-glass/src/sg/index";
 const VENDOR_SG = "third_party/nsh-solid-glass/src/sg";
+const VENDOR_SG_ABS = path.resolve(ROOT, VENDOR_SG);
+const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const APP_ENTRIES = ["App.tsx", "App.jsx", "App.js", "App.mjs", "App.cjs", "App.mts", "App.cts"];
 
-/** Static import, side-effect import, dynamic import and require, as the
- * specifier text only. `export … from` is covered by `from`. */
-const SPECIFIER = /\b(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)["']([^"']+)["']/g;
+const COLOR =
+  "black|white|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|primary|secondary|muted|foreground|background|card|popover|border|input|ring|destructive|accent|success|warning|info";
 
-/** The old local style vocabulary: shadcn colour utilities, rounding utilities
- * and literal colours. Comments are stripped before this runs. */
+/** The old local style vocabulary. Comments are stripped first. */
 const LEGACY_STYLE = [
-  /\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow)-(?:emerald|amber|primary|card|muted|foreground|background|border|popover|secondary|accent|destructive|input|ring)\b(?:-\d+)?/g,
+  new RegExp(
+    `\\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow|outline|decoration|divide|placeholder|caret|accent)-(?:${COLOR})(?:-\\d+)?\\b`,
+    "g",
+  ),
+  /\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow|outline|decoration|divide|placeholder|caret|accent)-\[[^\]]+\]/g,
   /\brounded-(?:none|sm|md|lg|xl|2xl|3xl|full)\b/g,
+  /\brounded-\[[^\]]+\]/g,
   /#[0-9a-fA-F]{3,8}\b/g,
   /\b(?:oklch|rgba?|hsla?)\(/g,
 ];
@@ -61,7 +70,7 @@ function walk(dir, files = []) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith(".")) walk(full, files);
-    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+    } else if (CODE_FILE.test(entry.name)) {
       files.push(full);
     }
   }
@@ -111,30 +120,273 @@ function stripComments(source) {
   return out;
 }
 
-/** Whether a specifier reaches the vendored public layer, however it is spelled
- * (`../../../../third_party/…`, `vendor/…`, `/abs/…`). */
-function reachesVendorSg(specifier) {
-  return specifier.split("?")[0].replaceAll("\\", "/").includes(VENDOR_SG);
+/**
+ * A small JS/TSX tokenizer: enough to read module specifiers across lines and
+ * past comments, strings, template literals and JSX text. It does not build an
+ * AST; the scanner only needs `import`/`export`/`require` forms and strings.
+ */
+function tokenize(source) {
+  const tokens = [];
+  const length = source.length;
+  let index = 0;
+  let line = 1;
+  let column = 1;
+
+  const advance = (count = 1) => {
+    for (let step = 0; step < count && index < length; step++) {
+      const ch = source[index++];
+      if (ch === "\n") {
+        line += 1;
+        column = 1;
+      } else {
+        column += 1;
+      }
+    }
+  };
+
+  const skipLine = () => {
+    while (index < length && source[index] !== "\n") advance();
+  };
+
+  const skipBlock = () => {
+    advance(2);
+    while (index < length && !(source[index] === "*" && source[index + 1] === "/")) advance();
+    if (index < length) advance(2);
+  };
+
+  const readString = (quote) => {
+    const startLine = line;
+    const startColumn = column;
+    advance();
+    let value = "";
+    while (index < length) {
+      const ch = source[index];
+      if (ch === "\\") {
+        value += ch;
+        advance();
+        if (index < length) {
+          value += source[index];
+          advance();
+        }
+        continue;
+      }
+      if (ch === quote) {
+        advance();
+        break;
+      }
+      value += ch;
+      advance();
+    }
+    return { type: "string", value, line: startLine, column: startColumn };
+  };
+
+  const readTemplate = () => {
+    const startLine = line;
+    const startColumn = column;
+    advance();
+    let value = "";
+    while (index < length) {
+      const ch = source[index];
+      if (ch === "\\") {
+        value += ch;
+        advance();
+        if (index < length) {
+          value += source[index];
+          advance();
+        }
+        continue;
+      }
+      if (ch === "`") {
+        advance();
+        break;
+      }
+      if (ch === "$" && source[index + 1] === "{") {
+        value += "${";
+        advance(2);
+        let depth = 1;
+        while (index < length && depth > 0) {
+          const inner = source[index];
+          if (inner === "'" || inner === '"') {
+            value += readString(inner).value;
+          } else if (inner === "`") {
+            value += readTemplate().value;
+          } else if (inner === "/" && source[index + 1] === "/") {
+            skipLine();
+          } else if (inner === "/" && source[index + 1] === "*") {
+            skipBlock();
+          } else {
+            if (inner === "{") depth += 1;
+            if (inner === "}") depth -= 1;
+            value += inner;
+            advance();
+          }
+        }
+        continue;
+      }
+      value += ch;
+      advance();
+    }
+    return { type: "template", value, line: startLine, column: startColumn };
+  };
+
+  while (index < length) {
+    const ch = source[index];
+    if (/\s/.test(ch)) {
+      advance();
+      continue;
+    }
+    if (ch === "/" && source[index + 1] === "/") {
+      skipLine();
+      continue;
+    }
+    if (ch === "/" && source[index + 1] === "*") {
+      skipBlock();
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      tokens.push(readString(ch));
+      continue;
+    }
+    if (ch === "`") {
+      tokens.push(readTemplate());
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const startLine = line;
+      const startColumn = column;
+      let value = "";
+      while (index < length && /[A-Za-z0-9_$]/.test(source[index])) {
+        value += source[index];
+        advance();
+      }
+      tokens.push({ type: "ident", value, line: startLine, column: startColumn });
+      continue;
+    }
+    tokens.push({ type: "punct", value: ch, line, column });
+    advance();
+  }
+  return tokens;
 }
 
+/** Module specifiers and rejected dynamic/require forms, with positions. */
 function specifiersOf(source) {
+  const tokens = tokenize(source);
   const found = [];
-  const lines = source.split("\n");
-  for (let index = 0; index < lines.length; index++) {
-    for (const match of lines[index].matchAll(SPECIFIER)) {
-      found.push({ specifier: match[1], line: index + 1 });
+  const isPunct = (token, value) => token !== undefined && token.type === "punct" && token.value === value;
+  const isIdent = (token, value) => token !== undefined && token.type === "ident" && token.value === value;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type !== "ident") continue;
+
+    if (token.value === "import") {
+      const next = tokens[i + 1];
+      if (isPunct(next, ".")) continue; // import.meta
+      if (isPunct(next, "(")) {
+        found.push({ kind: "dynamic", line: token.line, column: token.column });
+        continue;
+      }
+      if (next !== undefined && next.type === "string") {
+        found.push({ kind: "static", specifier: next.value, line: next.line, column: next.column });
+        continue;
+      }
+      if (next !== undefined && next.type === "template") {
+        found.push({ kind: "template", line: next.line, column: next.column });
+        continue;
+      }
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length && j < i + 500; j++) {
+        const current = tokens[j];
+        if (isPunct(current, "{")) depth += 1;
+        else if (isPunct(current, "}")) depth = Math.max(0, depth - 1);
+        else if (depth === 0 && isPunct(current, ";")) break;
+        else if (depth === 0 && isPunct(current, "=")) break;
+        else if (depth === 0 && isIdent(current, "from")) {
+          const spec = tokens[j + 1];
+          if (spec !== undefined && spec.type === "string") {
+            found.push({ kind: "static", specifier: spec.value, line: spec.line, column: spec.column });
+          } else if (spec !== undefined && spec.type === "template") {
+            found.push({ kind: "template", line: spec.line, column: spec.column });
+          } else {
+            found.push({ kind: "dynamic", line: current.line, column: current.column });
+          }
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (token.value === "export") {
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length && j < i + 500; j++) {
+        const current = tokens[j];
+        if (isPunct(current, "{")) depth += 1;
+        else if (isPunct(current, "}")) depth = Math.max(0, depth - 1);
+        else if (depth === 0 && isPunct(current, ";")) break;
+        else if (depth === 0 && isPunct(current, "=")) break;
+        else if (depth === 0 && isIdent(current, "from")) {
+          const spec = tokens[j + 1];
+          if (spec !== undefined && spec.type === "string") {
+            found.push({ kind: "static", specifier: spec.value, line: spec.line, column: spec.column });
+          } else if (spec !== undefined && spec.type === "template") {
+            found.push({ kind: "template", line: spec.line, column: spec.column });
+          } else {
+            found.push({ kind: "dynamic", line: current.line, column: current.column });
+          }
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (token.value === "require" && isPunct(tokens[i + 1], "(")) {
+      found.push({ kind: "require", line: token.line, column: token.column });
     }
   }
   return found;
 }
 
-/** The violations for one app root. `displayRoot` is what the caller prints. */
+function resolveSpecifier(file, specifier) {
+  const clean = specifier.split(/[?#]/)[0].replaceAll("\\", "/");
+  if (clean.startsWith(".") || clean.startsWith("/") || /^[A-Za-z]:\//.test(clean)) {
+    return path.resolve(path.dirname(file), clean);
+  }
+  return null;
+}
+
+/** Whether a specifier reaches the vendored public layer, after resolution. */
+function reachesVendorSg(file, specifier) {
+  const clean = specifier.split(/[?#]/)[0].replaceAll("\\", "/");
+  if (clean.includes(VENDOR_SG)) return true;
+  const resolved = resolveSpecifier(file, specifier);
+  if (resolved === null) return false;
+  const relative = path.relative(VENDOR_SG_ABS, resolved);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The barrel must be exactly one export of the public index. */
+function barrelProblem(barrelPath) {
+  const text = stripComments(fs.readFileSync(barrelPath, "utf8")).trim();
+  const expected = new RegExp(`^export\\s+\\*\\s+from\\s+["']${escapeRegExp(BARREL_SPECIFIER)}["'];?$`);
+  if (!expected.test(text)) {
+    return `the barrel must contain exactly one export * from "${BARREL_SPECIFIER}" (no extra imports/exports)`;
+  }
+  return null;
+}
+
+/** The violations for one app root. */
 function scan(appDir) {
   const srcRoot = path.join(appDir, "src");
   if (!fs.existsSync(srcRoot)) throw new Error(`no src directory at ${srcRoot} (pass --app <dir>)`);
   const files = walk(srcRoot);
-  const appEntry = path.join(appDir, "App.tsx");
-  if (fs.existsSync(appEntry)) files.push(appEntry);
+  for (const entry of APP_ENTRIES) {
+    const candidate = path.join(appDir, entry);
+    if (fs.existsSync(candidate)) files.push(candidate);
+  }
   const appName = path.basename(appDir);
   const displayRoot = path.join(appName, "src");
   const violations = [];
@@ -142,45 +394,68 @@ function scan(appDir) {
   const barrelPath = path.join(appDir, BARREL);
   if (!fs.existsSync(barrelPath)) {
     violations.push({ file: `${appName}/src/ui/solid-glass.ts`, line: 1, reason: "the Solid Glass barrel is missing" });
+  } else {
+    const problem = barrelProblem(barrelPath);
+    if (problem !== null) {
+      violations.push({ file: `${appName}/src/ui/solid-glass.ts`, line: 1, reason: problem });
+    }
   }
 
   for (const file of files) {
     const relative = path.relative(srcRoot, file);
     const display = relative.startsWith("..")
-      ? `${appName}/App.tsx`
+      ? `${appName}/${path.basename(file)}`
       : `${displayRoot}/${relative}`.replaceAll("\\", "/");
     const isBarrel = path.resolve(file) === path.resolve(barrelPath);
-    const source = stripComments(fs.readFileSync(file, "utf8"));
+    const source = fs.readFileSync(file, "utf8");
 
-    for (const { specifier, line } of specifiersOf(source)) {
-      if (reachesVendorSg(specifier)) {
-        if (!isBarrel) {
+    if (!isBarrel) {
+      for (const record of specifiersOf(source)) {
+        if (record.kind === "dynamic") {
           violations.push({
             file: display,
-            line,
-            reason: `imports "${specifier}" — the vendored Solid Glass layer is reachable only through ${path.join(appName, BARREL)}`,
+            line: record.line,
+            reason: "dynamic import() is not allowed — import the Solid Glass barrel statically",
           });
-        } else if (specifier !== BARREL_SPECIFIER) {
+          continue;
+        }
+        if (record.kind === "require") {
           violations.push({
             file: display,
-            line,
-            reason: `the barrel must export "${BARREL_SPECIFIER}" (the public src/sg/index), not "${specifier}"`,
+            line: record.line,
+            reason: "require() is not allowed — import the Solid Glass barrel statically",
+          });
+          continue;
+        }
+        if (record.kind === "template") {
+          violations.push({
+            file: display,
+            line: record.line,
+            reason: "a template-literal specifier is not allowed — use a static string for the Solid Glass barrel",
+          });
+          continue;
+        }
+        if (reachesVendorSg(file, record.specifier)) {
+          violations.push({
+            file: display,
+            line: record.line,
+            reason: `imports "${record.specifier}" — the vendored Solid Glass layer is reachable only through ${path.join(appName, BARREL)}`,
+          });
+          continue;
+        }
+        if (record.specifier === "nsh/base" || record.specifier.startsWith("nsh/base/")) {
+          violations.push({
+            file: display,
+            line: record.line,
+            reason: `imports "${record.specifier}" directly — controls must come from ${path.join(appName, BARREL)}`,
           });
         }
-        continue;
-      }
-      if (isBarrel) continue;
-      if (specifier === "nsh/base" || specifier.startsWith("nsh/base/")) {
-        violations.push({
-          file: display,
-          line,
-          reason: `imports "${specifier}" directly — controls must come from ${path.join(appName, BARREL)}`,
-        });
       }
     }
 
     if (isBarrel) continue;
-    const lines = source.split("\n");
+    const stripped = stripComments(source);
+    const lines = stripped.split("\n");
     for (let index = 0; index < lines.length; index++) {
       for (const pattern of LEGACY_STYLE) {
         pattern.lastIndex = 0;
@@ -200,9 +475,9 @@ function scan(appDir) {
 }
 
 // ---------------------------------------------------------------------------
-// --self-test: the negative control. A clean fixture passes; a second vendor
-// door, a drifted barrel, a direct nsh/base import and legacy style tokens are
-// all rejected; removing the bad files restores a clean scan.
+// --self-test: the negative control. Every bypass the review reproduced is in
+// the fixture; the clean twin must pass, and removing the bad files must restore
+// a clean scan.
 
 function runSelfTest() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solid-glass-imports-"));
@@ -223,25 +498,55 @@ function runSelfTest() {
   const clean = scan(app);
   if (clean.length > 0) problems.push(`the clean fixture reports ${clean.length} violation(s): ${JSON.stringify(clean)}`);
 
-  write(path.join(screens, "bad.tsx"), 'import { Btn } from "../../../third_party/nsh-solid-glass/src/sg/ui";\nexport const bad = Btn;');
-  write(path.join(screens, "bad-dynamic.ts"), 'export const load = () => import("../../../third_party/nsh-solid-glass/src/sg/materials");');
-  write(path.join(screens, "bad-base.tsx"), 'import { Button as BaseButton } from "nsh/base";\nexport const bad = BaseButton;');
-  write(path.join(screens, "bad-style.tsx"), 'export const bad = <View class="bg-amber-950 text-emerald-300 rounded-xl" />;');
-  write(path.join(screens, "bad-hex.ts"), 'export const bad = { color: "#12ab34" };');
+  const badFiles = {
+    "bad-direct.tsx": 'import { Btn } from "../../../../third_party/nsh-solid-glass/src/sg/ui";\nexport const bad = Btn;',
+    "bad-dot.ts": 'export { Btn } from "../../../../third_party/nsh-solid-glass/src/sg/./ui";',
+    "bad-dotdot.ts": 'export * from "../../../../third_party/nsh-solid-glass/src/sg/../sg/ui";',
+    "bad-multiline.tsx": 'import {\n  Btn,\n  Chip,\n} from "../../../../third_party/nsh-solid-glass/src/sg/index";\nexport const bad = [Btn, Chip];',
+    "bad.jsx": 'import { Btn } from "../../../../third_party/nsh-solid-glass/src/sg/ui";\nexport const bad = Btn;',
+    "bad-dynamic.ts": 'export const load = () => import("../../../../third_party/nsh-solid-glass/src/sg/ui");',
+    "bad-require.ts": 'const x = require("../../../../third_party/nsh-solid-glass/src/sg/ui");\nexport const bad = x;',
+    "bad-template.ts": 'export const load = () => import(`../../../../third_party/nsh-solid-glass/src/sg/ui`);',
+    "bad-template-static.ts": 'import x from `../../../../third_party/nsh-solid-glass/src/sg/ui`;\nexport const bad = x;',
+    "bad-base.tsx": 'import { Button as BaseButton } from "nsh/base";\nexport const bad = BaseButton;',
+    "bad-style.tsx": 'export const bad = <View class="bg-black text-red-500 border-gray-200 rounded-xl" />;',
+    "bad-arbitrary.tsx": 'export const bad = <View class="bg-[red] text-[10px] rounded-[9px]" />;',
+    "bad-hex.ts": 'export const bad = { color: "#12ab34" };',
+  };
+  for (const [name, text] of Object.entries(badFiles)) write(path.join(screens, name), text);
+
   const bad = scan(app);
-  if (bad.length !== 5) problems.push(`the violating fixture produced ${bad.length} violation(s), want 5`);
-  if (!bad.every((violation) => violation.file.includes("fde2e-desk/src/screens/") && violation.line > 0)) {
-    problems.push("violations lack a fde2e-desk/src/screens path or a line number");
-  }
-  for (const file of ["bad.tsx", "bad-dynamic.ts", "bad-base.tsx", "bad-style.tsx", "bad-hex.ts"]) {
-    fs.rmSync(path.join(screens, file));
-  }
+  const expect = (label, predicate) => {
+    if (!bad.some(predicate)) problems.push(`missing violation: ${label}`);
+  };
+  expect("direct vendor import", (v) => v.file.endsWith("bad-direct.tsx") && v.reason.includes("vendored"));
+  expect("normalized ./ vendor path", (v) => v.file.endsWith("bad-dot.ts") && v.reason.includes("vendored"));
+  expect("normalized ../ vendor path", (v) => v.file.endsWith("bad-dotdot.ts") && v.reason.includes("vendored"));
+  expect("multi-line import", (v) => v.file.endsWith("bad-multiline.tsx") && v.reason.includes("vendored"));
+  expect(".jsx import", (v) => v.file.endsWith("bad.jsx") && v.reason.includes("vendored"));
+  expect("dynamic import", (v) => v.file.endsWith("bad-dynamic.ts") && v.reason.includes("dynamic import"));
+  expect("require", (v) => v.file.endsWith("bad-require.ts") && v.reason.includes("require()"));
+  expect("template dynamic import", (v) => v.file.endsWith("bad-template.ts") && v.reason.includes("dynamic import"));
+  expect("template static specifier", (v) => v.file.endsWith("bad-template-static.ts") && v.reason.includes("template-literal"));
+  expect("nsh/base import", (v) => v.file.endsWith("bad-base.tsx") && v.reason.includes("nsh/base"));
+  expect("named colour class", (v) => v.file.endsWith("bad-style.tsx") && v.reason.includes("bg-black"));
+  expect("arbitrary colour class", (v) => v.file.endsWith("bad-arbitrary.tsx") && v.reason.includes("bg-[red]"));
+  expect("literal hex", (v) => v.file.endsWith("bad-hex.ts") && v.reason.includes("#12ab34"));
+
+  for (const name of Object.keys(badFiles)) fs.rmSync(path.join(screens, name));
   const cleanAgain = scan(app);
   if (cleanAgain.length > 0) problems.push(`the clean twin still reports ${cleanAgain.length} violation(s)`);
 
-  writeBarrel("../../../third_party/nsh-solid-glass/src/sg/ui");
+  writeBarrel("../../../../third_party/nsh-solid-glass/src/sg/ui");
   const drifted = scan(app);
-  if (drifted.length === 0) problems.push("a barrel exporting src/sg/ui instead of src/sg/index produced no violation");
+  if (!drifted.some((v) => v.file.endsWith("src/ui/solid-glass.ts") && v.reason.includes("exactly one export"))) {
+    problems.push("a drifted barrel (src/sg/ui) produced no barrel violation");
+  }
+  write(path.join(ui, "solid-glass.ts"), `export * from "${BARREL_SPECIFIER}";\nexport * from "nsh/base";\n`);
+  const extraExport = scan(app);
+  if (!extraExport.some((v) => v.file.endsWith("src/ui/solid-glass.ts") && v.reason.includes("exactly one export"))) {
+    problems.push("a barrel with an extra nsh/base export produced no barrel violation");
+  }
   writeBarrel(BARREL_SPECIFIER);
 
   fs.rmSync(dir, { recursive: true, force: true });
@@ -251,7 +556,7 @@ function runSelfTest() {
     for (const problem of problems) console.error(`  ${problem}`);
     return 1;
   }
-  console.log("solid-glass-imports: self-test PASS — a second vendor door, a drifted barrel, nsh/base and legacy style tokens are rejected; the barrel and its consumers pass");
+  console.log("solid-glass-imports: self-test PASS — direct/normalized/multiline/.jsx/dynamic/require/template vendor imports, nsh/base, named/arbitrary colours and barrel drift are rejected; the clean twin passes");
   return 0;
 }
 
@@ -302,7 +607,7 @@ function main() {
     console.log(`solid-glass-imports: ${violations.length} violation(s) — the vendored Solid Glass layer has one door: apps/<app>/src/ui/solid-glass.ts`);
     return 1;
   }
-  console.log(`solid-glass-imports: clean — only src/ui/solid-glass.ts imports ${VENDOR_SG}/**, it exports the public index, and no consumer uses nsh/base or legacy local styles`);
+  console.log(`solid-glass-imports: clean — only src/ui/solid-glass.ts reaches ${VENDOR_SG}/**, it is exactly the public index export, and no consumer uses nsh/base or legacy local styles`);
   return failed;
 }
 

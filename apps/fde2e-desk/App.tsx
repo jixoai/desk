@@ -67,6 +67,22 @@ import {
   stepPresentation,
 } from "./src/ui-state";
 
+// NativeShell 自己的控件文案；不传就会落回英文默认值。
+const SHELL_LABELS = {
+  collapseSidebar: "收起侧边栏",
+  expandSidebar: "展开侧边栏",
+  openMenu: "打开菜单",
+  closeMenu: "关闭菜单",
+  light: "浅色",
+  dark: "深色",
+  switchToLight: "切换到浅色外观",
+  switchToDark: "切换到深色外观",
+  more: "更多",
+  moreToolbarActions: "更多工具栏操作",
+  allPages: "所有页面",
+  close: "关闭",
+};
+
 function openUrl(url: string): void {
   void process.run("/usr/bin/open", [url]);
 }
@@ -379,6 +395,9 @@ function App() {
         if (id === "permissions" || id === "service") page.set(id);
       }}
       brand={{ name: "fde2e desk", subtitle: "用浏览器远程控制这台 Mac", glyph: "d" }}
+      labels={SHELL_LABELS}
+      // 没有持久化偏好存储，先跟随系统；不保留一个重启后失效的外观开关。
+      appearanceToggle={false}
       headerMeta={<DeviceBadge />}
       headerActions={<ServiceBadge />}
       contentMaxWidth={760}

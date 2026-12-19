@@ -62,12 +62,29 @@ public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）�
   `jixoai/nsh-solid-glass#79`。
 - coach 浮窗仍是独立的透明、无边框、不抢焦点 `Window.open` 面板；它用 SG
   `Card`/`Button`/`Alert` 组件，但**不套 shell**（shell 假定普通可激活窗口）。
+- `NativeShell` 的控件文案走中文 `labels`；不保留外观 toggle（没有持久化偏好存储），
+  外观跟随系统，避免重启后设置悄悄失效。
 - 门禁：`node scripts/solid-glass-imports.mjs --app apps/fde2e-desk`（带
   `--self-test`）检查唯一入口、禁 `nsh/base` 直连、禁遗留颜色/圆角 token；
   `test/theme-stock-equivalence.test.mjs` 检查主题逐字节等于 stock。
-- 许可：submodule 的 `LICENSE`/`NOTICE` 与 `THIRD_PARTY_NOTICES.md` 随源码树保留；
-  二进制分发时应在签名前把这三份文件放进 `.app/Contents/Resources/licenses/`
-  （当前本地安装脚本不擅自改签名后的 bundle）。
+- 许可：`install-app.sh` 在 `nsh package` 后把 submodule 的 `LICENSE`/`NOTICE` 与
+  `THIRD_PARTY_NOTICES.md`（含 SG MIT 与 DeepLethe theme MIT 全文）写入
+  `.app/Contents/Resources/licenses/`，按原身份、entitlements 与 runtime 选项重签，
+  再 `codesign --verify --deep --strict`；`--package-only` 用于 CI 验证打包与许可、
+  不安装到 `/Applications`。CI 用 ad-hoc 身份验证这条路径；Developer ID 沿用同一
+  脚本（保留 entitlements/runtime），需在签名机上再复核一次。
+
+### NSH runtime baseline
+
+- 本仓库目前**没有** nsh runtime pin：`nsh.lock` 只记录 `ext/fde2e-desk-native`
+  这个 nshm，workflows/scripts 里没有 nsh 版本号。
+- SG `sg-v1.6.0` 的 `INTEGRATION.md` 基线是 **nsh 0.10.1（`b799cb0`）**；本应用的
+  目标/验证版本同此。CI 的 `native` job 用 `native-shell/setup-nsh` 固定
+  `v0.10.1`，跑 `nsh check`/`nsh test`/`nsh build` 与 `install-app.sh --package-only`。
+- 本地 Windows 仅有 nsh 0.10.0（`C:\Users\gaube\AppData\Local\nsh\bin\nsh.exe`），
+  只能作为清晰的**部分诊断**，不能当作 0.10.1 的通过证据；macOS 真机与截图仍需单独走查。
+- 需要在本地固定 0.10.1 时，按 nsh 安装文档用 `NSH_VERSION=v0.10.1` 安装，或使用
+  `native-shell/setup-nsh`。
 
 ## 开发与交付
 
@@ -75,13 +92,17 @@ public layer，pin 在 `sg-v1.6.0`（`third_party/nsh-solid-glass` submodule）�
 git submodule update --init --recursive   # 首次或换机后
 nsh run                 # 本地开发（热更新）
 nsh check               # Rust 编译 + TS 类型检查
+nsh test                # 原生测试（CI native job 也跑）
+nsh build               # 原生打包构建
 pnpm test:native-ui     # 模型/编码/主题/路由/UI 映射 + import gate（仓库根执行）
-scripts/install-app.sh  # 打包 → 安装到 /Applications
+scripts/install-app.sh --package-only  # 打包 + 许可 + 重签验证，不装 /Applications
+scripts/install-app.sh                 # 打包 → 安装到 /Applications
 ```
 
 安装脚本用 `nsh package --target macos --sign <Developer ID>` 打包（本机默认身份
 `Developer ID Application: kai liao (5ZB5F9Q2M9)`，可用 `NSH_SIGN_IDENTITY` 覆盖），
-再替换 `/Applications/fde2e desk.app` 并注册到 LaunchServices。
+写入并校验许可后用同一身份重签，再替换 `/Applications/fde2e desk.app` 并注册到
+LaunchServices。
 
 **关于 notarize**：本机自用可以不做；但实测未公证的 Developer ID 应用在 macOS 26 上
 TCC 行为更不可控（详见 `docs/macos-tcc-diagnosis.md`），对外分发前应补
@@ -161,9 +182,12 @@ codesign -d -r- "/Applications/fde2e desk.app" 2>&1 | tail -1
 - 主窗口改为 SG `NativeShell`（授权 / 服务两页），coach 浮窗改为 SG `Card`/`Button`/`Alert`；
   删除手写 `PrimaryButton`/`SecondaryButton`、emerald/amber 色值与 shadcn class。
 - `theme.solid-glass.json` / `nsh.json` / barrel / import gate / 主题等价测试已落地；
-  `pnpm test:native-ui` 覆盖模型、编码、主题、路由、UI tone 映射与 import gate。
-- **未覆盖**：本次在 Windows 工作区完成，未运行 `nsh check` / `nsh test` / `nsh build`、
-  未做 macOS 实机截图与 TCC 走查；PR 合并前需在 macOS 上补跑并记录证据。
+  `pnpm test:native-ui` 覆盖模型、编码、主题、路由、UI tone 映射、窗口约束与 import gate。
+- **已覆盖**：本机 nsh 0.10.0 在临时副本（去掉 Rust 依赖 + stub native）上跑通
+  `nsh check` / `nsh test` 3/3 / `nsh build`；CI macOS `native` job 用 0.10.1 跑
+  `nsh check/test/build` 与 `install-app.sh --package-only`。
+- **未覆盖**：macOS 实机的标题栏/透明材质、TCC 提示、托盘、coach 浮窗与前后截图；
+  合并前需在 macOS 实机上补跑并记录证据。
 
 ### 必须保留的能力声明
 

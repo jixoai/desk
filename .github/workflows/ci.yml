@@ -38,6 +38,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Native app: one Solid Glass door, stock theme, routing/state and model tests.
       - run: pnpm test:native-ui
+      - name: Validate OpenSpec change
+        if: matrix.os == 'ubuntu-latest'
+        run: npx --yes @fission-ai/openspec@2.2.0 validate desk-ui-solid-glass --strict
       # 依赖包先有 dist 才能被其它包解析（clean checkout 下没有构建产物）
       - run: pnpm typecheck
       - run: pnpm build
@@ -76,3 +79,37 @@ jobs:
       - name: Race test ownership paths (Linux)
         if: runner.os == 'Linux'
         run: go test -race ./internal/bridge ./internal/engine ./internal/cu/service ./internal/cu/remotestate
+
+  native:
+    name: native nsh (macOS)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: apps/fde2e-desk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.10.1
+      - name: Ensure cargo
+        run: |
+          if ! cargo --version >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          cargo --version
+      - name: Show toolchain
+        run: |
+          nsh --version
+          cargo --version
+      - name: nsh check
+        run: nsh check
+      - name: nsh test
+        run: nsh test
+      - name: nsh build
+        run: nsh build -o .nsh/build
+      - name: Package with third-party notices (ad-hoc, no install)
+        run: NSH_SIGN_IDENTITY=adhoc bash scripts/install-app.sh --package-only
