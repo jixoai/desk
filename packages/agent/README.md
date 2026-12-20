@@ -87,6 +87,8 @@ desk doctor
 | `DESK_CU_PORT` | 固定 CU 回环端口（默认 `0` 由系统分配，仅调试/受限环境使用） |
 | `DESK_CU_STATE_DIR` / `DESK_CU_CONFIG_DIR` | 覆盖 CU 的状态 / 配置根目录（agent 与 `desk-cu` 共用） |
 | `SCREEN_RELAY_AUDIO_OUTPUT` | 默认 `auto`；`off` 禁用桌面音频。Windows 无播放设备时 Desk 会自动降级，设置为 `auto` 可强制保留并让引擎报告错误 |
+| `SCREEN_RELAY_FPS` / `SCREEN_RELAY_ENCODER` | 上游引擎帧率与编码器策略；常驻服务安装时保存。已有 engine 需重启后才会采用新值 |
+| `SCREEN_RELAY_BITRATE_MIN` / `SCREEN_RELAY_BITRATE_START` / `SCREEN_RELAY_BITRATE_MAX` | 上游引擎码率范围；常驻服务安装时保存，按实际公网容量设置 |
 | `DEVICES_DEBUG` | 设为任意值时输出 debug 日志（隧道帧、stream 生命周期） |
 | `DESK_STUN_SERVERS` | 逗号分隔的 ICE/STUN 地址；默认使用 Cloudflare 与 Google 公共 STUN，设为空可禁用 |
 | `DESK_TURN_SERVER` | 可选 TURN/TURNS 地址；对称 NAT 或 UDP 受限网络可配置 |

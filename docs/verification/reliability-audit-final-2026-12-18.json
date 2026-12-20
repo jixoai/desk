@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T03:16:26+08:00",
+  "updatedAt": "2026-12-20T03:42:24.608319+00:00",
   "scope": {
     "repository": "desk only",
     "screenRelayForkTouched": false
@@ -11,8 +11,9 @@
   },
   "overall": {
     "strictReliabilityAcceptance": false,
-    "userRequestedNoFurther24hMonitoring": true,
-    "assessment": "Strong sampled evidence indicates stable local runtime. The first uninterrupted topology segment is 0.304 seconds short of 24 hours and a monitoring-side gap follows. User attributed the gap to the monitor agent disconnect and requested no rerun. Criterion 1 is therefore not strictly proven. Do not characterize all original reliability criteria as passed."
+    "userRequestedNoFurther24hMonitoring": false,
+    "assessment": "Previous 24-hour evidence remains incomplete. The user now requests completing the remaining acceptance; a new strict sample window began on 2026-12-20T03:26:03.141Z and remains pending. The current profile is H264 4K20 using VideoToolbox, not the original 4K60 target.",
+    "new24HourMonitoringAuthorized": true
   },
   "firstWindow": {
     "baselineStartedAt": "2026-12-17T10:30:11.159Z",
@@ -152,14 +153,14 @@
     "passed": true
   },
   "remainingEvidenceGaps": [
-    "public TURN stability at the original 4K60 / 8Mbps profile",
-    "long-duration public TURN video stability",
-    "Safari automation",
-    "Windows Chrome without hardware decode",
-    "M6 hardware AV1 encoding",
-    "real screen-relay 4K HEVC/AV1 control chain"
+    "original 4K60/8Mbps public profile with sustained hardware encoding",
+    "strict 24-hour runtime acceptance for the current package (new observation pending)",
+    "Safari new-session automation after system-level authorization",
+    "Windows Chrome without hardware decode via a reachable Rex endpoint",
+    "real screen-relay 4K HEVC/AV1 lanes from a supported reproducible engine source",
+    "hardware AV1 encoder on a host that actually exposes one"
   ],
-  "decision": "Two short public TURN media tests at 4K30 with a 3Mbps cap had zero stalled samples; the repeat completed browser teardown and passed. The original 4K60/8Mbps profile still had stalled samples. No further 24-hour monitoring was performed after the user requested stopping; overall strict reliability acceptance remains not passed.",
+  "decision": "The 4K20 VideoToolbox profile passed short public Linux Chrome and local macOS Chrome media checks. Original 4K60 and real HEVC/AV1 engine delivery are still unproven. New strict 24-hour monitoring is authorized and running; overall acceptance remains not passed until final evidence exists.",
   "postDeploymentPublicBrowser": {
     "path": "docs/verification/desk-public-rtc-postdeploy-2026-12-20.json",
     "browser": "Chrome for Testing 159 on Linux x86_64",
@@ -186,5 +187,27 @@
     "stalledSamples": 10,
     "profile": "4K60 / 8Mbps start",
     "passed": false
+  },
+  "currentRuntimeWindow": {
+    "path": "docs/verification/desk-strict-soak-active-2026-12-20.json",
+    "runtimeDirectory": "/tmp/desk-strict-24h-20261220",
+    "startedAt": "2026-12-20T03:26:03.141Z",
+    "earliestFinishAt": "2026-12-21T03:26:03.141Z",
+    "state": "running",
+    "passed": false
+  },
+  "currentHardwareBaseline": {
+    "path": "docs/verification/desk-public-rtc-4k20-2026-12-20.json",
+    "macosChrome": "docs/verification/desk-macos-chrome-4k20-2026-12-20.json",
+    "fps": 20,
+    "resolution": [
+      "3840x2160"
+    ],
+    "encoder": "videotoolbox",
+    "hardware": true,
+    "publicSamples": 19,
+    "publicStalledSamples": 0,
+    "macosSamples": 34,
+    "macosStalledSamples": 0
   }
 }

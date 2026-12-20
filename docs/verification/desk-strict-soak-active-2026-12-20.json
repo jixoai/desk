@@ -1,0 +1,41 @@
+{
+  "checkedAt": "2026-12-20T03:43:20.149564+00:00",
+  "state": "running",
+  "passed": false,
+  "scope": "one installed desk agent, one bridge, engine process health, logs and reported hardware encoder continuity; 4K20 H264",
+  "requestedDurationSeconds": 86400,
+  "firstSampleAt": "2026-12-20T03:26:03.141Z",
+  "earliestCompletionAt": "2026-12-21T03:26:03.141Z",
+  "package": {
+    "tarball": "/tmp/desk-acceptance-candidate-20261220/fde2e-desk-0.1.1.tgz",
+    "sha256": "b8cce64b9cac2bf8f12f24bf414ece9760bf7a96b159a1bdc9de4223446b7561",
+    "buildCommit": "9bf3ebf",
+    "version": "0.1.1"
+  },
+  "profile": {
+    "resolution": "3840x2160",
+    "fps": 20,
+    "encoder": "videotoolbox",
+    "hardware": true
+  },
+  "runtimeDirectory": "/tmp/desk-strict-24h-20261220",
+  "files": {
+    "baseline": "soak-baseline.json",
+    "samples": "runtime.jsonl",
+    "liveStatus": "status.json",
+    "finalVerification": "verification.json"
+  },
+  "limitations": [
+    "This file is a start snapshot, not the final 24-hour result.",
+    "The first real production samples are H.264 at 20fps, not 4K60 or HEVC.",
+    "Topology and logs alone do not establish 24-hour public video delivery."
+  ],
+  "lastObserved": {
+    "sampledSeconds": 1033.246,
+    "samples": 203,
+    "issues": 0,
+    "hardwareSamples": 203,
+    "lastSampleAt": "2026-12-20T03:43:16.387Z",
+    "logIssues": 0
+  }
+}
