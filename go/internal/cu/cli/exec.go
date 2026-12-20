@@ -520,7 +520,11 @@ func (s *execSession) observeCapture(fields map[string]json.RawMessage, stdout i
 			"skipped_providers",
 		} {
 			if value, exists := semantic[key]; exists {
-				detailSemantic[key] = value
+				// Additive arrays/payloads can carry copies of provider
+				// elements. Deep-copy them through the same sensitive-value
+				// masking as detail.elements so raw values never bypass the
+				// adapter's redaction boundary.
+				detailSemantic[key] = maskAdditiveValue(value)
 			}
 		}
 		detail["semantic"] = detailSemantic
@@ -784,13 +788,56 @@ func semanticElements(semantic map[string]any) []map[string]any {
 }
 
 func maskedValue(element map[string]any) any {
-	states, _ := element["states"].([]any)
-	for _, state := range states {
-		if stringFieldValue(state) == "sensitive" {
-			return nil
-		}
+	if sensitiveElement(element) {
+		return nil
 	}
 	return element["value"]
+}
+
+func sensitiveElement(element map[string]any) bool {
+	switch states := element["states"].(type) {
+	case []any:
+		for _, state := range states {
+			if stringFieldValue(state) == "sensitive" {
+				return true
+			}
+		}
+	case []string:
+		for _, state := range states {
+			if state == "sensitive" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// maskAdditiveValue returns a deep copy of additive semantic data with every
+// sensitive element value masked, matching detail.elements/maskedValue. It
+// walks maps and arrays so provider_payloads (including nested element lists),
+// all_elements, roots and focuses all obey the same redaction rule.
+func maskAdditiveValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		copied := make(map[string]any, len(typed))
+		for key, item := range typed {
+			copied[key] = maskAdditiveValue(item)
+		}
+		if sensitiveElement(typed) {
+			if _, hasValue := typed["value"]; hasValue {
+				copied["value"] = nil
+			}
+		}
+		return copied
+	case []any:
+		copied := make([]any, len(typed))
+		for index, item := range typed {
+			copied[index] = maskAdditiveValue(item)
+		}
+		return copied
+	default:
+		return value
+	}
 }
 
 func captureFromObservation(payload map[string]any, mode string, image map[string]any, elements []map[string]any) map[string]any {

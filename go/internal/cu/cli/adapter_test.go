@@ -553,6 +553,20 @@ func TestObserveCaptureComposedSemanticPreservesAttribution(t *testing.T) {
 	if len(allElements) != 2 {
 		t.Fatalf("detail.semantic.all_elements = %+v", allElements)
 	}
+	for index, raw := range allElements {
+		element, _ := raw.(map[string]any)
+		wantSource, wantRef := "uia", "snap-mixed:uia:e1"
+		if index == 1 {
+			wantSource, wantRef = "cdp", "snap-mixed:cdp:e1"
+		}
+		if element["source"] != wantSource || element["ref"] != wantRef {
+			t.Fatalf("detail.semantic.all_elements[%d] = %+v", index, element)
+		}
+	}
+	allLimitations, _ := semantic["all_limitations"].([]any)
+	if len(allLimitations) != 2 || allLimitations[0] != "file_dialog" || allLimitations[1] != "password_values_masked" {
+		t.Fatalf("detail.semantic.all_limitations = %+v", allLimitations)
+	}
 	roots, _ := semantic["roots"].([]any)
 	if len(roots) != 2 {
 		t.Fatalf("detail.semantic.roots = %+v", roots)
@@ -566,6 +580,16 @@ func TestObserveCaptureComposedSemanticPreservesAttribution(t *testing.T) {
 	focuses, _ := semantic["focuses"].([]any)
 	if len(focuses) != 2 {
 		t.Fatalf("detail.semantic.focuses = %+v", focuses)
+	}
+	for index, raw := range focuses {
+		focus, _ := raw.(map[string]any)
+		wantSource, wantRef := "uia", "snap-mixed:uia:e1"
+		if index == 1 {
+			wantSource, wantRef = "cdp", "snap-mixed:cdp:e1"
+		}
+		if focus["source"] != wantSource || focus["ref"] != wantRef {
+			t.Fatalf("detail.semantic.focuses[%d] = %+v", index, focus)
+		}
 	}
 	elements, _ := detail["elements"].([]any)
 	if len(elements) != 1 {
@@ -631,6 +655,171 @@ func TestObserveCaptureComposedSemanticAggregateTruncation(t *testing.T) {
 	capture, _ := reply["capture"].(map[string]any)
 	if capture["complete"] != true || capture["truncated"] != false || capture["nodes_observed"] != float64(2) || capture["n_elements"] != float64(1) {
 		t.Fatalf("v1 capture view = %+v", capture)
+	}
+}
+
+func TestObserveCaptureComposedSemanticSkippedProviders(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = map[string]any{
+		"ok": true, "snapshot_id": "snap-mixed-skip", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  map[string]any{"mode": "none", "width": 0, "height": 0},
+		"semantic": map[string]any{
+			"provider": "uia", "generation": "uia_g1", "complete": true, "truncated": false, "nodes_observed": 2,
+			"elements": []any{
+				map[string]any{"ref": "snap-mixed-skip:uia:e1", "role": "Edit", "name": "Input", "states": []any{"enabled"}},
+			},
+			"composed":  true,
+			"providers": []any{"uia"},
+			"provider_payloads": map[string]any{
+				"uia": map[string]any{"provider": "uia", "complete": true, "truncated": false, "nodes_observed": 2},
+			},
+			"all_elements": []any{
+				map[string]any{"ref": "snap-mixed-skip:uia:e1", "role": "Edit", "name": "Input", "source": "uia"},
+			},
+			"skipped_providers":    []any{"cdp"},
+			"total_nodes_observed": 2,
+			"all_complete":         false,
+			"any_truncated":        true,
+		},
+	}
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "ax", "task_id": "task-mixed-skip"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%s", code, stdout)
+	}
+	reply := decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	semantic, _ := detail["semantic"].(map[string]any)
+	skipped, _ := semantic["skipped_providers"].([]any)
+	if len(skipped) != 1 || skipped[0] != "cdp" {
+		t.Fatalf("detail.semantic.skipped_providers = %+v", skipped)
+	}
+	if semantic["any_truncated"] != true || semantic["all_complete"] != false {
+		t.Fatalf("skip truncation attribution = %+v", semantic)
+	}
+	providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+	if providerPayloads["cdp"] != nil {
+		t.Fatalf("skipped provider must not have a payload: %+v", providerPayloads)
+	}
+}
+
+func TestObserveCaptureComposedSemanticMasksSensitiveAdditiveValues(t *testing.T) {
+	desk, server := startFakeDesk(t)
+	setAdapterEnv(t, server.URL, desk.token)
+	desk.observe = map[string]any{
+		"ok": true, "snapshot_id": "snap-mixed-mask", "snapshot_version": 1,
+		"target": map[string]any{"window_id": 7},
+		"frame":  map[string]any{"mode": "none", "width": 0, "height": 0},
+		"semantic": map[string]any{
+			"provider": "uia", "generation": "uia_g1", "complete": true, "truncated": false, "nodes_observed": 2,
+			"elements": []any{
+				map[string]any{"ref": "snap-mixed-mask:uia:e1", "role": "Edit", "name": "Password", "value": "raw-v1-secret", "states": []any{"enabled", "sensitive"}},
+				map[string]any{"ref": "snap-mixed-mask:uia:e2", "role": "Edit", "name": "Note", "value": "visible-v1", "states": []any{"enabled"}},
+			},
+			"composed":  true,
+			"providers": []any{"uia", "cdp"},
+			"provider_payloads": map[string]any{
+				"uia": map[string]any{
+					"provider": "uia", "complete": true, "truncated": false, "nodes_observed": 2,
+					"elements": []any{
+						map[string]any{"ref": "snap-mixed-mask:uia:e1", "value": "raw-uia-secret", "states": []any{"enabled", "sensitive"}},
+						map[string]any{"ref": "snap-mixed-mask:uia:e2", "value": "visible-uia", "states": []any{"enabled"}},
+					},
+				},
+				"cdp": map[string]any{
+					"provider": "cdp", "complete": true, "truncated": false, "nodes_observed": 2,
+					"elements": []any{
+						map[string]any{"ref": "snap-mixed-mask:cdp:e1", "value": "raw-cdp-secret", "states": []any{"enabled", "sensitive"}},
+						map[string]any{"ref": "snap-mixed-mask:cdp:e2", "value": "visible-cdp", "states": []any{"enabled"}},
+					},
+				},
+			},
+			"all_elements": []any{
+				map[string]any{"source": "uia", "ref": "snap-mixed-mask:uia:e1", "value": "raw-all-uia-secret", "states": []any{"enabled", "sensitive"}},
+				map[string]any{"source": "uia", "ref": "snap-mixed-mask:uia:e2", "value": "visible-all-uia", "states": []any{"enabled"}},
+				map[string]any{"source": "cdp", "ref": "snap-mixed-mask:cdp:e1", "value": "raw-all-cdp-secret", "states": []any{"sensitive"}},
+			},
+			"roots": []any{
+				map[string]any{"source": "uia", "ref": "snap-mixed-mask:uia:e0", "role": "window"},
+			},
+			"focuses": []any{
+				map[string]any{"source": "uia", "ref": "snap-mixed-mask:uia:e1"},
+			},
+			"all_limitations":      []any{"password_values_masked"},
+			"total_nodes_observed": 4,
+			"all_complete":         true,
+			"any_truncated":        false,
+		},
+	}
+	command := commandJSON(t, map[string]any{"name": "observe.capture", "mode": "ax", "task_id": "task-mixed-mask"})
+	code, stdout, _ := runCLIStdin(t, command, "exec", "-")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%s", code, stdout)
+	}
+	for _, secret := range []string{
+		"raw-v1-secret", "raw-uia-secret", "raw-cdp-secret", "raw-all-uia-secret", "raw-all-cdp-secret",
+	} {
+		if strings.Contains(stdout, secret) {
+			t.Fatalf("raw sensitive value %q leaked: %s", secret, stdout)
+		}
+	}
+	reply := decodeJSON(t, stdout)
+	detail, _ := reply["detail"].(map[string]any)
+	elements, _ := detail["elements"].([]any)
+	if len(elements) != 2 {
+		t.Fatalf("detail.elements = %+v", elements)
+	}
+	firstElement, _ := elements[0].(map[string]any)
+	if firstElement["value"] != nil {
+		t.Fatalf("v1 sensitive value must be masked: %+v", firstElement)
+	}
+	secondElement, _ := elements[1].(map[string]any)
+	if secondElement["value"] != "visible-v1" {
+		t.Fatalf("v1 non-sensitive value must be preserved: %+v", secondElement)
+	}
+
+	semantic, _ := detail["semantic"].(map[string]any)
+	allElements, _ := semantic["all_elements"].([]any)
+	if len(allElements) != 3 {
+		t.Fatalf("detail.semantic.all_elements = %+v", allElements)
+	}
+	allFirst, _ := allElements[0].(map[string]any)
+	if allFirst["source"] != "uia" || allFirst["value"] != nil {
+		t.Fatalf("all_elements[0] must be masked with source kept: %+v", allFirst)
+	}
+	allSecond, _ := allElements[1].(map[string]any)
+	if allSecond["value"] != "visible-all-uia" {
+		t.Fatalf("all_elements[1] non-sensitive value must be preserved: %+v", allSecond)
+	}
+	allThird, _ := allElements[2].(map[string]any)
+	if allThird["source"] != "cdp" || allThird["value"] != nil {
+		t.Fatalf("all_elements[2] must be masked with source kept: %+v", allThird)
+	}
+
+	providerPayloads, _ := semantic["provider_payloads"].(map[string]any)
+	for _, expected := range []struct {
+		provider     string
+		visibleValue string
+		visibleRef   string
+	}{
+		{"uia", "visible-uia", "snap-mixed-mask:uia:e2"},
+		{"cdp", "visible-cdp", "snap-mixed-mask:cdp:e2"},
+	} {
+		payload, _ := providerPayloads[expected.provider].(map[string]any)
+		payloadElements, _ := payload["elements"].([]any)
+		if len(payloadElements) != 2 {
+			t.Fatalf("provider_payloads[%s].elements = %+v", expected.provider, payloadElements)
+		}
+		sensitive, _ := payloadElements[0].(map[string]any)
+		if sensitive["value"] != nil {
+			t.Fatalf("provider_payloads[%s] sensitive value must be masked: %+v", expected.provider, sensitive)
+		}
+		visible, _ := payloadElements[1].(map[string]any)
+		if visible["ref"] != expected.visibleRef || visible["value"] != expected.visibleValue {
+			t.Fatalf("provider_payloads[%s] non-sensitive value must be preserved: %+v", expected.provider, visible)
+		}
 	}
 }
 
