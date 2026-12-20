@@ -98,7 +98,7 @@
 - 单 Provider 仍是 `<snapshot_id>:`（不改变既有契约/测试）。
 - ref 只在 `snapshot_id` 生命周期内有效；跨快照使用返回 `410 stale_snapshot`（`details.reason="stale_ref"`）。
 - v1 `elements` 只含首个贡献者的 ref；其余 Provider 的 ref 在 `provider_payloads` 与 `all_elements` 中。`act` 仍接受所有贡献 Provider 的 snapshot-scoped ref（按存储的 contributor parts 校验），并按 ref 归属选择对应语义动作后端。
-- `act` 的 ref 会归属到具体 Provider：`uia` ref 使用 `uia_pattern`，`cdp` ref 使用 `cdp`；动作/后端无法表达时返回 `400 unsupported_capability`，`details.provider` 为 `cdp` 或 `uia`。显式 backend 请求同样优先按 ref 归属报错。若显式 backend 与 ref Provider 匹配但不在 `act` 链内，返回 `403 backend_not_allowed`（`details.backend` 与 `details.provider` 均标明）。实现与 Profile 回退规则见 `docs/cu-action-backends.md`。
+- `act` 的 ref 会归属到具体 Provider：`uia` ref 使用 `uia_pattern`，`cdp` ref 使用 `cdp`；动作/后端无法表达时返回 `400 unsupported_capability`，`details.provider` 为 `cdp` 或 `uia`。显式 backend 请求同样优先按 ref 归属报错：若显式 backend 与 ref Provider 匹配但不在 pinned Profile 的 `act` 链内，返回 `403 backend_not_allowed`（`details.backend` 与 `details.provider` 均标明），**不是** `400`；只有 requested backend 与 ref Provider 不匹配或动作/后端无法表达才是 `400 unsupported_capability`。实现与 Profile 回退规则见 `docs/cu-action-backends.md`。
 - 合并时对 ref 做去重；正常情况下命名空间保证唯一。若出现冲突，后续元素被丢弃并置 additive `any_truncated=true`/`all_complete=false`，不会把两个 Provider 的节点静默合并。
 
 ### 2.5 部分失败（无 fallback 猜测）
@@ -114,12 +114,13 @@
 - 整个 `observe` 响应上限 8 MiB。超限时按声明顺序的**最后一个贡献 Provider**开始裁剪（元素 → frames/tabs → scroll/focus → limitations），再裁剪前一个；仍超限则丢弃整个 `semantic` 并从 `observers` 移除全部语义 Provider。绝不返回截断的 JSON 或部分帧。
 - 快照 store 仍保留最多 64 MiB 语义载荷，超出按最旧快照逐出；被逐出的 `snapshot_id` 在 `act` 中返回 `410 stale_snapshot`（`details.reason="snapshot_expired"`）。
 - 单字段文本仍在 Provider 内截断到 512 字符；组合层不放大文本。
-- 截断/完整性标志：v1 `complete`/`truncated` 严格属于首个成功 contributor；当只有后续 contributor 被裁剪时，v1 字段保持不变，响应级聚合由 additive `all_complete=false`/`any_truncated=true` 表达。混合链消费者 MUST 用 `any_truncated`/`all_complete` 判断整体完整性；单 Provider 继续使用 v1 `complete`/`truncated`。这是在不改冻结契约字段形状前提下对契约 `complete=false`/`truncated=true` 的 additive 聚合口径，不伪造首个 contributor 的字段。
+- 截断/完整性标志：v1 `complete`/`truncated` 严格属于首个成功 contributor；当只有后续 contributor 被裁剪时，v1 字段保持不变，响应级聚合由 additive `all_complete=false`/`any_truncated=true` 表达。混合链消费者 MUST 用 `any_truncated`/`all_complete` 判断整体完整性；单 Provider 继续使用 v1 `complete`/`truncated`。与冻结契约 `docs/cu-contract.md` §10（`semantic.max_nodes` 上限 5000；响应体上限 8 MiB；超限截断并置 `complete=false`/`truncated=true`）的关系：单 Provider 响应逐字保持该 v1 语义；多 Provider 组合不修改契约字段形状，v1 `complete`/`truncated` 仍逐字等于首个成功 contributor，整体截断改由 additive `all_complete=false`/`any_truncated=true` 聚合表达，消费者不得用 additive 字段改写/反推 v1 字段，也不得只看 v1 字段判断组合响应的整体完整性。
 
 ### 2.7 CLI adapter 行为
 
-- `computer-adapter/0.1` 的 `observe.capture` 继续按冻结契约的 `semantic.elements` 编号（v1 首个 contributor），`detail.elements` 与 `capture.complete`/`truncated`/`nodes_observed`/`n_elements` 三者一致，不会把后续 contributor 的元素混入 SoM/索引基。
-- additive 数据完整放在 `detail.semantic`：`composed`、`providers`、`provider_payloads`、`all_elements`、`roots`、`focuses`、`all_limitations`、`provider_limitations`、`generations`、`total_nodes_observed`、`all_complete`、`any_truncated`、`unavailable_providers`、`skipped_providers`。混合链整体完整性看 `detail.semantic.any_truncated`/`all_complete`，元素来源看 `detail.semantic.all_elements[].source`。
+- `computer-adapter/0.1` 的 `observe.capture` 继续按冻结契约的 `semantic.elements` 编号（v1 首个 contributor），`detail.elements` 与 `capture.complete`/`truncated`/`nodes_observed`/`n_elements` 四项字段口径一致，不会把后续 contributor 的元素混入 SoM/索引基。
+- additive 数据完整放在 `detail.semantic`：`composed`、`providers`、`provider_payloads`、`all_elements`、`roots`、`focuses`、`all_limitations`、`provider_limitations`、`generations`、`total_nodes_observed`、`all_complete`、`any_truncated`、`unavailable_providers`、`skipped_providers`。混合链整体完整性看 `detail.semantic.any_truncated`/`all_complete`，元素来源看 `detail.semantic.all_elements[].source` 与 `focuses[].source`。
+- 敏感值遮蔽：adapter 把 Desk payload 的 additive 字段（`all_elements`、`provider_payloads`、`roots`、`focuses` 等）深拷贝进 `detail.semantic` 时递归套用与 `detail.elements` 相同的规则——`states` 含 `sensitive` 的元素其 `value` 置 `null`，非敏感值保持原样；不会因 additive 字段绕过遮蔽边界。
 
 ## 3. 快照失效与重锚定
 
@@ -149,7 +150,7 @@
 11. 输入所有权与目标窗口：用户接管 `409 user_takeover`；窗口关闭 `410 window_closed`；几何变化 `410 geometry_changed`；前台条件不满足 `409 input_denied`。
 12. 注入、释放、before/after 与验证。
 
-因此实际优先级是：请求/动作 `400` → 停止/接管 `409` → 快照过期/版本 `410` → generation `410` → provider 可用性 `503` → **profile `409`** → **stale_ref `410`** → backend routing。generation/几何/TTL 失效都在注入前返回 `410`，不会点击旧坐标。
+因此实际优先级是：请求/动作 `400` → 幂等登记/冲突 `409`（进行中 `409`、store 不可用 `503`；`beginMutation` 在触碰输入前登记，重放直接返回已存回执）→ 停止/接管 `409` → 快照过期/版本 `410` → generation `410` → provider 可用性 `503` → **profile `409`** → **stale_ref `410`** → backend routing。generation/几何/TTL 失效都在注入前返回 `410`，不会点击旧坐标。
 
 ### 3.3 generation 复查规则
 
@@ -185,4 +186,4 @@
 - 窗口几何变化、TTL 过期 → `410` 零输入；重观察不使旧快照失效（TTL 内仍可 act），旧 ref 在新 snapshot 中 → `410 stale_ref`。
 - default/微信/未匹配/`semantic=none` 对 CDP/UIA 的 observe 与 act 均零调用；只声明一个 Provider 时另一个零调用。
 - 组合响应的 8 MiB 裁剪（含 full drop）与 64 MiB 语义内存预算。
-- CLI adapter 严格 v1：`detail.elements`/`capture.complete`/`truncated`/`nodes_observed` 使用 v1 首 contributor 且相互一致；`detail.semantic` 保留完整 additive surface（含第二家截断、partial failure、`source` 归属）。
+- CLI adapter 严格 v1：`detail.elements`/`capture.complete`/`truncated`/`nodes_observed` 使用 v1 首 contributor 且相互一致；`detail.semantic` 保留完整 additive surface（含第二家截断、partial failure、`all_elements[].source`/`focuses[].source`/`all_limitations`/`skipped_providers` 断言）；additive 字段（`all_elements`、`provider_payloads` 等）递归遮蔽 `sensitive` 元素原始值，输出不泄漏 raw value。
