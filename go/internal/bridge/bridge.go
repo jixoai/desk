@@ -738,6 +738,9 @@ type advertisedLane struct {
 	Codec    videoCodec `json:"-"`
 	Name     string     `json:"codec"`
 	Hardware bool       `json:"hardware"`
+	Forced   bool       `json:"forced"`
+	Encoder  string     `json:"encoder,omitempty"`
+	State    string     `json:"state,omitempty"`
 	// Encoding reports whether this lane produced frames since the previous sample. It is false
 	// while the screen is static even if a viewer is connected.
 	Encoding bool `json:"encoding"`
@@ -767,14 +770,25 @@ func laneInUse(encoding bool, subscribers *uint64) bool {
 func (s *Server) advertisedLanes() []advertisedLane {
 	codecs := s.advertisedCodecs()
 	hardware := make(map[videoCodec]bool, len(codecs))
+	encoders := make(map[videoCodec]string, len(codecs))
+	states := make(map[videoCodec]string, len(codecs))
 	encoded := make(map[videoCodec]uint64, len(codecs))
 	subscribers := make(map[videoCodec]uint64, len(codecs))
 	var subscribersKnown bool
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token()); err == nil {
+		// Upstream 0.2.0 has one H.264 stream and reports its encoder at the
+		// top level. A missing lanes array must not turn actual hardware into software.
+		if len(capabilities.Lanes) == 0 {
+			hardware[codecH264] = capabilities.HardwareEncoder
+			encoders[codecH264] = capabilities.Encoder
+			states[codecH264] = capabilities.EncoderState
+		}
 		for _, lane := range capabilities.Lanes {
 			hardware[videoCodec(lane.Codec)] = lane.Hardware
+			encoders[videoCodec(lane.Codec)] = lane.Encoder
+			states[videoCodec(lane.Codec)] = lane.State
 			encoded[videoCodec(lane.Codec)] = lane.Encoded
 			if lane.Subscribers != nil {
 				subscribersKnown = true
@@ -789,7 +803,10 @@ func (s *Server) advertisedLanes() []advertisedLane {
 		lane := advertisedLane{
 			Codec:    codec,
 			Name:     string(codec),
-			Hardware: hardware[codec] || s.forcesCodec(codec),
+			Hardware: hardware[codec],
+			Forced:   s.forcesCodec(codec),
+			Encoder:  encoders[codec],
+			State:    states[codec],
 			Encoding: writing[codec],
 		}
 		if subscribersKnown {

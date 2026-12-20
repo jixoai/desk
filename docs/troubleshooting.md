@@ -177,15 +177,23 @@ desk down && desk up -d                 # 或在应用里「停止服务」再�
 switching to x264`**
 
 → 硬编路径存在，但当前「分辨率 × 帧率」超预算（4K 下单帧 >16.6ms），watchdog 永久回落软编。
-本机 3840×2160 实测：60fps、45fps 都不达标，**30fps 稳定**（引擎 CPU 约 7%，软编 60fps 约 30~40%）。
-没有中间档：要硬编就降到 30fps，要 60fps 就接受软编。
+帧率阈值取决于机器、内容与编码器。当前 M2 的 4K H.264 基准约 26.6fps，30fps 也观察到
+`24 of the last 30 frames` 超预算并回退 x264；不能把 30fps 当作所有主机的硬编保证。
+本机降到 20fps 后，`/capabilities` 返回 `hardware_encoder:true`、`encoder_state:hardware_active`，
+公网短测约 20fps、零停帧。需要同时核对这些字段和 viewer trace，启动日志中的 videotoolbox 仅代表初始选择。
 
 ```bash
-SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
+SCREEN_RELAY_FPS=20 desk up -d
 ```
 
-注意：desk 用哪个 node 启动，就要把 screen-relay 装进那个 node 的全局目录。
-本机 launcher 钉的是 `~/.vite-plus/js_runtime/node/26.13.1`，所以要用它的 npm 安装。
+已运行的引擎会继续使用原 profile，修改环境后应先停止旧会话再启动；常驻服务的环境需要通过
+`desk service install` 保存。它现在也保存 `SCREEN_RELAY_FPS`、`SCREEN_RELAY_ENCODER` 和
+`SCREEN_RELAY_BITRATE_MIN/START/MAX`。不要通过强制编码器选项把不达标的 4K60 标成已通过。
+
+公网停帧还可能来自带宽与突发排队：本机原 8Mbps 配置有 RTT 超过 1 秒及停帧，
+2Mbps 起始/3Mbps 上限的 4K20、4K30 短测均无停帧。这是缓解配置，未实现自动带宽控制，也不证明原配置稳定。
+
+注意：desk 用哪个 Node 启动，就把 screen-relay 装进同一 Node 的全局目录。实际 Node 路径以安装脚本输出为准。
 
 
 ## 12. WebRTC 重启、连接管理与延迟 trace

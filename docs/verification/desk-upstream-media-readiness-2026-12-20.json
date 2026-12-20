@@ -1,0 +1,51 @@
+{
+  "checkedAt": "2026-12-20T02:53:11.576357+00:00",
+  "source": "npm screen-relay@0.2.0",
+  "localForkUsed": false,
+  "registryVersion": "0.2.0",
+  "sourceFilesSha256": {
+    "package.json": "f3af2c7965ac294b12c04687f35ff2e2637946b8f90a231c61d9e7ea8f14a76b",
+    "src/engine/server/config.cpp": "65d433320e270ccd0fb6c1f8ebd60581da72f7b114da293c433fb19b74567ed2",
+    "src/engine/core/encoder.cpp": "35017e48cf0a3362cb495c8314ad44a6baac9bff15951581adf8e37dbbfb2dc4",
+    "src/engine/backends/macos/vt_encoder.mm": "f24321efe42f0405de7e2e3c2fd0d3d196d2fbd074b3f45bfa838f1ac2eabb7d"
+  },
+  "productionEngine": {
+    "supportsCodecOption": false,
+    "codec": "h264",
+    "hevcLane": false,
+    "av1Lane": false
+  },
+  "host": {
+    "model": "Mac mini Mac14,3",
+    "chip": "Apple M2",
+    "os": "macOS 27.2.1"
+  },
+  "hardwareEncoderBenchmark": {
+    "resolution": "3840x2160",
+    "content": "high entropy, rotating planes",
+    "configuredBitrateBps": 40000000,
+    "inflightWindow": 4,
+    "frames": 120,
+    "hevc": {
+      "throughputFps": 82.1,
+      "callbackLatencyP95Ms": 49.24,
+      "callbackLatencyMaxMs": 64.52
+    },
+    "h264": {
+      "throughputFps": 26.6,
+      "callbackLatencyP95Ms": 165.34,
+      "callbackLatencyMaxMs": 367.29
+    },
+    "limits": [
+      "Queued callback latency includes up to four in-flight frames and is not the per-frame throughput service time.",
+      "The encoder-only benchmark is not a 4K60 real desktop browser or 8Mbps network acceptance.",
+      "The benchmark does not enable an HEVC lane in screen-relay."
+    ]
+  },
+  "blocked": [
+    "Real HEVC/AV1 engine lanes are absent from the supported npm dependency.",
+    "No AV1 hardware encoder was returned by VideoToolbox on this M2.",
+    "The stored Windows Rex SSH endpoint refused authentication; the user reports another Rex connection is available and its address is pending.",
+    "Safari remote automation menu enabled by user, but SafariDriver new-session timed out. System-level safaridriver --enable requests administrator authentication."
+  ]
+}

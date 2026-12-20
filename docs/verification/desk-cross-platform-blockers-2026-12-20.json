@@ -1,0 +1,22 @@
+{
+  "checkedAt": "2026-12-20T03:44:09.325639+00:00",
+  "safari": {
+    "version": "27.2",
+    "driverReady": true,
+    "userEnabledRemoteAutomationMenu": true,
+    "sessionCreated": false,
+    "error": "session not created: request creation of a new automation session timed out after approximately 30 seconds",
+    "systemEnable": "safaridriver --enable requested local administrator authentication; no password was supplied",
+    "testHarness": ".agents/e2e/desk-webdriver-rtc.mjs"
+  },
+  "windows": {
+    "configuredRexHost": "BFS-windows",
+    "configuredEndpoint": "ssh://kingsword09@192.168.31.142",
+    "connectionPassed": false,
+    "error": "SSH authentication refused",
+    "userReportsAlternativeRexConnection": true,
+    "alternativeEndpointPending": true,
+    "target": "Chrome with accelerated video decode disabled; actual decoder implementation still needs verification"
+  },
+  "passed": false
+}

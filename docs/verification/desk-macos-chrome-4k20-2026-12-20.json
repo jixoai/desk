@@ -1,0 +1,129 @@
+{
+  "startedAt": "2026-12-20T03:27:49.357Z",
+  "endedAt": "2026-12-20T03:28:25.285Z",
+  "authRedirectPath": "/__rtc/viewer",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "traceSummary": {
+    "pairs": [
+      "host->host"
+    ],
+    "sampleCount": 34,
+    "liveSamples": 34,
+    "stalledSamples": 0,
+    "staleSamples": 0,
+    "maxConsecutiveStaleSamples": 0,
+    "resolutions": [
+      "3840x2160"
+    ],
+    "fps": {
+      "count": 33,
+      "p50": 19.99400179803051,
+      "p95": 20.181634712411704,
+      "max": 20.189783968825598
+    },
+    "hostFps": {
+      "count": 33,
+      "p50": 19.90842126172143,
+      "p95": 20.853912852050055,
+      "max": 22.284122562674096
+    },
+    "bridgeFps": {
+      "count": 33,
+      "p50": 19.97203914567223,
+      "p95": 20.99370189043393,
+      "max": 21.014710295703903
+    },
+    "rttMs": {
+      "count": 34,
+      "p50": 1,
+      "p95": 4,
+      "max": 4
+    },
+    "jitterMs": {
+      "count": 34,
+      "p50": 3,
+      "p95": 6,
+      "max": 9
+    },
+    "jitterBufferMs": {
+      "count": 33,
+      "p50": 10.986049999999992,
+      "p95": 15.10969999999998,
+      "max": 16.488699999999977
+    },
+    "decodeMs": {
+      "count": 33,
+      "p50": 3.688499999999995,
+      "p95": 4.069649999999999,
+      "max": 4.468947368421053
+    },
+    "mbps": {
+      "count": 33,
+      "p50": 0.06830607712333077,
+      "p95": 0.6093961352510778,
+      "max": 4.118209907012302
+    },
+    "hostFrameGapMsMax": {
+      "count": 34,
+      "p50": 60.236,
+      "p95": 130.848,
+      "max": 398.127
+    },
+    "captureFrameIntervalMsMax": {
+      "count": 34,
+      "p50": 52.24,
+      "p95": 110.993,
+      "max": 460.676
+    },
+    "bridgeWriteMsMax": {
+      "count": 34,
+      "p50": 0.835,
+      "p95": 6.645,
+      "max": 61.336
+    },
+    "engineSenderQueueMs": {
+      "count": 34,
+      "p50": 0,
+      "p95": 0,
+      "max": 1.706
+    },
+    "engineAckRttMs": {
+      "count": 34,
+      "p50": 0.690895,
+      "p95": 2.358733,
+      "max": 11.474531
+    },
+    "engineOldestFrameMs": {
+      "count": 34,
+      "p50": 0,
+      "p95": 0,
+      "max": 34.13
+    },
+    "engineTargetBitrateMbps": {
+      "count": 34,
+      "p50": 2.42,
+      "p95": 2.42,
+      "max": 2.42
+    }
+  },
+  "connectedSamples": 34,
+  "connectivityPassed": true,
+  "mediaStabilityPassed": true,
+  "teardownPassed": true,
+  "success": true,
+  "profile": {
+    "width": 3840,
+    "height": 2160,
+    "fps": 20,
+    "codec": "h264",
+    "encoder": "videotoolbox",
+    "hardware": true
+  },
+  "trace": "docs/verification/desk-macos-chrome-4k20-2026-12-20-trace.jsonl",
+  "packageSha256": "b8cce64b9cac2bf8f12f24bf414ece9760bf7a96b159a1bdc9de4223446b7561",
+  "samples": 34,
+  "liveSamples": 34,
+  "resolution": [
+    "3840x2160"
+  ]
+}

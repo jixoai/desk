@@ -257,3 +257,34 @@ func TestStreamCodecCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestAdvertisedLanesReportsActualAcceleration(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, codec, encoder, state string
+		forced, hardware                      bool
+	}{
+		{"upstream hardware", `{"encoder":"videotoolbox","hardware_encoder":true,"encoder_state":"hardware_active"}`, "h264", "videotoolbox", "hardware_active", false, true},
+		{"upstream software fallback", `{"encoder":"x264","hardware_encoder":false,"encoder_state":"software_active"}`, "h264", "x264", "software_active", false, false},
+		{"forced software is not hardware", `{"lanes":[{"codec":"av1","encoder":"libsvtav1","hardware":false,"state":"software_active"}]}`, "av1", "libsvtav1", "software_active", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer upstream.Close()
+			opts := Options{EnginePort: upstream.Listener.Addr().(*net.TCPAddr).Port}
+			if tc.forced {
+				opts.ForcedCodecs = []string{tc.codec}
+			}
+			server := New(opts)
+			lanes := server.advertisedLanes()
+			if len(lanes) != 1 {
+				t.Fatalf("lanes = %+v", lanes)
+			}
+			lane := lanes[0]
+			if lane.Name != tc.codec || lane.Hardware != tc.hardware || lane.Forced != tc.forced || lane.Encoder != tc.encoder || lane.State != tc.state {
+				t.Fatalf("lane = %+v", lane)
+			}
+		})
+	}
+}

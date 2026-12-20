@@ -1,12 +1,23 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-20 03:16（Asia/Shanghai）
+更新时间为 2026-12-20 11:40（Asia/Shanghai）
 
 ## 范围与结论
 
-本报告只覆盖 desk 项目。未读取、修改或运行用户本地的 screen-relay fork。原 24 小时窗口使用 `/tmp` 隔离安装的 desk 发布包；2026-12-20 的启动权限与公网测试使用本机安装的 desk。engine 均使用 npm 上游 screen-relay 0.2.0。
+本报告只覆盖 desk 项目。用户已明确本地 screen-relay fork 是独立实验，与此项目无关；本轮早期只读检查该目录，没有修改或构建，之后不再使用它，且其结果不计入 desk 验收。原 24 小时窗口使用 `/tmp` 隔离安装的 desk 发布包；2026-12-20 的启动权限与公网测试使用本机安装的 desk。engine 均使用 npm 上游 screen-relay 0.2.0。
 
-代码、候选发布包、回归脚本和浏览器证据已更新。LaunchAgent 独立创建 engine 后的屏幕采集与 Accessibility 指针输入已通过。公网原 4K60/8Mbps 配置仍有停帧；本机改为 4K30、起始 2Mbps/上限 3Mbps 后，两轮短测各 19 个样本均无停帧，第二轮完整通过浏览器清理。它是当前网络下的缓解配置，不能证明原 4K60 或长期可靠性。原连续 topology 样本距 24 小时差 0.304 秒且随后有监控空档，按用户要求不重跑，严格可靠性验收仍不标通过。其他操作系统和特定硬件证据仍不完整。
+当前本机采用 4K20、起始 2Mbps/上限 3Mbps，保持 VideoToolbox 硬编；公网 Linux Chrome 19/19 样本、macOS Chrome 同包 34/34 样本均连接且零停帧。原 4K60/8Mbps 仍未通过，4K30 也曾回退 x264。用户本轮重新要求补齐严格验收，新的完整 24 小时观察已开始，最早结束于 2026-12-21 03:26:03 UTC；尚未满时长，不能标记通过。Safari、Windows 和真实 HEVC/AV1 引擎链路仍有缺口。
+
+## 2026-12-20 11:40 补充：硬编运行基线与新严格长测
+
+- npm registry 最新 screen-relay 仍为 0.2.0，没有 `--codec`、HEVC/AV1 lane。M2 的 VideoToolbox 编码器基准为 HEVC 82.1fps、H.264 26.6fps（4K 高熵、40Mbps、120 帧、4 帧并行）。这是编码器基准，不是 8Mbps 浏览器 4K60 证据；AV1 硬件编码器不在该机器 VideoToolbox 列表中。详见 `verification/desk-upstream-media-readiness-2026-12-20.json`。
+- desk `/codecs` 已修复旧引擎硬编状态：读取上游顶层 `hardware_encoder`、`encoder`、`encoder_state`。手动强制 codec 单独显示为 `forced`，不再把软件编码标成硬件；有硬编、回退 x264、强制软件 AV1 的回归测试均通过。服务定义还会保存帧率、编码器和码率环境变量。
+- 本机从停止的 screen-relay 会话恢复到 3840×2160@20fps，VideoToolbox `hardware_active`。公网 Chrome 159 为 19/19 connected/live，零 stalled，RTT p95 71ms；macOS Chrome 通过生产 ticket 打开 viewer 后为 34/34 connected/live、零 stalled，fps p50 19.99、RTT p95 4ms。公网与本机证据分别为 `verification/desk-public-rtc-4k20-2026-12-20.json`、`verification/desk-macos-chrome-4k20-2026-12-20.json` 及对应 trace。
+- 当前安装包候选 SHA-256 为 `b8cce64b9cac2bf8f12f24bf414ece9760bf7a96b159a1bdc9de4223446b7561`。已逐字节确认安装的 CLI、desk-rtc、desk-cu 与该 tarball 一致；桥指纹为 `9bf3ebf` 加本轮未提交的状态修复。全量 Node 测试、bridge/engine race、跨平台打包与安装 smoke 通过。
+- 新长测首样本为 `2026-12-20T03:26:03.141Z`，目录 `/tmp/desk-strict-24h-20261220`。目录中 `status.json` 表示运行状态，`runtime.jsonl` 连续采样，完成后自动生成 `verification.json`。长测脚本已冻结并脱离终端运行，使用 caffeinate 防止空闲睡眠；采集至首个样本后至少 86,400 秒的末样本。启动快照见 `verification/desk-strict-soak-active-2026-12-20.json`，它不是最终通过报告。
+- 修复原长测工具的首样本时间缺口、整文件重复读日志和进程参数泄露问题。新回归确保 86,399.696 秒不能通过，样本缺口、反向时间、日志轮转均失败；短 runner smoke 只有 10.212 秒，因此正确返回未通过。监控还独立记录硬编是否全程保持，不把进程存活等同于视频交付。
+- 用户已打开 Safari 菜单中的远程自动化；SafariDriver `/status` 正常，但新会话约 30 秒后返回 `session not created`。系统级 `safaridriver --enable` 仍要求管理员认证，待用户完成。Windows 保存的 `BFS-windows` Rex endpoint 仍经 SSH 认证失败；用户说明另有可用 Rex 连接，其地址待确认。已补标准 WebDriver 验收脚本，Chrome 测试显式关闭硬件视频解码，结果仍需实际目标机证据。
+- 已纠正 OpenSpec 与架构文档中把独立 fork 的引擎、多 lane、自带 viewer 实验当作本项目完成项的记录。真实 HEVC/AV1 仍需要受支持、可复现分发的引擎来源，本机编码器能力和合成桥测试均不能替代该交付。
 
 ## 2026-12-20 补充：公网 TURN 与动态凭据
 

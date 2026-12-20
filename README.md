@@ -118,6 +118,8 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 | --- | --- | --- |
 | `SCREEN_RELAY_BIN` | 空 | 显式指定 screen-relay 可执行文件；否则依次找本包依赖、`PATH` |
 | `SCREEN_RELAY_AUDIO_OUTPUT` | `auto` | `auto` 保留桌面音频；`off` 禁用音频。Windows 无播放设备时 Desk 自动降级；设为 `auto` 可强制保留 |
+| `SCREEN_RELAY_FPS` / `SCREEN_RELAY_ENCODER` | 上游默认 | 引擎帧率与编码器策略；`desk service install` 会保存，已有引擎需重启 |
+| `SCREEN_RELAY_BITRATE_MIN` / `SCREEN_RELAY_BITRATE_START` / `SCREEN_RELAY_BITRATE_MAX` | 上游默认 | 引擎码率范围；服务安装时保存。公网容量不足时先降低发送压力并复测 |
 | `DEVICES_DEBUG` | 空 | 设为任意值时输出 debug 日志 |
 | `DESK_STUN_SERVERS` | `stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302` | 逗号分隔的 ICE/STUN 地址；设为空可禁用默认 STUN |
 | `DESK_TURN_SERVER` | 空 | 可选 TURN/TURNS 地址；用于对称 NAT 或 UDP 受限网络 |

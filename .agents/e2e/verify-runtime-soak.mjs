@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import { windowCoverage } from './runtime-window-utils.mjs';
 
 const [watchPath, baselinePath] = process.argv.slice(2);
 assert.ok(watchPath && baselinePath, 'usage: node verify-runtime-soak.mjs WATCH.jsonl BASELINE.json');
@@ -17,6 +18,7 @@ const gaps = watchTimes.slice(1).map((time, index) => time - watchTimes[index]);
 const windowStart = Date.parse(baseline.startedAt);
 const windowEnd = watchTimes.at(-1);
 const firstSampleDelay = watchTimes[0] - windowStart;
+const coverage = windowCoverage(rows, baseline.startedAt);
 const errorLines = {engineNotReady:[],disconnected:[]};
 const healthProbeFailures = [];
 const topologyFailures = [];
@@ -26,6 +28,7 @@ for (let i = 0; i < rows.length; i++) {
   if (!row.health) healthProbeFailures.push({wall:row.wall});
   if (row.issue) problems.push('runtime issue at '+row.wall);
   if (row.parent !== baseline.agent.pid) problems.push('agent pid changed at '+row.wall);
+  if (row.agentAlive === false || row.engineAlive === false || row.processError) problems.push('process enumeration failed at '+row.wall);
   if (Array.isArray(row.agentRtcChildren)) {
     if (row.agentRtcChildren.length !== 1 || row.agentRtcChildren[0]?.pid !== baseline.bridge.pid) {
       topologyFailures.push({wall:row.wall, agentRtcChildren:row.agentRtcChildren});
@@ -33,6 +36,7 @@ for (let i = 0; i < rows.length; i++) {
     }
   } else {
     legacyAgentRtcRows++;
+    problems.push('missing complete agent child enumeration at '+row.wall);
   }
   if (row.children.length !== 1 || row.children[0]?.pid !== baseline.bridge.pid || row.children[0]?.port !== baseline.bridge.port) {
     topologyFailures.push({wall:row.wall, children:row.children});
@@ -51,8 +55,8 @@ const result = {
   baselineStartedAt: baseline.startedAt,
   watchStartedAt: rows[0].wall,
   watchEndedAt: latest.wall,
-  baselineToEndSeconds: Math.round((windowEnd-windowStart)/1000),
-  contiguousSamplingSeconds: Math.round((windowEnd-watchTimes[0])/1000),
+  baselineToEndSeconds: coverage.baselineSeconds,
+  contiguousSamplingSeconds: coverage.sampledSeconds,
   sampleCount: rows.length,
   maximumSampleGapSeconds: Math.max(...gaps)/1000,
   agentPid: baseline.agent.pid,
@@ -66,12 +70,16 @@ const result = {
   topologyFailureCount: topologyFailures.length,
   topologyFailures: topologyFailures.slice(0,50),
   legacyAgentRtcRowsWithoutGlobalChildEnumeration: legacyAgentRtcRows,
+  hardwareEncodingContinuityPassed: baseline.engine.hardware === true && rows.every(row =>
+    row.engine.capabilities?.hardware_encoder === true && row.engine.capabilities?.encoder === baseline.engine.encoder &&
+    row.engine.capabilities?.encoder_state === 'hardware_active'),
   engineNotReadyLines: errorLines.engineNotReady,
   disconnectedLines: errorLines.disconnected,
   logRotations: rows.filter(row=>row.logs.some(log=>log.rotated||log.missing)).length,
-  meets24HourWindow: windowEnd-windowStart>=86400000,
+  meets24HourWindow: coverage.meetsDuration,
   firstSampleDelaySeconds: firstSampleDelay/1000,
-  sampleCoverageComplete: firstSampleDelay<30000 && gaps.every(gap=>gap<30000),
-  passed: problems.length===0 && errorLines.engineNotReady.length===0 && errorLines.disconnected.length===0 && windowEnd-windowStart>=86400000 && firstSampleDelay<30000 && gaps.every(gap=>gap<30000),
+  sampleCoverageComplete: coverage.complete,
+  passed: problems.length===0 && errorLines.engineNotReady.length===0 && errorLines.disconnected.length===0 && coverage.meetsDuration && coverage.complete,
 };
 console.log(JSON.stringify(result,null,2));
+if(!result.passed)process.exitCode=1;

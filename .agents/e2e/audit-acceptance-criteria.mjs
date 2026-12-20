@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import { windowCoverage } from './runtime-window-utils.mjs';
 
 const [watchPath, baselinePath, viewerSummaryPath, viewerTracePath] = process.argv.slice(2);
 assert.ok(watchPath && baselinePath && viewerSummaryPath && viewerTracePath,
@@ -18,10 +19,13 @@ const baselineStart = Date.parse(baseline.startedAt);
 const firstSample = times[0];
 const end = times.at(-1);
 const baselineToEndSeconds = (end - baselineStart) / 1000;
+const coverage = windowCoverage(rows, baseline.startedAt);
 const sampledTopologySeconds = (end - firstSample) / 1000;
 const maxGapSeconds = Math.max(...gaps) / 1000;
 const healthFailures = rows.filter(row => !row.health).map(row => row.wall);
 const topologyFailures = rows.filter(row => row.parent !== baseline.agent?.pid ||
+  row.agentAlive === false || row.engineAlive === false || row.processError ||
+  !Array.isArray(row.agentRtcChildren) || row.agentRtcChildren.length !== 1 || row.agentRtcChildren[0]?.pid !== baseline.bridge?.pid ||
   row.children.length !== 1 || row.children[0]?.pid !== baseline.bridge?.pid ||
   row.children[0]?.port !== baseline.bridge?.port || row.engineBridges.length !== 1 ||
   row.engineBridges[0]?.pid !== baseline.bridge?.pid || row.engineBridges[0]?.ppid !== baseline.agent?.pid ||
@@ -37,13 +41,14 @@ const engineNotReadyLines = logRows.filter(log => log.engineNotReady > 0)
   .map(log => ({wall:log.wall, path:log.path, count:log.engineNotReady}));
 const disconnectedLines = logRows.filter(log => log.disconnected > 0)
   .map(log => ({wall:log.wall, path:log.path, count:log.disconnected}));
-const coverageComplete = gaps.every(gap => gap < 30_000) && firstSample - baselineStart < 120_000;
+const coverageComplete = coverage.complete;
 
 const traceSamples = trace.filter(row => row.kind === 'sample');
 const tracePairs = trace[0]?.summary?.pairs ?? [];
 const browserEvidenceMatchesPackage = viewer.packageSha256 === baseline.package?.sha256;
 const browserTracePasses = browserEvidenceMatchesPackage && viewerSamplesMatch(traceSamples, viewer) &&
-  tracePairs.length > 0 && viewer.liveSamples === viewer.samples && viewer.connectedSamples === viewer.samples;
+  tracePairs.length > 0 && viewer.liveSamples === viewer.samples && viewer.connectedSamples === viewer.samples &&
+  traceSamples.every(sample => sample.videoState !== 'stalled' && sample.stale !== true);
 function viewerSamplesMatch(samples, summary) {
   return samples.length === summary.samples &&
     samples.every(sample => sample.transportState === 'rtc-live' && sample.peerConnection === 'connected') &&
@@ -54,13 +59,13 @@ const criteria = [
   {
     id: 1,
     statement: 'one agent has exactly one desk-rtc child and the bridge PID/port stay fixed',
-    passed: topologyFailures.length === 0 && coverageComplete && sampledTopologySeconds >= 86_400,
+    passed: topologyFailures.length === 0 && healthFailures.length === 0 && coverageComplete && coverage.meetsDuration,
     evidence: {
       agentPid: baseline.agent?.pid,
       bridgePid: baseline.bridge?.pid,
       bridgePort: baseline.bridge?.port,
-      baselineToEndSeconds: Math.round(baselineToEndSeconds),
-      sampledTopologySeconds: Math.round(sampledTopologySeconds),
+      baselineToEndSeconds,
+      sampledTopologySeconds,
       firstSampleDelaySeconds: +((firstSample - baselineStart) / 1000).toFixed(3),
       sampleCount: rows.length,
       maximumSampleGapSeconds: +maxGapSeconds.toFixed(3),
@@ -108,3 +113,4 @@ const result = {
   passed: criteria.every(criterion => criterion.passed),
 };
 console.log(JSON.stringify(result, null, 2));
+if(!result.passed)process.exitCode=1;
