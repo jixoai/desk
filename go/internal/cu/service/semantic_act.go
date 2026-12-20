@@ -641,7 +641,7 @@ func (s *Server) executeSemanticAttempt(ctx context.Context, record *snapshotRec
 	switch candidate.Backend {
 	case profile.ActUIAPattern:
 		if s.uia == nil || !s.uia.ActionsAvailable() {
-			return semanticAttempt{apiErr: backendUnavailable(profile.ObserveUIA, "the UIA action backend is unavailable", errors.New("unsupported")), plan: plan}
+			return semanticAttempt{apiErr: unsupportedCapability("the UIA action backend is not supported on this platform", profile.ObserveUIA), plan: plan}
 		}
 		amount := 1
 		if action.Amount != nil {

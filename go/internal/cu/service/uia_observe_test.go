@@ -93,6 +93,12 @@ func (f *fakeServiceUIA) setAvailable(available bool) {
 	f.mu.Unlock()
 }
 
+func (f *fakeServiceUIA) setActionsAvailable(available bool) {
+	f.mu.Lock()
+	f.actionsAvailable = available
+	f.mu.Unlock()
+}
+
 func (f *fakeServiceUIA) setErr(err error) {
 	f.mu.Lock()
 	f.err = err

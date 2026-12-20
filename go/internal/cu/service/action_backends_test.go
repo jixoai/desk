@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -549,6 +550,45 @@ func TestActUIAMissingElementAndUnsupportedAreTyped(t *testing.T) {
 	})
 }
 
+func TestActUIAUnsupportedPlatformReturnsUnsupportedCapability(t *testing.T) {
+	fake := newFakeServiceUIA()
+	fake.setActionsAvailable(false)
+	s, _, input := startUIAServer(t, fake, nil)
+	installUIActionProfile(t, s, []string{"uia_pattern", "desk_input"}, nil)
+	token := s.token(t)
+
+	status, meta, _ := s.request(t, http.MethodGet, "/cu/v1/meta", token, nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("meta = %d %+v", status, meta)
+	}
+	capabilities, _ := meta["capabilities"].(map[string]any)
+	backends, _ := capabilities["backends"].([]any)
+	for _, raw := range backends {
+		if name, _ := raw.(string); name == "uia_pattern" {
+			t.Fatalf("unsupported platform advertised uia_pattern: %+v", backends)
+		}
+	}
+
+	snapshotID, version := observeAndSnapshot(t, s, token, "notepad.exe", "task-uia-platform-unsupported")
+	body := refActBody("c31f6d2c-5b7e-5a6d-8c1d-3e2f4a5b6c7e", "task-uia-platform-unsupported", "task-uia-platform-unsupported:step-1", snapshotID, version, "invoke", snapshotID+":e2")
+	status, receipt, _ := s.request(t, http.MethodPost, "/cu/v1/act", token, body, nil)
+	if status != http.StatusBadRequest || errorCode(receipt) != "unsupported_capability" {
+		t.Fatalf("act = %d %+v", status, receipt)
+	}
+	details, _ := receipt["error"].(map[string]any)["details"].(map[string]any)
+	if details["provider"] != "uia" {
+		t.Fatalf("details = %+v", details)
+	}
+	if calls, _ := fake.actions(); calls != 0 {
+		t.Fatalf("unsupported platform called the UIA action source: %d", calls)
+	}
+	input.mu.Lock()
+	defer input.mu.Unlock()
+	if input.clicks != 0 {
+		t.Fatalf("unsupported platform injected pointer input: %d", input.clicks)
+	}
+}
+
 func TestActUIAStaleGenerationDoesNotCallAction(t *testing.T) {
 	fake := newFakeServiceUIA()
 	s, _, _ := startUIAServer(t, fake, nil)
@@ -1061,6 +1101,119 @@ func TestActCDPRefOrdinalMatchesObservationWithDuplicateNames(t *testing.T) {
 	if !strings.Contains(script, `var EXPECTED_NAME = "A";`) {
 		t.Fatalf("duplicate-name identity was not sent: %s", script)
 	}
+	t.Run("executes built script in Node", func(t *testing.T) {
+		action, clicked := runServiceBuiltActionScriptInNode(t, script)
+		if action["found"] != true || action["matched"] != true || action["ok"] != true || action["injected"] != true {
+			t.Fatalf("node action result = %+v", action)
+		}
+		if clicked != "second" {
+			t.Fatalf("service-built script clicked %q, want second duplicate-name element at ordinal 1", clicked)
+		}
+	})
+}
+
+// serviceDuplicateNameHarness mirrors the observed snapshot shape: two visible
+// buttons share role/name ("button"/"A") and differ only by DOM ordinal and
+// data-id. The root body rectangle is zero-sized so the walk descends without
+// counting it, matching the fake service's two-element snapshot.
+const serviceDuplicateNameHarness = `
+function makeEl(tag, opts) {
+  opts = opts || {};
+  var rect = opts.rect || { left: 10, top: 10, width: 20, height: 20, bottom: 30, right: 30 };
+  return {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    children: opts.children || [],
+    style: Object.assign({ display: 'block', visibility: 'visible', opacity: '1' }, opts.style || {}),
+    attributes: opts.attributes || {},
+    labels: [],
+    innerText: opts.innerText || '',
+    textContent: opts.innerText || '',
+    disabled: false,
+    tabIndex: -1,
+    checked: false,
+    selected: false,
+    readOnly: false,
+    required: false,
+    isContentEditable: false,
+    scrollHeight: 10,
+    scrollWidth: 10,
+    clientHeight: 10,
+    clientWidth: 10,
+    scrollLeft: 0,
+    scrollTop: 0,
+    type: '',
+    value: '',
+    options: [],
+    getAttribute: function (name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
+    hasAttribute: function (name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); },
+    getBoundingClientRect: function () { return rect; },
+    click: function () { globalThis.__clicked = this.attributes['data-id'] || this.innerText; },
+    focus: function () {},
+    select: function () {},
+    scrollIntoView: function () {},
+    scrollBy: function () {},
+    dispatchEvent: function () { return true; }
+  };
+}
+var first = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'first' } });
+var second = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'second' } });
+var body = makeEl('body', {
+  children: [first, second],
+  rect: { left: 0, top: 0, width: 0, height: 0, bottom: 0, right: 0 },
+  scrollHeight: 300, clientHeight: 300, scrollWidth: 400, clientWidth: 400
+});
+var html = makeEl('html', { children: [body], rect: { left: 0, top: 0, width: 0, height: 0, bottom: 0, right: 0 } });
+globalThis.document = {
+  title: 'Duplicate',
+  readyState: 'complete',
+  body: body,
+  documentElement: html,
+  activeElement: body,
+  hasFocus: function () { return true; },
+  createEvent: function () { return { initEvent: function () {} }; }
+};
+globalThis.window = {
+  innerWidth: 400,
+  innerHeight: 300,
+  scrollX: 0,
+  scrollY: 0,
+  pageXOffset: 0,
+  pageYOffset: 0,
+  screenX: 0,
+  screenY: 0,
+  outerWidth: 400,
+  outerHeight: 300,
+  devicePixelRatio: 1,
+  getComputedStyle: function (el) { return el.style; },
+  scrollBy: function () {},
+  HTMLInputElement: { prototype: { value: '' } },
+  HTMLTextAreaElement: { prototype: { value: '' } }
+};
+globalThis.location = { href: 'https://example.com/duplicate' };
+`
+
+func runServiceBuiltActionScriptInNode(t *testing.T, script string) (map[string]any, string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available; skipping executable DOM action test")
+	}
+	code := serviceDuplicateNameHarness + "\nvar __result = " + script + ";\nprocess.stdout.write(JSON.stringify({result: __result, clicked: globalThis.__clicked || ''}));"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, node, "-e", code).Output()
+	if err != nil {
+		t.Fatalf("node action script failed: %v (%s)", err, output)
+	}
+	var decoded struct {
+		Result  map[string]any `json:"result"`
+		Clicked string         `json:"clicked"`
+	}
+	if err := json.Unmarshal(output, &decoded); err != nil {
+		t.Fatalf("action output is not JSON: %v (%s)", err, output)
+	}
+	return decoded.Result, decoded.Clicked
 }
 
 func TestActCDPUnsupportedAndReplay(t *testing.T) {

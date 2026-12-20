@@ -61,9 +61,9 @@
 - `IUIAutomationElement::GetCurrentPattern` = slot 16；
 - `IUIAutomationInvokePattern.Invoke` = 3；`IUIAutomationValuePattern.SetValue` = 3；`IUIAutomationSelectionItemPattern.Select` = 3；`IUIAutomationTogglePattern.Toggle` = 3；`IUIAutomationExpandCollapsePattern` Expand/Collapse/State = 3/4/5；`IUIAutomationScrollPattern.Scroll` = 3；`IUIAutomationScrollItemPattern.ScrollIntoView` = 3；
 - Pattern IID 常量见 `com_windows.go`，由 `com_windows_test.go` 固定。
-- `GetCurrentPattern` 的 16 字节 `PATTERNID` GUID 按架构分别传递：windows/amd64 走指针（Win64 复合参数约定）；windows/arm64 拆成两个 64-bit word 按值传入（x1/x2），out 指针在 x3。只有这两个发布架构广告/执行 Pattern；其他 Windows 架构 `patternActionsSupported=false`，meta 不广告且动作返回 typed `unsupported`。`guidWords` 有跨平台单测，`GOOS=windows GOARCH=arm64` 编译纳入验证。
+- `GetCurrentPattern` 的 16 字节 `PATTERNID` GUID 按架构分别传递：windows/amd64 走指针（Win64 复合参数约定）；windows/arm64 拆成两个 64-bit word 按值传入（x1/x2），out 指针在 x3。只有这两个发布架构广告/执行 Pattern；其他 Windows 架构 `patternActionsSupported=false`，meta 不广告 `uia_pattern`，若 Profile 仍 pin 了该后端则动作返回 `400 unsupported_capability`（`details.provider="uia"`，不调用 COM/Pattern）。`guidWords` 有跨平台单测，`GOOS=windows GOARCH=arm64` 编译纳入验证。
 
-非 Windows：`ActionsAvailable()` 为 false，动作返回类型化 `unsupported`；观测行为不变。
+非 Windows：`ActionsAvailable()` 为 false，meta 不广告 `uia_pattern`，动作同样返回类型化 `400 unsupported_capability`；观测行为不变。
 
 ## 3. CDP 动作后端（可选子集）
 
@@ -78,7 +78,7 @@
   - `scroll`：优先滚动元素自身或最近的滚动祖先，找不到滚动容器时才 `window.scrollBy`；按 `direction`/`amount`（50px × amount）滚动。
 - **不**截图、不 OCR、不使用坐标、不写剪贴板、不调用 `Page.captureScreenshot`。
 - 密码输入框只返回 `sensitive=true`，不返回值/文本；错误与回执不含 `text`。
-- 建 world（`Page.createIsolatedWorld`）阶段失败：表达式未发送，报 `cdp_unavailable`（协议/解析）或 `timeout`，`Injected=false`，可按错误分类/回退。表达式发送后（`Runtime.evaluate`）超时、协议错误或结果解析失败：按 `delivery_uncertain` 处理，`Injected=true`，不重试、不回退。ref 所属 frame 已不存在但表达式未发送 → `element_missing`。
+- 建 world（`Page.createIsolatedWorld`）阶段失败：表达式未发送、`Injected=false`，可按错误分类/回退。`Page.createIsolatedWorld` 协议/解析错误（含 frame 已不存在）或 ref 缺 frame → `ErrNoTarget` → `element_missing`（`410 stale_snapshot`，`details.reason="element_unavailable"`）；其他发送前失败（端点/连接不可用、无 executionContextId 等）→ `cdp_unavailable`；超时 → `timeout`。表达式发送后（`Runtime.evaluate`）超时、协议错误或结果解析失败：按 `delivery_uncertain` 处理，`Injected=true`，不重试、不回退。
 - CDP 只覆盖网页 DOM：文件对话框、原生弹窗、浏览器 chrome 仍由 `docs/cu-cdp-provider.md` 的 limitations 说明，需回退像素 + 键鼠/宏。
 
 ## 4. 错误分类与 Profile 回退
@@ -119,5 +119,5 @@
 
 ## 6. 测试与未完成
 
-- 单测/集成测试：fake UIA tree + fake Pattern access（覆盖 invoke/click/set_value/scroll/expand_collapse、disabled、精确注入标志、ScrollAmount 枚举、missing/unsupported/blocked、敏感文本不泄漏、stale generation/ref 零动作、stop/takeover/cancel、回退与不回退、fallback.act 尾部、未声明 category、timeout 不回退、abort 保留 attempts、幂等重放）；fake CDP HTTP/WS 端点（覆盖 click/set_value/unsupported/disabled/missing、cdp_unavailable 回退、world setup 失败/超时不注入、malformed result possibly-injected、幂等、无截图）；真实 Node fake DOM 同时执行 observation/action 脚本（ordinal/identity/sensitive/select/contenteditable/scroll ancestor/disabled，以及 `opacity:0` 容器与 `visibility:hidden` 祖先 + 可见子元素的一致性）；CLI `act.ax.click`→`click`、`act.ax.set_text`→`set_value`、`act.ax.perform`→`invoke(pattern)`；Windows-only COM slot/IID 常量、`walkToNth` 与 ARM64 GUID word packing 测试；`GOOS=windows GOARCH=arm64` 编译验证。ARM64 实机验证留任务 5.3。
-- 不启动真实 Windows 桌面应用、不做 UAC/管理员/真实键鼠注入；真实记事本/Office（5.3）与 Chrome/Edge（5.1）验收仍未完成，不能声称已实机验证。
+- 单测/集成测试：fake UIA tree + fake Pattern access（覆盖 invoke/click/set_value/scroll/expand_collapse、disabled、精确注入标志、ScrollAmount 枚举、missing/unsupported/blocked、敏感文本不泄漏、stale generation/ref 零动作、stop/takeover/cancel、回退与不回退、fallback.act 尾部、未声明 category、timeout 不回退、abort 保留 attempts、幂等重放）；fake CDP HTTP/WS 端点（覆盖 click/set_value/unsupported/disabled/missing、cdp_unavailable 回退、world setup 失败/超时不注入、malformed result possibly-injected、幂等、无截图）；真实 Node fake DOM 同时执行 observation/action 脚本（ordinal/identity/sensitive/select/contenteditable/scroll ancestor/disabled，`opacity:0` 容器、`visibility:hidden` 祖先与矩形移出视口祖先下的可见子元素一致性，以及 service 生成的重复 role/name 动作脚本在 Node 实测命中正确 ordinal）；CLI `act.ax.click`→`click`、`act.ax.set_text`→`set_value`、`act.ax.perform`→`invoke(pattern)`；Windows-only COM slot/IID 常量、`walkToNth` 与 ARM64 GUID word packing 测试；`GOOS=windows GOARCH=arm64` 编译验证。ARM64 实机验证留任务 5.3。
+- 不启动真实 Windows 桌面应用、不做 UAC/管理员/真实键鼠注入；真实记事本/Office（5.3）、Chrome/Edge（5.1）与 ARM64 运行时验收仍未完成，不能声称已实机验证。动态 DOM 在 observe/act 之间变化仍可能让同 role/name 元素的 ordinal 漂移，这是当前 ref 快照模型边界（后续可考虑 id/class/dom path/generation 强化）。

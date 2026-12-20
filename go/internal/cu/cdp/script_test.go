@@ -433,10 +433,12 @@ var faded = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'faded' 
 var opacity = makeEl('div', { style: { opacity: '0' }, children: [faded], rect: { left: 10, top: 10, width: 20, height: 20, bottom: 30, right: 30 } });
 var visibleChild = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'visibleChild' }, style: { visibility: 'visible' } });
 var hiddenVisibility = makeEl('div', { style: { visibility: 'hidden' }, children: [visibleChild], rect: { left: 10, top: 40, width: 20, height: 20, bottom: 60, right: 30 } });
+var offscreenChild = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'offscreenChild' } });
+var offscreenAncestor = makeEl('div', { children: [offscreenChild], rect: { left: 500, top: 10, width: 20, height: 20, bottom: 30, right: 520 } });
 var a1 = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'A1' } });
 var a2 = makeEl('button', { innerText: 'A', attributes: { 'data-id': 'A2' } });
 var body = makeEl('body', {
-  children: [opacity, hiddenVisibility, a1, a2],
+  children: [opacity, hiddenVisibility, offscreenAncestor, a1, a2],
   rect: { left: 0, top: 0, width: 400, height: 300, bottom: 300, right: 400 },
   scrollHeight: 300, clientHeight: 300, scrollWidth: 400, clientWidth: 400
 });
@@ -493,7 +495,7 @@ func runNodeExpression(t *testing.T, harness, expression string) map[string]any 
 func TestSnapshotAndActionWalkAgreeOnHiddenSubtrees(t *testing.T) {
 	snapshot := runNodeExpression(t, nodeHiddenHarness, buildScript(10))
 	elements, _ := snapshot["elements"].([]any)
-	if len(elements) != 3 {
+	if len(elements) != 4 {
 		t.Fatalf("observed elements = %+v", snapshot["elements"])
 	}
 	names := make([]string, 0, len(elements))
@@ -503,7 +505,7 @@ func TestSnapshotAndActionWalkAgreeOnHiddenSubtrees(t *testing.T) {
 		names = append(names, element["name"].(string))
 		roles = append(roles, element["role"].(string))
 	}
-	if roles[0] != "document" || names[1] != "A" || names[2] != "A" {
+	if roles[0] != "document" || names[1] != "A" || names[2] != "A" || names[3] != "A" {
 		t.Fatalf("observed roles/names = %v %v", roles, names)
 	}
 
@@ -514,14 +516,21 @@ func TestSnapshotAndActionWalkAgreeOnHiddenSubtrees(t *testing.T) {
 	if action["matched"] != true || action["injected"] != true || action["ok"] != true {
 		t.Fatalf("action = %+v", first)
 	}
-	if first["clicked"] != "A1" {
-		t.Fatalf("ordinal 1 clicked %v, want A1 (hidden subtrees must not be counted)", first["clicked"])
+	if first["clicked"] != "offscreenChild" {
+		t.Fatalf("ordinal 1 clicked %v, want offscreenChild (offscreen ancestor must still descend)", first["clicked"])
 	}
 
 	second := runNodeExpression(t, nodeHiddenHarness, "({result: "+buildActionScript(ActionRequest{
 		Ordinal: 2, Action: "click", Expected: ActionIdentity{Role: "button", Name: "A"},
 	})+", clicked: globalThis.__clicked})")
-	if second["clicked"] != "A2" {
-		t.Fatalf("ordinal 2 clicked %v, want A2", second["clicked"])
+	if second["clicked"] != "A1" {
+		t.Fatalf("ordinal 2 clicked %v, want A1 (hidden subtrees must not be counted)", second["clicked"])
+	}
+
+	third := runNodeExpression(t, nodeHiddenHarness, "({result: "+buildActionScript(ActionRequest{
+		Ordinal: 3, Action: "click", Expected: ActionIdentity{Role: "button", Name: "A"},
+	})+", clicked: globalThis.__clicked})")
+	if third["clicked"] != "A2" {
+		t.Fatalf("ordinal 3 clicked %v, want A2", third["clicked"])
 	}
 }
