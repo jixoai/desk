@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T03:42:24.608319+00:00",
+  "updatedAt": "2026-12-20T04:17:33.591766+00:00",
   "scope": {
     "repository": "desk only",
     "screenRelayForkTouched": false
@@ -12,7 +12,7 @@
   "overall": {
     "strictReliabilityAcceptance": false,
     "userRequestedNoFurther24hMonitoring": false,
-    "assessment": "Previous 24-hour evidence remains incomplete. The user now requests completing the remaining acceptance; a new strict sample window began on 2026-12-20T03:26:03.141Z and remains pending. The current profile is H264 4K20 using VideoToolbox, not the original 4K60 target.",
+    "assessment": "Previous windows remain incomplete. The earlier 2026-12-20 window was stopped before 24 hours to install an exact build of PR #39 commit b942e33. Its replacement started at 2026-12-20T04:14:27.766Z and remains pending. The current profile is H.264 4K20 with VideoToolbox; original 4K60 is not accepted.",
     "new24HourMonitoringAuthorized": true
   },
   "firstWindow": {
@@ -160,7 +160,7 @@
     "real screen-relay 4K HEVC/AV1 lanes from a supported reproducible engine source",
     "hardware AV1 encoder on a host that actually exposes one"
   ],
-  "decision": "The 4K20 VideoToolbox profile passed short public Linux Chrome and local macOS Chrome media checks. Original 4K60 and real HEVC/AV1 engine delivery are still unproven. New strict 24-hour monitoring is authorized and running; overall acceptance remains not passed until final evidence exists.",
+  "decision": "PR #39 is the continuation branch. Runtime acceptance remains pending for the exact b942e33 package; all earlier short windows remain separate. The 4K20 profile passed earlier short browser checks, but those do not establish 24-hour public media, 4K60, Safari/Windows, or actual HEVC/AV1 engine acceptance.",
   "postDeploymentPublicBrowser": {
     "path": "docs/verification/desk-public-rtc-postdeploy-2026-12-20.json",
     "browser": "Chrome for Testing 159 on Linux x86_64",
@@ -190,9 +190,12 @@
   },
   "currentRuntimeWindow": {
     "path": "docs/verification/desk-strict-soak-active-2026-12-20.json",
-    "runtimeDirectory": "/tmp/desk-strict-24h-20261220",
-    "startedAt": "2026-12-20T03:26:03.141Z",
-    "earliestFinishAt": "2026-12-21T03:26:03.141Z",
+    "pullRequest": "https://github.com/jixoai/desk/pull/39",
+    "runtimeDirectory": "/tmp/desk-pr39-b942e33-24h-20261220",
+    "startedAt": "2026-12-20T04:14:27.766Z",
+    "earliestFinishAt": "2026-12-21T04:14:27.766Z",
+    "buildCommit": "b942e33",
+    "packageSha256": "62d4aa46957eac5cf1122dffda2b8d3f61f253e157cf5474134e47984a079597",
     "state": "running",
     "passed": false
   },
@@ -209,5 +212,14 @@
     "publicStalledSamples": 0,
     "macosSamples": 34,
     "macosStalledSamples": 0
+  },
+  "superseded20261220RuntimeWindow": {
+    "runtimeDirectory": "/tmp/desk-strict-24h-20261220",
+    "firstSampleAt": "2026-12-20T03:26:03.141Z",
+    "lastSampleAt": "2026-12-20T04:08:09.829Z",
+    "sampledSeconds": 2526.688,
+    "sampleCount": 495,
+    "passed": false,
+    "reason": "Stopped before 24 hours to replace the pre-PR package with an exact build of PR #39 commit b942e33. Windows are not combined."
   }
 }

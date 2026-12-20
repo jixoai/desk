@@ -1,14 +1,22 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-20 11:40（Asia/Shanghai）
+更新时间为 2026-12-20 12:18（Asia/Shanghai）
 
 ## 范围与结论
 
 本报告只覆盖 desk 项目。用户已明确本地 screen-relay fork 是独立实验，与此项目无关；本轮早期只读检查该目录，没有修改或构建，之后不再使用它，且其结果不计入 desk 验收。原 24 小时窗口使用 `/tmp` 隔离安装的 desk 发布包；2026-12-20 的启动权限与公网测试使用本机安装的 desk。engine 均使用 npm 上游 screen-relay 0.2.0。
 
-当前本机采用 4K20、起始 2Mbps/上限 3Mbps，保持 VideoToolbox 硬编；公网 Linux Chrome 19/19 样本、macOS Chrome 同包 34/34 样本均连接且零停帧。原 4K60/8Mbps 仍未通过，4K30 也曾回退 x264。用户本轮重新要求补齐严格验收，新的完整 24 小时观察已开始，最早结束于 2026-12-21 03:26:03 UTC；尚未满时长，不能标记通过。Safari、Windows 和真实 HEVC/AV1 引擎链路仍有缺口。
+当前本机采用 4K20、起始 2Mbps/上限 3Mbps，保持 VideoToolbox 硬编；公网 Linux Chrome 19/19 样本、macOS Chrome 同包 34/34 样本均连接且零停帧。原 4K60/8Mbps 仍未通过，4K30 也曾回退 x264。用户本轮重新要求补齐严格验收，PR #39 的新完整 24 小时观察已开始，最早结束于 2026-12-21 04:14:27 UTC；尚未满时长，不能标记通过。Safari、Windows 和真实 HEVC/AV1 引擎链路仍有缺口。
 
-## 2026-12-20 11:40 补充：硬编运行基线与新严格长测
+## PR #39：固定提交后的持续验收
+
+- 本轮代码已提交至 `codex/desk-handoff-media-acceptance`，在 [draft PR #39](https://github.com/jixoai/desk/pull/39) 继续提交和测试。运行候选来自源码提交 `b942e33`；后续仅报告更新不会改动这套被测二进制。
+- PR 包已重建、通过 `pnpm test:package` 并安装。本机 CLI、darwin-arm64 的 desk-rtc 与 desk-cu 均与候选 tarball 逐字节一致；运行桥 `/version` 返回 `b942e33`，`/codecs` 返回 H.264、`videotoolbox`、`hardware_active`。候选 SHA-256 为 `62d4aa46957eac5cf1122dffda2b8d3f61f253e157cf5474134e47984a079597`。
+- 原 `/tmp/desk-strict-24h-20261220` 窗口在升级包前停止，时长不足，仍为未通过；不与新窗口拼接。新观察目录为 `/tmp/desk-pr39-b942e33-24h-20261220`，首样本 `2026-12-20T04:14:27.766Z`，至少采样至 `2026-12-21T04:14:27.766Z`。完成后自动核验并生成 `verification.json`，当前状态为 running/pending。
+- 新包的本地 `pnpm test`、`pnpm typecheck`、全量 `go test -race ./...`、`go vet ./...`、六平台打包和安装 smoke 均通过，OpenSpec strict/archived 校验通过。GitHub Actions 继续在 PR 上运行；Windows/Linux 构建测试不代替真实桌面跨平台浏览器验收。
+- 前述 4K20 短时浏览器证据来自先前候选，仍按各自包哈希保留。PR 包的 24 小时结果、Safari/Windows 浏览器与真实 HEVC/AV1 引擎链路都需要后续证据，不能因 PR 已创建而标记完成。
+
+## 2026-12-20 11:40 补充：硬编运行基线与新严格长测（以下为前一候选的历史记录）
 
 - npm registry 最新 screen-relay 仍为 0.2.0，没有 `--codec`、HEVC/AV1 lane。M2 的 VideoToolbox 编码器基准为 HEVC 82.1fps、H.264 26.6fps（4K 高熵、40Mbps、120 帧、4 帧并行）。这是编码器基准，不是 8Mbps 浏览器 4K60 证据；AV1 硬件编码器不在该机器 VideoToolbox 列表中。详见 `verification/desk-upstream-media-readiness-2026-12-20.json`。
 - desk `/codecs` 已修复旧引擎硬编状态：读取上游顶层 `hardware_encoder`、`encoder`、`encoder_state`。手动强制 codec 单独显示为 `forced`，不再把软件编码标成硬件；有硬编、回退 x264、强制软件 AV1 的回归测试均通过。服务定义还会保存帧率、编码器和码率环境变量。
