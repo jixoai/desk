@@ -51,7 +51,7 @@ func TestResolveStateDirPrecedence(t *testing.T) {
 func TestBuildICEServersAddsTURNCredentials(t *testing.T) {
 	servers, err := buildICEServers(
 		[]string{"stun:stun.example.test:3478", "turns:turn.example.test:5349"},
-		"desk-user", "desk-secret",
+		"desk-user", "desk-secret", "",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -78,18 +78,31 @@ func TestBuildICEServersRejectsIncompleteTURNCredentials(t *testing.T) {
 		{username: "desk-user"},
 		{credential: "desk-secret"},
 	} {
-		if _, err := buildICEServers([]string{"turn:turn.example.test:3478"}, test.username, test.credential); err == nil {
+		if _, err := buildICEServers([]string{"turn:turn.example.test:3478"}, test.username, test.credential, ""); err == nil {
 			t.Fatalf("buildICEServers(%q, %q) unexpectedly accepted incomplete credentials", test.username, test.credential)
 		}
 	}
 }
 
 func TestBuildICEServersAllowsSTUNWithoutCredentials(t *testing.T) {
-	servers, err := buildICEServers([]string{"stun:stun.example.test:3478"}, "", "")
+	servers, err := buildICEServers([]string{"stun:stun.example.test:3478"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(servers) != 1 || servers[0].URLs[0] != "stun:stun.example.test:3478" {
 		t.Fatalf("unexpected STUN configuration: %+v", servers)
+	}
+}
+
+func TestBuildICEServersAllowsCoturnSharedSecret(t *testing.T) {
+	servers, err := buildICEServers([]string{"turn:turn.example.test:3480?transport=udp"}, "desk-device", "", "shared-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].Username != "" || servers[0].Credential != nil {
+		t.Fatalf("shared-secret TURN should be populated dynamically: %+v", servers)
+	}
+	if _, err := buildICEServers([]string{"turn:turn.example.test:3480"}, "", "", "shared-secret"); err == nil {
+		t.Fatal("shared-secret TURN without a username prefix was accepted")
 	}
 }

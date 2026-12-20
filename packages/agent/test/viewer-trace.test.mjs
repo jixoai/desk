@@ -7,7 +7,15 @@ const html = readFileSync(new URL('../../../go/internal/bridge/viewer.html', imp
 const sample = runInNewContext('(' + html.slice(html.indexOf('function rtcSample('), html.indexOf('let samplingPeer')) + ')');
 function read(time, frames, prev, host = frames) {
   return sample({ id: 'stream', framesDecoded: frames, bytesReceived: frames * 12500, totalDecodeTime: frames / 100 },
-    { currentRoundTripTime: 0.012 }, null, null, 'connected', { hostFramesReceived: host, bridgeFramesSent: frames - 2, sampledAtMs: time }, time, prev);
+    { currentRoundTripTime: 0.012 }, null, null, 'connected', {
+      hostFramesReceived: host,
+      bridgeFramesSent: frames - 2,
+      sampledAtMs: time,
+      hostFrameGapMsMax: 42.5,
+      captureFrameIntervalMsMax: 33.3,
+      bridgeWriteMsMax: 1.4,
+      engineMetrics: { sender_queue_ms: 3.5, ack_rtt_ms: 0.9, oldest_frame_ms: 6.2, target_bitrate_bps: 16_000_000 },
+    }, time, prev);
 }
 test('viewer uses elapsed time and keeps unknown counters separate from zero', () => {
   const start = read(100, 20);
@@ -20,6 +28,13 @@ test('viewer uses elapsed time and keeps unknown counters separate from zero', (
   assert.equal(sample.rttMs, 12);
   assert.equal(sample.networkMs, null);
   assert.equal(sample.bridgeFps, 20);
+  assert.equal(sample.hostFrameGapMsMax, 42.5);
+  assert.equal(sample.captureFrameIntervalMsMax, 33.3);
+  assert.equal(sample.bridgeWriteMsMax, 1.4);
+  assert.equal(sample.engineSenderQueueMs, 3.5);
+  assert.equal(sample.engineAckRttMs, 0.9);
+  assert.equal(sample.engineOldestFrameMs, 6.2);
+  assert.equal(sample.engineTargetBitrateMbps, 16);
   assert.equal(sample.hostFpsSource, 'engine-video-frames-read-per-rtc-session');
   assert.equal(sample.transportState, 'rtc-live');
   assert.equal(sample.jitterBufferMs, null);
@@ -49,4 +64,22 @@ test('trace summary reports percentile samples and continuous frame stalls', () 
   assert.equal(result.rttMs.p95, 50);
   assert.equal(result.resolutions[0], '3840x2160');
   assert.equal(result.hostFps.count, 0);
+});
+
+test('ICE gathering timeout submits existing candidates and rejects an empty offer', async () => {
+  const source = html.slice(html.indexOf('function waitForIceGathering('), html.indexOf('async function boot()'));
+  const waitForGathering = runInNewContext('(' + source + ')', {
+    ICE_GATHERING_TIMEOUT_MS: 5,
+    setTimeout,
+    clearTimeout,
+  });
+  const peer = {
+    iceGatheringState: 'gathering',
+    signalingState: 'stable',
+    localDescription: { sdp: 'v=0\na=candidate:1 1 UDP 1 192.0.2.1 5000 typ host\n' },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  await waitForGathering(peer);
+  await assert.rejects(waitForGathering({ ...peer, localDescription: { sdp: 'v=0\n' } }), /没有可用候选/);
 });

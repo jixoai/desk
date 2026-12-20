@@ -49,9 +49,13 @@ echo "==> 使用 Node：${NODE}（$("$NODE" --version)）"
 # 2. 安装包本体。
 echo "==> 安装到：$PREFIX"
 # 启动壳是我们后来写的普通文件，npm 想在同一路径建 bin 软链会因为 EEXIST 直接失败。
-# 先清掉旧壳与旧包，安装才是幂等的。
+# 先清掉旧壳与旧包，安装才是幂等的；先 pack 成 tarball 再安装，避免 npm
+# 对本地目录创建指向 release/ 的符号链接后漏装 runtime 依赖（如 ws）。
 rm -f "$PREFIX/bin/desk"
-npm install -g --prefix "$PREFIX" "$SOURCE" >/dev/null
+PACK_DIR="$(mktemp -d)"
+trap 'rm -rf "$PACK_DIR"' EXIT
+TARBALL="$("$NODE_BIN/npm" pack --silent --pack-destination "$PACK_DIR" "$SOURCE" | tail -n 1)"
+"$NODE_BIN/npm" install -g --prefix "$PREFIX" --no-audit --no-fund "$PACK_DIR/$TARBALL" >/dev/null
 CLI_JS="$PREFIX/lib/node_modules/@fde2e/desk/dist/desk.js"
 if [ ! -f "$CLI_JS" ]; then
   echo "安装后找不到 $CLI_JS" >&2

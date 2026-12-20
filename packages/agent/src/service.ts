@@ -37,6 +37,7 @@ const SERVICE_ENV_KEYS = [
   'DESK_TURN_SERVER',
   'DESK_TURN_USERNAME',
   'DESK_TURN_CREDENTIAL',
+  'DESK_TURN_SHARED_SECRET',
 ] as const;
 
 function serviceEnvPairs(): Array<[string, string]> {

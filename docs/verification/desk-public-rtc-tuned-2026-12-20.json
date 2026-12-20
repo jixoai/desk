@@ -1,0 +1,133 @@
+{
+  "startedAt": "2026-12-19T18:51:50.290Z",
+  "endedAt": "2026-12-19T18:52:26.332Z",
+  "scope": "public TURN quality test with reduced local engine profile",
+  "profile": {
+    "resolution": "3840x2160",
+    "fps": 30,
+    "bitrateStartBps": 2000000,
+    "bitrateMaxBps": 3000000
+  },
+  "authRedirectPath": "/__rtc/viewer",
+  "traceSource": "viewer-export",
+  "traceSummary": {
+    "pairs": [
+      "relay->prflx"
+    ],
+    "sampleCount": 19,
+    "liveSamples": 19,
+    "stalledSamples": 0,
+    "staleSamples": 0,
+    "maxConsecutiveStaleSamples": 0,
+    "resolutions": [
+      "3840x2160"
+    ],
+    "fps": {
+      "count": 18,
+      "p50": 24.01921537688281,
+      "p95": 45.10825984944983,
+      "max": 45.10825984944983
+    },
+    "hostFps": {
+      "count": 18,
+      "p50": 24.5266359220268,
+      "p95": 28.29711975745326,
+      "max": 28.29711975745326
+    },
+    "bridgeFps": {
+      "count": 18,
+      "p50": 24.514811031664966,
+      "p95": 28.979714177965658,
+      "max": 28.979714177965658
+    },
+    "rttMs": {
+      "count": 19,
+      "p50": 60,
+      "p95": 72,
+      "max": 72
+    },
+    "jitterMs": {
+      "count": 19,
+      "p50": 7,
+      "p95": 105,
+      "max": 105
+    },
+    "jitterBufferMs": {
+      "count": 18,
+      "p50": 21.678333333333317,
+      "p95": 1089.1390454545453,
+      "max": 1089.1390454545453
+    },
+    "decodeMs": {
+      "count": 18,
+      "p50": 8.338423076923084,
+      "p95": 11.071714285714279,
+      "max": 11.071714285714279
+    },
+    "mbps": {
+      "count": 18,
+      "p50": 1.2876259276628634,
+      "p95": 3.3849528011190713,
+      "max": 3.3849528011190713
+    },
+    "hostFrameGapMsMax": {
+      "count": 19,
+      "p50": 73.645,
+      "p95": 112.239,
+      "max": 112.239
+    },
+    "captureFrameIntervalMsMax": {
+      "count": 19,
+      "p50": 82.299,
+      "p95": 117.673,
+      "max": 117.673
+    },
+    "bridgeWriteMsMax": {
+      "count": 19,
+      "p50": 4.382,
+      "p95": 24.367,
+      "max": 24.367
+    },
+    "engineSenderQueueMs": {
+      "count": 19,
+      "p50": 0,
+      "p95": 13.976,
+      "max": 13.976
+    },
+    "engineAckRttMs": {
+      "count": 19,
+      "p50": 2.218329,
+      "p95": 4.26932,
+      "max": 4.26932
+    },
+    "engineOldestFrameMs": {
+      "count": 19,
+      "p50": 0,
+      "p95": 37.333,
+      "max": 37.333
+    },
+    "engineTargetBitrateMbps": {
+      "count": 19,
+      "p50": 3,
+      "p95": 3,
+      "max": 3
+    }
+  },
+  "connectedSamples": 19,
+  "videoAfterSampling": {
+    "width": 3840,
+    "height": 2160,
+    "frames": 448
+  },
+  "connectivityPassed": true,
+  "mediaStabilityPassed": true,
+  "teardownPassed": false,
+  "success": false,
+  "pageErrorCount": 0,
+  "failedRequestCount": 0,
+  "trace": "docs/verification/desk-public-rtc-tuned-2026-12-20-trace.jsonl",
+  "limitations": [
+    "One short observation on a single public Linux Chrome host; not 4K60 or long-duration acceptance."
+  ],
+  "teardownError": "Browser close exceeded the original 10-second cleanup deadline; media checks passed, but the original process exited 1."
+}

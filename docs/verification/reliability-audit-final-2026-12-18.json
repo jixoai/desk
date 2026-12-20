@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T12:34:47.774Z",
+  "updatedAt": "2026-12-20T03:16:26+08:00",
   "scope": {
     "repository": "desk only",
     "screenRelayForkTouched": false
@@ -101,12 +101,90 @@
     "maxMs": 38.102,
     "note": "Subsequent probes do not erase recorded timeout"
   },
+  "publicBrowserFollowup": {
+    "path": "docs/verification/desk-public-rtc-tuned-repeat-2026-12-20.json",
+    "browser": "Chrome for Testing 159 on Linux x86_64",
+    "samples": 19,
+    "liveSamples": 19,
+    "connectedSamples": 19,
+    "decodedFramesAfterSampling": 449,
+    "resolution": [
+      "3840x2160"
+    ],
+    "pairs": [
+      "relay->prflx"
+    ],
+    "stalledSamples": 0,
+    "connectivityEstablished": true,
+    "mediaStabilityPassed": true,
+    "teardownPassed": true,
+    "passed": true,
+    "profile": {
+      "fps": 30,
+      "bitrateStartBps": 2000000,
+      "bitrateMaxBps": 3000000
+    },
+    "limits": "Short test at a reduced local profile; 4K60/8Mbps and long-duration public reliability remain unproven."
+  },
+  "launchAgentAccessibilityFollowup": {
+    "path": "docs/verification/desk-launchagent-accessibility-2026-12-20.json",
+    "launchAgentRestarted": true,
+    "deskCuHealthHttpStatus": 200,
+    "deskRtcHealthHttpStatus": 200,
+    "accessibilityPointerInputPassed": true,
+    "coldStartScreenCaptureVerified": true,
+    "engineRecoverySeconds": 8.06,
+    "macOSRebootTested": false
+  },
+  "preDeploymentPublicBrowser": {
+    "path": "docs/verification/desk-public-rtc-2026-12-20.json",
+    "browser": "Chrome for Testing 159 on Linux x86_64",
+    "samples": 13,
+    "liveSamples": 12,
+    "connectedSamples": 13,
+    "resolution": [
+      "3840x2160"
+    ],
+    "pairs": [
+      "relay->prflx"
+    ],
+    "stalledSamples": 0,
+    "passed": true
+  },
   "remainingEvidenceGaps": [
-    "public relay and NAT/TURN browser WebRTC",
+    "public TURN stability at the original 4K60 / 8Mbps profile",
+    "long-duration public TURN video stability",
     "Safari automation",
     "Windows Chrome without hardware decode",
     "M6 hardware AV1 encoding",
     "real screen-relay 4K HEVC/AV1 control chain"
   ],
-  "decision": "No further monitoring performed after user requested stopping. Overall strict reliability acceptance remains not passed."
+  "decision": "Two short public TURN media tests at 4K30 with a 3Mbps cap had zero stalled samples; the repeat completed browser teardown and passed. The original 4K60/8Mbps profile still had stalled samples. No further 24-hour monitoring was performed after the user requested stopping; overall strict reliability acceptance remains not passed.",
+  "postDeploymentPublicBrowser": {
+    "path": "docs/verification/desk-public-rtc-postdeploy-2026-12-20.json",
+    "browser": "Chrome for Testing 159 on Linux x86_64",
+    "samples": 14,
+    "liveSamples": 14,
+    "liveSampleDefinition": "transportState=rtc-live; stalledSamples counts videoState=stalled",
+    "connectedSamples": 14,
+    "decodedFramesAfterSampling": 13,
+    "resolution": [
+      "3840x2160"
+    ],
+    "pairs": [
+      "relay->prflx"
+    ],
+    "stalledSamples": 10,
+    "connectivityEstablished": true,
+    "mediaStabilityPassed": false,
+    "passed": false
+  },
+  "recoveredEnginePublicBrowser": {
+    "path": "docs/verification/desk-public-rtc-recovered-2026-12-20.json",
+    "samples": 21,
+    "connectedSamples": 21,
+    "stalledSamples": 10,
+    "profile": "4K60 / 8Mbps start",
+    "passed": false
+  }
 }

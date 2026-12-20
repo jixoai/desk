@@ -30,8 +30,7 @@
    relay-engine（C++，上游原版，WS-only，预编译）
 ```
 
-回退顺序：`P2P` → `WS 中继`（现有隧道）。没有 TURN，也不需要有：WS 中继本身就是中继。
-信令走已有隧道，不新增端口与域名；媒体走 UDP 直连。
+回退顺序：`P2P` → `TURN 中继` → `WS 中继`（现有隧道）。信令走已有隧道，不新增设备端口；媒体优先走 UDP 直连，受限网络使用 TURN。
 
 ## 2. 关键决策（ADR）
 
@@ -46,7 +45,7 @@
 ### ADR-2 信令：同源 HTTP，经现有隧道到 agent
 - viewer 页面与信令同源（`https://<slug>.desk.fde2e.com`），复用现有 cookie 鉴权，无 CORS。
 - `POST /__rtc/offer`（同源、经隧道）→ agent 建 PeerConnection → 返回 answer SDP。
-- ICE 仅配置 STUN；打不通即回落。**不部署 TURN。**
+- ICE 默认配置 STUN；对称 NAT 或 UDP 受限网络可配置 TURN，coturn shared secret 由 desk-rtc 按小时生成临时凭据。
 - 会话与 relay 票据绑定：一个 viewer 页面一个 PeerConnection，页面关闭即回收。
 
 ### ADR-3 引擎：pin 版本 + CI 预编译，agent 直接 spawn

@@ -1,0 +1,44 @@
+{
+  "checkedAt": "2026-12-20T02:39:26+08:00",
+  "scope": "macOS LaunchAgent and Accessibility input probe",
+  "launchAgent": {
+    "label": "com.fde2e.desk",
+    "restartedViaLaunchctl": true,
+    "runs": 3,
+    "agentRunning": true,
+    "agentPidChanged": true
+  },
+  "services": {
+    "deskCuHealthHttpStatus": 200,
+    "deskRtcHealthHttpStatus": 200,
+    "agentState": "ready",
+    "screenRelayEngineReady": true
+  },
+  "accessibilityInput": {
+    "probe": "move the pointer to (0.52, 0.48), verify actual position, then restore to center",
+    "clicks": 0,
+    "cliOutcome": "sent",
+    "observedPointerLogicalPixels": [998, 518],
+    "restoredPointerLogicalPixels": [960, 540],
+    "passed": true
+  },
+  "screenCaptureCurrentSession": {
+    "width": 3840,
+    "height": 2160,
+    "passed": true
+  },
+  "screenCaptureColdStart": {
+    "passed": true,
+    "trigger": "SIGTERM to the previous relay-engine process",
+    "recoveredBy": "desk agent launched by launchd",
+    "recoverySeconds": 8.06,
+    "enginePidChanged": true,
+    "enginePortPreserved": 8080,
+    "agentPidPreserved": true,
+    "deskRtcPidPreserved": true,
+    "deskCuPidPreserved": true,
+    "newEngineScreenshot": { "width": 3840, "height": 2160 },
+    "newEngineInputVerified": true,
+    "limitation": "This exercises engine creation by the launchd-owned agent in the current login session; a full macOS reboot was not performed."
+  }
+}

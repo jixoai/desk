@@ -45,7 +45,7 @@ func splitList(raw string) []string {
 	return values
 }
 
-func buildICEServers(urls []string, username, credential string) ([]webrtc.ICEServer, error) {
+func buildICEServers(urls []string, username, credential, sharedSecret string) ([]webrtc.ICEServer, error) {
 	servers := make([]webrtc.ICEServer, 0, len(urls))
 	for _, raw := range urls {
 		if raw == "" {
@@ -54,12 +54,18 @@ func buildICEServers(urls []string, username, credential string) ([]webrtc.ICESe
 		server := webrtc.ICEServer{URLs: []string{raw}}
 		lower := strings.ToLower(raw)
 		if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
-			if username == "" || credential == "" {
-				return nil, fmt.Errorf("TURN server %q requires DESK_TURN_USERNAME and DESK_TURN_CREDENTIAL", raw)
+			if sharedSecret != "" {
+				if username == "" {
+					return nil, fmt.Errorf("TURN server %q requires DESK_TURN_USERNAME with DESK_TURN_SHARED_SECRET", raw)
+				}
+			} else if username == "" || credential == "" {
+				return nil, fmt.Errorf("TURN server %q requires DESK_TURN_USERNAME and DESK_TURN_CREDENTIAL or DESK_TURN_SHARED_SECRET", raw)
 			}
-			server.Username = username
-			server.Credential = credential
-			server.CredentialType = webrtc.ICECredentialTypePassword
+			if sharedSecret == "" {
+				server.Username = username
+				server.Credential = credential
+				server.CredentialType = webrtc.ICECredentialTypePassword
+			}
 		}
 		servers = append(servers, server)
 	}
@@ -109,20 +115,29 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
-	servers, err := buildICEServers(iceServers, os.Getenv("DESK_TURN_USERNAME"), os.Getenv("DESK_TURN_CREDENTIAL"))
+	turnUsername := os.Getenv("DESK_TURN_USERNAME")
+	turnSharedSecret := os.Getenv("DESK_TURN_SHARED_SECRET")
+	servers, err := buildICEServers(
+		iceServers,
+		turnUsername,
+		os.Getenv("DESK_TURN_CREDENTIAL"),
+		turnSharedSecret,
+	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "desk-rtc:", err)
 		os.Exit(2)
 	}
 
 	server := bridge.New(bridge.Options{
-		EnginePort: *enginePort,
-		Token:      *token,
-		TokenFile:  *tokenFile,
-		Platform:   *platform,
-		StateDir:   resolvedStateDir,
-		ICEServers: servers,
-		Log:        logger,
+		EnginePort:       *enginePort,
+		Token:            *token,
+		TokenFile:        *tokenFile,
+		Platform:         *platform,
+		StateDir:         resolvedStateDir,
+		ICEServers:       servers,
+		TURNSharedSecret: turnSharedSecret,
+		TURNUsername:     turnUsername,
+		Log:              logger,
 		// Software lanes are opt-in: a host without AV1 hardware would otherwise advertise
 		// a libsvtav1 lane that cannot hold a 4K stream.
 		AllowSoftwareCodecs: os.Getenv("DESK_RTC_ALLOW_SOFTWARE_CODECS") == "1",

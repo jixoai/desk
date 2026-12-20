@@ -121,8 +121,9 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 | `DEVICES_DEBUG` | 空 | 设为任意值时输出 debug 日志 |
 | `DESK_STUN_SERVERS` | `stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302` | 逗号分隔的 ICE/STUN 地址；设为空可禁用默认 STUN |
 | `DESK_TURN_SERVER` | 空 | 可选 TURN/TURNS 地址；用于对称 NAT 或 UDP 受限网络 |
-| `DESK_TURN_USERNAME` | 空 | TURN 用户名；配置 TURN 地址时必填 |
-| `DESK_TURN_CREDENTIAL` | 空 | TURN 密码；配置 TURN 地址时必填。`desk service install` 会将这些配置以仅当前用户可读的权限保存到服务定义 |
+| `DESK_TURN_USERNAME` | 空 | 静态 TURN 用户名；使用静态凭据时必填；shared-secret 模式下作为设备名后缀 |
+| `DESK_TURN_CREDENTIAL` | 空 | 静态 TURN 密码；可改用 `DESK_TURN_SHARED_SECRET` 生成短时密码。`desk service install` 会以仅当前用户可读权限保存服务配置 |
+| `DESK_TURN_SHARED_SECRET` | 空 | coturn REST API shared secret；按小时生成临时凭据，配置后可替代 `DESK_TURN_CREDENTIAL` |
 | `DESK_CODEC` | 引擎默认 | 逗号分隔的编码器偏好覆盖 |
 | `DESK_RTC_FORCE_CODECS` / `DESK_RTC_ALLOW_SOFTWARE_CODECS` | 空 | WebRTC 编码器覆盖；服务安装时一并保存，详见排障手册 |
 | `XDG_CONFIG_HOME` / `XDG_STATE_HOME` | `~/.config` / `~/.local/state` | 配置与运行态目录 |

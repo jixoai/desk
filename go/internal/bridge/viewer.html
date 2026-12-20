@@ -473,6 +473,15 @@ function rtcSample(inbound, pair, local, remote, state, metrics, now, prev) {
   const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
   const transportState = state === 'connected' && current.frames > 0 ? 'rtc-live' : 'rtc-connecting';
   const videoState = frames === null ? 'unknown' : frames > 0 ? 'flowing' : 'stalled';
+  const metricNum = value => Number.isFinite(value) ? value : null;
+  const engineMetrics = metrics?.engineMetrics ?? null;
+  const hostFrameGapMsMax = metricNum(metrics?.hostFrameGapMsMax);
+  const captureFrameIntervalMsMax = metricNum(metrics?.captureFrameIntervalMsMax);
+  const bridgeWriteMsMax = metricNum(metrics?.bridgeWriteMsMax);
+  const engineSenderQueueMs = metricNum(engineMetrics?.sender_queue_ms);
+  const engineAckRttMs = metricNum(engineMetrics?.ack_rtt_ms);
+  const engineOldestFrameMs = metricNum(engineMetrics?.oldest_frame_ms);
+  const engineTargetBitrateMbps = Number.isFinite(engineMetrics?.target_bitrate_bps) ? engineMetrics.target_bitrate_bps / 1_000_000 : null;
   const sample = { kind: 'sample', wall: new Date().toISOString(), intervalMs: elapsed,
     transportState, videoState,
     peerConnection: state, fps: frames === null ? null : frames * 1000 / elapsed, bytes,
@@ -483,6 +492,8 @@ function rtcSample(inbound, pair, local, remote, state, metrics, now, prev) {
     codec: metrics?.codec ?? null,
     hostFps: host !== null && hostTime ? host * 1000 / hostTime : null,
     captureMs: null, encodeMs: null, networkMs: null, latencyMs: null,
+    hostFrameGapMsMax, captureFrameIntervalMsMax, bridgeWriteMsMax,
+    engineSenderQueueMs, engineAckRttMs, engineOldestFrameMs, engineTargetBitrateMbps,
     transport: { rttMs }, rttMs, jitterMs: Number.isFinite(inbound.jitter) ? inbound.jitter * 1000 : null,
     jitterBufferMs: emitted && delta('jitterDelay') !== null ? delta('jitterDelay') * 1000 / emitted : null,
     decodeMs: frames && delta('decodeTime') !== null ? delta('decodeTime') * 1000 / frames : null,
@@ -550,7 +561,10 @@ document.addEventListener('keydown', revealUI, true);
 function waitForIceGathering(peer) {
   if (peer.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('ICE 候选收集超时')), ICE_GATHERING_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      const hasCandidates = /^a=candidate:/m.test(peer.localDescription?.sdp ?? '');
+      finish(hasCandidates ? undefined : new Error('ICE 候选收集超时且没有可用候选'));
+    }, ICE_GATHERING_TIMEOUT_MS);
     function finish(error) {
       clearTimeout(timer);
       peer.removeEventListener('icegatheringstatechange', check);
@@ -762,7 +776,11 @@ function summarizeTrace(samples) {
     staleSamples: samples.filter(row => row.stale === true).length, maxConsecutiveStaleSamples: maxStaleRun,
     resolutions: [...new Set(samples.filter(row => row.width && row.height).map(row => row.width + 'x' + row.height))],
     fps: measure('fps'), hostFps: measure('hostFps'), bridgeFps: measure('bridgeFps'), rttMs: measure('rttMs'), jitterMs: measure('jitterMs'),
-    jitterBufferMs: measure('jitterBufferMs'), decodeMs: measure('decodeMs'), mbps: measure('mbps') };
+    jitterBufferMs: measure('jitterBufferMs'), decodeMs: measure('decodeMs'), mbps: measure('mbps'),
+    hostFrameGapMsMax: measure('hostFrameGapMsMax'), captureFrameIntervalMsMax: measure('captureFrameIntervalMsMax'),
+    bridgeWriteMsMax: measure('bridgeWriteMsMax'), engineSenderQueueMs: measure('engineSenderQueueMs'),
+    engineAckRttMs: measure('engineAckRttMs'), engineOldestFrameMs: measure('engineOldestFrameMs'),
+    engineTargetBitrateMbps: measure('engineTargetBitrateMbps') };
 }
 
 document.getElementById('trace').addEventListener('click', () => {

@@ -13,7 +13,9 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
@@ -134,9 +136,11 @@ type Options struct {
 	Platform string
 	// TokenFile is re-read for every engine connection. The engine rotates this file when it
 	// restarts, so a token captured at bridge start would be silently rejected afterwards.
-	TokenFile  string
-	ICEServers []webrtc.ICEServer
-	Log        *slog.Logger
+	TokenFile        string
+	ICEServers       []webrtc.ICEServer
+	TURNSharedSecret string
+	TURNUsername     string
+	Log              *slog.Logger
 	// SessionIdleTimeout is how long a session may go without a frame, an input record or an
 	// event before it is reaped. Zero uses the default; negative disables reaping.
 	SessionIdleTimeout time.Duration
@@ -317,13 +321,21 @@ func (s *Server) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		diag := session.snapshotDiagnostics(r.Context())
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		payload := map[string]any{
 			"framesSent": session.sentFrames.Load(), "bridgeFramesSent": session.sentFrames.Load(),
 			"hostFramesReceived": session.receivedFrames.Load(), "sampledAtMs": time.Now().UnixMilli(),
 			"elapsedMs": time.Since(session.createdAt).Milliseconds(), "codec": session.codec,
-		})
+			"bridgeWriteMsMax":          diag.bridgeWriteMsMax,
+			"hostFrameGapMsMax":         diag.hostFrameGapMsMax,
+			"captureFrameIntervalMsMax": diag.captureFrameIntervalMsMax,
+		}
+		if diag.engineMetrics != nil {
+			payload["engineMetrics"] = diag.engineMetrics
+		}
+		_ = json.NewEncoder(w).Encode(payload)
 	})
 	mux.HandleFunc("GET /viewer", serveViewer)
 	mux.HandleFunc("GET /{$}", serveViewer)
@@ -526,7 +538,31 @@ func serveViewer(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleICE(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{"iceServers": s.opts.ICEServers})
+	_ = json.NewEncoder(w).Encode(map[string]any{"iceServers": s.iceServers()})
+}
+
+func coturnCredentials(sharedSecret, usernamePrefix string, now time.Time) (string, string) {
+	username := strconv.FormatInt(now.Add(time.Hour).Unix(), 10) + ":" + usernamePrefix
+	mac := hmac.New(sha1.New, []byte(sharedSecret))
+	_, _ = mac.Write([]byte(username))
+	return username, base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) iceServers() []webrtc.ICEServer {
+	servers := append([]webrtc.ICEServer(nil), s.opts.ICEServers...)
+	if s.opts.TURNSharedSecret == "" || s.opts.TURNUsername == "" {
+		return servers
+	}
+	username, credential := coturnCredentials(s.opts.TURNSharedSecret, s.opts.TURNUsername, time.Now())
+	for index := range servers {
+		if !hasServerScheme([]webrtc.ICEServer{servers[index]}, "turn:", "turns:") {
+			continue
+		}
+		servers[index].Username = username
+		servers[index].Credential = credential
+		servers[index].CredentialType = webrtc.ICECredentialTypePassword
+	}
+	return servers
 }
 
 // readOffer accepts the SDP as a request body (POST) or as a base64url query parameter (GET).
@@ -564,7 +600,7 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pc, err := s.api.NewPeerConnection(webrtc.Configuration{ICEServers: s.opts.ICEServers})
+	pc, err := s.api.NewPeerConnection(webrtc.Configuration{ICEServers: s.iceServers()})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1058,14 +1094,85 @@ type Session struct {
 	lastKeyframe  time.Time
 	// lastActivity is the last proof of life from the viewer side; the reaper closes
 	// sessions that never show one.
-	lastActivity   time.Time
-	createdAt      time.Time
-	viewerID       string
-	clientIP       string
-	userAgent      string
-	timeline       rtpTimeline
-	sentFrames     atomic.Uint64
-	receivedFrames atomic.Uint64
+	lastActivity              time.Time
+	createdAt                 time.Time
+	viewerID                  string
+	clientIP                  string
+	userAgent                 string
+	timeline                  rtpTimeline
+	sentFrames                atomic.Uint64
+	receivedFrames            atomic.Uint64
+	diagMu                    sync.Mutex
+	lastFrameAt               time.Time
+	lastCaptureUS             uint64
+	maxHostFrameGapUs         int64
+	maxCaptureFrameIntervalUs uint64
+	maxBridgeWriteUs          int64
+}
+
+type sessionDiagnostics struct {
+	bridgeWriteMsMax          *float64
+	hostFrameGapMsMax         *float64
+	captureFrameIntervalMsMax *float64
+	engineMetrics             *engine.Metrics
+}
+
+func (s *Session) recordFrameTiming(captureUS uint64, receivedAt time.Time, writeDuration time.Duration) {
+	s.diagMu.Lock()
+	defer s.diagMu.Unlock()
+	writeUs := writeDuration.Microseconds()
+	if writeUs > s.maxBridgeWriteUs {
+		s.maxBridgeWriteUs = writeUs
+	}
+	if !s.lastFrameAt.IsZero() {
+		gapUs := receivedAt.Sub(s.lastFrameAt).Microseconds()
+		if gapUs > s.maxHostFrameGapUs {
+			s.maxHostFrameGapUs = gapUs
+		}
+	}
+	s.lastFrameAt = receivedAt
+	if captureUS > 0 {
+		if s.lastCaptureUS > 0 && captureUS > s.lastCaptureUS {
+			intervalUs := captureUS - s.lastCaptureUS
+			if intervalUs > s.maxCaptureFrameIntervalUs {
+				s.maxCaptureFrameIntervalUs = intervalUs
+			}
+		}
+		s.lastCaptureUS = captureUS
+	}
+}
+
+func (s *Session) snapshotDiagnostics(ctx context.Context) sessionDiagnostics {
+	s.diagMu.Lock()
+	writeUs := s.maxBridgeWriteUs
+	gapUs := s.maxHostFrameGapUs
+	captureIntervalUs := s.maxCaptureFrameIntervalUs
+	s.maxBridgeWriteUs = 0
+	s.maxHostFrameGapUs = 0
+	s.maxCaptureFrameIntervalUs = 0
+	s.diagMu.Unlock()
+
+	var out sessionDiagnostics
+	if writeUs > 0 {
+		value := float64(writeUs) / 1000.0
+		out.bridgeWriteMsMax = &value
+	}
+	if gapUs > 0 {
+		value := float64(gapUs) / 1000.0
+		out.hostFrameGapMsMax = &value
+	}
+	if captureIntervalUs > 0 {
+		value := float64(captureIntervalUs) / 1000.0
+		out.captureFrameIntervalMsMax = &value
+	}
+	if s.srv != nil && s.srv.opts.EnginePort > 0 {
+		metricsCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+		defer cancel()
+		if metrics, err := engine.FetchMetrics(metricsCtx, s.srv.opts.EnginePort, s.srv.opts.token()); err == nil {
+			out.engineMetrics = &metrics
+		}
+	}
+	return out
 }
 
 type sessionSummary struct {
@@ -2065,6 +2172,7 @@ func (s *Session) pump(conn engineStream) error {
 			if err != nil {
 				continue
 			}
+			receivedAt := time.Now()
 			s.receivedFrames.Add(1)
 			s.touch()
 			payloads := payloader.Payload(rtpPayloadBudget, video.Data)
@@ -2088,6 +2196,7 @@ func (s *Session) pump(conn engineStream) error {
 					return fmt.Errorf("write rtp: %w", err)
 				}
 			}
+			s.recordFrameTiming(video.CaptureUS, receivedAt, time.Since(receivedAt))
 			frames++
 			s.sentFrames.Add(1)
 			if frames == 1 || frames%120 == 0 {

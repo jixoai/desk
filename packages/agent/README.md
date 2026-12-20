@@ -90,11 +90,12 @@ desk doctor
 | `DEVICES_DEBUG` | 设为任意值时输出 debug 日志（隧道帧、stream 生命周期） |
 | `DESK_STUN_SERVERS` | 逗号分隔的 ICE/STUN 地址；默认使用 Cloudflare 与 Google 公共 STUN，设为空可禁用 |
 | `DESK_TURN_SERVER` | 可选 TURN/TURNS 地址；对称 NAT 或 UDP 受限网络可配置 |
-| `DESK_TURN_USERNAME` / `DESK_TURN_CREDENTIAL` | TURN 账号与密码；配置 TURN 地址时均必填 |
+| `DESK_TURN_USERNAME` / `DESK_TURN_CREDENTIAL` | TURN 静态账号与密码；使用静态凭据时均必填 |
+| `DESK_TURN_SHARED_SECRET` | coturn REST API shared secret；按小时生成临时 TURN 凭据，可替代静态密码 |
 | `DESK_RTC_FORCE_CODECS` / `DESK_RTC_ALLOW_SOFTWARE_CODECS` | WebRTC 编码器覆盖选项 |
 | `XDG_CONFIG_HOME` / `XDG_STATE_HOME` | 配置 / 运行态目录 |
 
-`desk service install` 会保存上述 ICE 与编码器设置；修改后需重新运行该命令。TURN 凭据会写入用户服务定义文件，该文件权限设为仅当前用户可读。
+`desk service install` 会保存上述 ICE 与编码器设置；修改后需重新运行该命令。shared secret 与静态 TURN 凭据都会写入用户服务定义文件，该文件权限设为仅当前用户可读。
 
 ## 注意
 

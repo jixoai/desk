@@ -1,0 +1,37 @@
+{
+  "checkedAt": "2026-12-20T01:57:45+08:00",
+  "scope": "post-deployment public Relay and TURN browser path",
+  "relay": {
+    "healthHttpStatus": 200,
+    "healthOk": true,
+    "version": "0.1.1",
+    "viewerRouteHttpStatus": 200
+  },
+  "browser": {
+    "platform": "Linux x86_64",
+    "browser": "Chrome for Testing 159",
+    "video": {
+      "width": 3840,
+      "height": 2160,
+      "framesAfterSampling": 13
+    },
+    "traceSamples": 14,
+    "liveSamples": 14,
+    "liveSampleDefinition": "transportState=rtc-live; this does not imply that videoState is playing",
+    "connectedSamples": 14,
+    "stalledSamples": 10,
+    "selectedPair": "relay->prflx",
+    "finalConnectionState": "connected",
+    "finalIceConnectionState": "connected",
+    "pageErrors": 0
+  },
+  "assessment": {
+    "turnConnectivityEstablished": true,
+    "mediaStabilityPassed": false,
+    "reason": "The browser established a 4K TURN-relayed peer connection, but 10 of 14 samples were stalled and only 13 video frames had decoded by the end of sampling."
+  },
+  "limitations": [
+    "This is one post-deployment browser run and does not establish sustained public video stability.",
+    "This result verifies the public TURN media path; it does not cover Safari, Windows without hardware decode, M6 AV1 hardware encoding, or real HEVC/AV1 engine lanes."
+  ]
+}

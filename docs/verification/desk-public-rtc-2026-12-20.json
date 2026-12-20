@@ -1,0 +1,34 @@
+{
+  "checkedAt": "2026-12-20T01:15:18+08:00",
+  "scope": "desk only; public relay and TURN browser path",
+  "screenRelayForkTouched": false,
+  "browser": {
+    "platform": "Linux x86_64",
+    "browser": "Chrome for Testing 159.0.8154.112",
+    "viewerOrigin": "https://kingsword09-mac-mini-b6f5.desk.fde2e.com",
+    "video": { "width": 3840, "height": 2160, "decodedFrames": 308 },
+    "traceSamples": 13,
+    "liveSamples": 12,
+    "connectedSamples": 13,
+    "stalledSamples": 0,
+    "pairs": ["relay->prflx"],
+    "resolutions": ["3840x2160"],
+    "finalConnectionState": "connected",
+    "finalIceConnectionState": "connected",
+    "selectedPair": { "localType": "relay", "remoteType": "prflx", "protocol": "udp", "rttMs": 64 }
+  },
+  "turn": {
+    "server": "turn:47.117.152.3:3480?transport=udp",
+    "credentialMode": "coturn REST API shared secret; hourly HMAC username",
+    "staticCredentialConfigured": false
+  },
+  "artifacts": {
+    "script": ".agents/e2e/desk-public-rtc.mjs",
+    "trace": "docs/verification/desk-public-rtc-2026-12-20-trace.jsonl",
+    "rawResult": "/tmp/desk-public-rtc-result-shared-secret.json"
+  },
+  "limits": [
+    "This proves the public TURN browser path on one Linux Chrome host.",
+    "It does not prove Safari, Windows without hardware decode, M6 AV1 hardware encoding, or real HEVC/AV1 engine lanes."
+  ]
+}

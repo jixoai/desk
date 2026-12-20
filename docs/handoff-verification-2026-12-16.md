@@ -1,12 +1,25 @@
 # Desk 交接后续验收报告
 
-更新时间为 2026-12-18 20:47（Asia/Shanghai）
+更新时间为 2026-12-20 03:16（Asia/Shanghai）
 
 ## 范围与结论
 
-本报告只覆盖 desk 项目。未读取、修改或运行用户本地的 screen-relay fork。被测版本为 `/tmp` 隔离安装的 desk 发布包，engine 使用 npm 上游 screen-relay 0.2.0。
+本报告只覆盖 desk 项目。未读取、修改或运行用户本地的 screen-relay fork。原 24 小时窗口使用 `/tmp` 隔离安装的 desk 发布包；2026-12-20 的启动权限与公网测试使用本机安装的 desk。engine 均使用 npm 上游 screen-relay 0.2.0。
 
-代码、候选发布包、回归脚本和本机浏览器证据已更新。最终候选来自提交 `5553d82`，tarball SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`，桥构建指纹为 `5553d82`。第一轮最终包观察有 23 小时 59 分 59.696 秒连续 topology 样本，桌面 agent/bridge/engine PID 和端口都未变化，日志目标计数为零。监控侧 agent 断开后出现约 53 分钟样本空档，用户要求不再重跑。运行证据很强，但不把空档内无样本的时段写成严格连续验收通过。公网只读健康接口返回 HTTP 200，浏览器 WebRTC 仍未验证。其他操作系统和特定硬件证据也不完整。
+代码、候选发布包、回归脚本和浏览器证据已更新。LaunchAgent 独立创建 engine 后的屏幕采集与 Accessibility 指针输入已通过。公网原 4K60/8Mbps 配置仍有停帧；本机改为 4K30、起始 2Mbps/上限 3Mbps 后，两轮短测各 19 个样本均无停帧，第二轮完整通过浏览器清理。它是当前网络下的缓解配置，不能证明原 4K60 或长期可靠性。原连续 topology 样本距 24 小时差 0.304 秒且随后有监控空档，按用户要求不重跑，严格可靠性验收仍不标通过。其他操作系统和特定硬件证据仍不完整。
+
+## 2026-12-20 补充：公网 TURN 与动态凭据
+
+- 本机 `desk` 已安装到 `~/.local/bin/desk`。用户开启 Accessibility 后，launchd 重启与实际 engine 退出恢复均已复测：旧 engine 退出后，launchd 下的 agent 约 8.06 秒内在原端口 8080 拉起新 engine，agent、CU 与 RTC 桥 PID 保持不变。新 engine 截屏为 `3840×2160`；无点击地移动指针到 `(998, 518)` 并恢复 `(960, 540)`，实际位置由 CoreGraphics 读回。CU/RTC health 返回 200，证明当前登录会话下 launchd 创建 engine 的屏幕采集与 Accessibility 输入均可用。本轮未重启 macOS。详见 `verification/desk-launchagent-accessibility-2026-12-20.json`。
+- 通过公网 ticket 打开设备 viewer，在独立公网 Linux Chrome for Testing 159 环境中完成两轮实测。最终动态 shared-secret 配置使用 `DESK_TURN_SHARED_SECRET`，没有保存静态 `DESK_TURN_CREDENTIAL`。
+- 部署前一轮解码 `3840x2160`，累计解码 308 帧；13 个 trace 样本中 12 个为 `rtc-live`、13 个为 `connected`、零 stalled，ICE 选中 `relay->prflx` UDP pair，RTT 约 `64ms`。证据见 `verification/desk-public-rtc-2026-12-20-trace.jsonl` 与摘要 JSON。
+- 生产 Relay 更新后，健康接口和 `/__rtc/viewer` 均返回 HTTP 200。复测有 14/14 个样本处于 `rtc-live` 与 `connected`，ICE 仍选中 `relay->prflx`，但 10 个样本标记为 stalled，采样末尾只累计 13 个解码帧。它证明公网 TURN 建链与 4K 视频帧到达，但媒体稳定性未通过；摘要见 `verification/desk-public-rtc-postdeploy-2026-12-20.json`。
+- launchd 创建新 engine 后按原 4K60、8Mbps 配置再次公网测试。21/21 样本保持连接，10 个 stalled，末尾累计 58 个解码帧；RTT p95 为 1040ms，jitter p95 为 475ms，engine ACK RTT p95 为 30.5ms。这些诊断显示链路存在明显排队或拥塞特征，但尚不能据此确定根因。完整 viewer trace 与摘要见 `verification/desk-public-rtc-recovered-2026-12-20-trace.jsonl` 和同前缀 JSON。
+- 本机新增 `~/.config/screen-relay/config.yaml`，采用 30fps、码率 min/start/max 为 1/2/3Mbps，分辨率仍为 3840×2160；LaunchAgent 从停止的 engine 状态重新启动成功。两轮公网短测各 19/19 样本连接、零 stale/stalled，累计解码分别为 448、449 帧。第二轮接收 fps p50 为 24.13、p95 为 29.00，RTT p95 为 66ms，jitter p95 为 10ms，jitter buffer p95 为 40.67ms，页面错误为零；浏览器清理成功，脚本退出 0。第一轮媒体通过，但浏览器关闭超过旧脚本 10 秒上限，退出 1，因此只记媒体检查通过。证据为 `verification/desk-public-rtc-tuned-2026-12-20.json`、`verification/desk-public-rtc-tuned-repeat-2026-12-20.json` 及对应 trace。
+- 降低发送压力后停帧消失，是当前网络容量不足或排队的支持证据；本次同时调整了 fps 和码率，不能把改善单独归因于其中一个参数。未宣称拥塞控制已自动实现，也未宣称历史 342ms 尖峰根因已经确认。本机保留上述缓解配置，仓库的默认编码参数没有因此修改。
+- 收尾只读检查时 CU、RTC health 均为 200，engine 为 `ready`、3840×2160、30fps；编码器已自动回退到 `x264`。因此短测结果不作为 VideoToolbox 持续硬编或 HEVC 的验收证据。viewer 3 项回归、OpenSpec 全部规范/change 严格校验、归档任务校验和 `git diff --check` 通过，新增 JSON 与 trace 样本计数一致。
+- 为真实公网路径补了 ICE gather 超时容错：已有候选时提交当前 SDP；没有候选时才报错。desk-rtc 支持 coturn REST shared-secret，按小时用 HMAC 生成短时 TURN 凭据；本机 LaunchAgent 使用该模式，没有保存静态 TURN 密码。
+- `add-connection-roster-and-reconnect-pause` 已归档，生成 `device-connections` 与 `reconnect-control` 主规范；HEVC/AV1 change 仍有 6 项待完成。
 
 ## 发布包与自动化测试
 
@@ -24,7 +37,7 @@
 - 最新发布包隔离 agent 上做了引擎重启回归。screen-relay PID 从 `47745` 换为 `85012`，引擎端口 `18993` 不变。agent PID `51249`、bridge PID `51265`、bridge 端口 `50371` 保持不变，token 文件轮换。打开的 Chrome viewer 继续接收 3840×2160 画面，trace 为 180/180 live、connected，零 stalled、零 stale，尾部 8 个样本均正常。证据见 `verification/desk-engine-same-bridge-viewer.json` 与 trace JSONL。
 - 基于 `0aa49eb` 的提交包也重跑了同桥引擎重启，规避先前隔离 engine 在 60 fps 时失去采集尺寸的情况后验证成功。screen-relay PID 从 `11721` 换为 `24933`，引擎端口 `18993` 不变。agent PID `12448`、bridge PID `12462`、bridge 端口 `49611` 保持不变，token 文件与 bridge 启动 token 不同。Chrome viewer 持续显示 3840×2160，trace 为 180/180 live、connected，零 stalled、零 stale。证据见 `verification/desk-engine-same-bridge-viewer-committed.json` 与 trace JSONL。
 - 该隔离 engine 的初次 60 fps 回归也发生了采集失败，日志为 `Unsupported display size 0x0 for H.264 level 5.2 at 60 fps`。查询到的系统显示器仍为在线 3840×2160。以 30 fps 重启隔离 engine 后，health 正常，浏览器恢复测试通过。此为该临时上游 engine 会话的采集问题，正式 soak engine 未受影响。
-- 生产只读探测中，`https://desk.fde2e.com/api/health` 返回 HTTP 200，浏览器能打开控制台但停在管理员登录页。本轮没有使用管理员凭据，也没有连接生产设备。因此公网 WebRTC 和公网 NAT 路径仍无证据。
+- 2026-12-17 的生产只读探测仅确认健康接口 HTTP 200 和控制台登录页，未连接生产设备；该旧探测不作为媒体验收。2026-12-20 新增的公网 TURN 证据与其媒体质量限制见前述补充。
 - 最终候选包 `/tmp/desk-final-5553d82/fde2e-desk-0.1.1.tgz` 的 SHA-256 为 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。隔离安装、CLI smoke、全平台 bridge 打包和 Chrome 158 viewer 连接均通过。完整输出见 `verification/package-smoke-5553d82-2026-12-17.txt`、`verification/final-validation-5553d82-2026-12-17.txt`。最终包的全套构建、OpenSpec、Node、Go race 和 48 项 agent 测试均通过。
 
 ## 原三项验收标准
@@ -32,7 +45,7 @@
 | 标准 | 当前结果 | 证据和缺口 |
 |---|---|---|
 | 一个 agent 恰好一个 `desk-rtc`，端口在会话内稳定 | 强正向证据，严格连续 24 小时样本仍未完整证明 | 最终包 SHA-256 `dee49634359ce7a26f71ba36eab6eaee2fd85aee4d5d2a9acddbb67fc49b911e`。第一轮连续段有 17,023 个样本、86,399.696 秒，PID `80049`、bridge PID `80072`、端口 `64180`、engine PID `71067` 没有变化。离 24 小时只差 0.304 秒，随后监控侧 agent 断开约 53 分钟。用户说明这是监控侧空档，并要求停止继续跑 24 小时。空档内没有样本，报告保留此证据限制。 |
-| viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机 H.264、合成 HEVC/AV1 trace 通过，公网未验证 | 最终包在 agent 重启后稳定窗口的 Chrome 158 trace 为 180/180 live、connected，3840×2160，候选对 `host->host`，零 stale/stalled。摘要和原始 trace 为 `verification/desk-final-5553d82-stable-browser.json` 与同前缀 JSONL。刚重启后的另一份 trace 保留了 4 个重新协商样本，未被用于稳定窗口结论。历史双 viewer、HEVC 与 AV1 bridge/browser trace 也均含非空 pairs。本机候选对不能证明公网 NAT 穿透。 |
+| viewer trace 有 `rtc-live`、`peerConnection: connected` 和非空 `pairs` | 本机通过；公网 4K30/3Mbps 上限的短测通过，原 4K60 未通过 | 本机 H.264 trace 为 180/180 live、connected。公网原配置两轮分别有 10/14、10/21 stalled；降低 fps 和码率后两轮各 19/19 connected、零 stalled，候选对均为 `relay->prflx`。第二轮完整脚本退出 0，累计解码 449 帧。这里 `rtc-live` 是传输态，媒体质量另外按 `videoState` 判定。 |
 | 连续 24 小时 `engine not ready` 与 `已失联` 为零 | 日志扫描通过 | 第一轮从基线字节偏移扫描了 agent 与 engine 日志，文件未轮转，扫描区间超过 24 小时，两类目标字符串都为零。日志扫描结果单独成立，不弥补第 1 项的拓扑样本空档。 |
 
 ### 两个 24 小时观察窗口需要分别解释
@@ -122,11 +135,12 @@ SafariDriver 拒绝创建会话，要求启用 Safari 的「允许远程自动�
 
 同一隔离重编 engine 直接接入最终包的 `desk-rtc` 后，Chrome 实测 6/6 个样本为 `rtc-live`、`connected`，分辨率 3840×2160，候选对 `host->host`，stale/stalled 均为零。engine 日志显示本机 4K30 的 VideoToolbox 超预算后回退 x264，所以这项补充证据证明的是“重编 engine 后 RTC/H.264 链路可用”，不是 HEVC 硬编通过。直连 bridge 页面还会请求 relay 才提供的 `/__desk/*` 辅助接口并收到 404，这些请求不影响 offer、视频帧或 trace。证据见 `verification/desk-recompiled-engine-rtc-2026-12-18.json` 和同前缀 trace。
 
-OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change 仍保留 Safari/Windows 实测、真实 engine 的 H.265 输入/剪贴板/光标/ACK/码率控制、M6 AV1 硬件编码、fork 包发布和真实 screen-relay HEVC 浏览器画面。合成 bridge/browser 回归没有把这些任务标为完成。
+OpenSpec 的连接清单与暂停恢复 change 已全部完成并归档。HEVC/AV1 change 仍保留 Safari/Windows 实测、真实 engine 的 H.265 输入/剪贴板/光标/ACK/码率控制、M6 AV1 硬件编码、fork 包发布和真实 screen-relay HEVC 浏览器画面。合成 bridge/browser 回归没有把这些任务标为完成。
 
 ## 工作区和环境状态
 
-- 源码修复提交为 `14adf73`、`8a91641`、`5553d82`，`main` 当前比 `origin/main` 超前 50 个提交，尚未推送。最终包和观察数据均存放在 `/tmp`，报告中的旧候选窗口已明确标记为过期。
+- 24 小时观察窗口对应的源码修复提交为 `14adf73`、`8a91641`、`5553d82`。早前复测结束时 HEAD 为 `d28489d`，本地代码和验收证据尚未提交；随后在提交前同步远端至 `ac52eee`，保留远端输入所有权与超时修复，并合入本地 TURN、诊断、安装与规范归档改动。历史候选包留在 `/tmp`，脱敏公网 trace 与摘要已复制至 `docs/verification/`。
+- 同步后的 `pnpm test`、`pnpm typecheck`、全量 `go test -race ./...`、`go vet ./...`、`pnpm bundle` 与 `pnpm test:package` 均通过；OpenSpec 全部 change/spec 严格校验、归档任务校验、脚本语法与 `git diff --check` 通过。这些是同步后的代码与打包检查，未重新运行桌面或公网端到端测试，不替代前述实际运行证据。
 - `pnpm-lock.yaml` 改动随本次工作提交保留。
 - 更早隔离安装上游 engine 曾增加／升级 Homebrew 依赖，状态没有回滚。
 - 初次夹具曾把 Relay 数据目录误设到仓库忽略目录 `data/`。该次单个测试 state 文件已移动到 `/tmp/desk-current-final-e2e/first-attempt-repo-data/`。后续 Relay、agent、engine 数据均位于 `/tmp`。
@@ -138,4 +152,11 @@ OpenSpec 的连接清单与暂停恢复 change 已全部完成。HEVC/AV1 change
 - 第一轮 agent 和 engine 日志均从基线字节偏移扫描，文件未轮转；扫描跨度超过 24 小时，`engine not ready` 与 `已失联` 均为零，因此日志条件通过。第一轮严格 verifier 仍因拓扑采样空档和单次 health 超时返回失败。
 - 在 `2026-12-18T06:42:58.065Z`，bridge health 探测一次超过 900ms。异常样本中的 agent/bridge/engine PID、父子关系、bridge listener 端口、engine ready 状态和 token 均与前后样本一致，后续探测成功。另有 60 次 250ms 间隔的只读探测全部成功，p95 约 2.5ms。health 异常和后续探测均保留在 `verification/bridge-health-probe-2026-12-18.json`。
 - 用户要求停止后，第二轮观察运行约 12 分 39 秒、150 个样本，无拓扑、health、日志轮转或目标日志异常，随后 watcher 与隔离 engine/agent 已停止。此短窗口不用于 24 小时判定，也没有与第一轮拼接。
-- 逐项审计见 `verification/reliability-audit-final-2026-12-18.json`，验收状态快照见 `verification/reliability-acceptance-2026-12-17.json`。本机浏览器 criterion 2 通过，日志扫描 criterion 3 通过，criterion 1 有强正向但未形成无间断 24 小时 topology 样本。整体 reliability acceptance 不标通过。公网浏览器 WebRTC、Safari、Windows 无硬解、M6 AV1 硬件编码和真实 4K HEVC/AV1 仍未验证。
+- 逐项审计见 `verification/reliability-audit-final-2026-12-18.json`，旧验收快照见 `verification/reliability-acceptance-2026-12-17.json`。本机浏览器 criterion 2 通过；公网在降低至 4K30、3Mbps 上限后通过短测，原 4K60/8Mbps 仍有停帧。日志扫描 criterion 3 通过，criterion 1 有强正向但未形成无间断 24 小时 topology 样本。整体 reliability acceptance 不标通过。Safari、Windows 无硬解、M6 AV1 硬件编码和真实 4K HEVC/AV1 仍未验证。
+
+### 后续工作补齐（2026-12-20）
+
+- 公网 TURN 已能在本机缓解配置 4K30、3Mbps 上限下通过短测，两轮各 19 个样本零停帧。原 4K60/8Mbps 与公网长期质量仍未通过。原 24 小时 topology 连续样本仍少 0.304 秒并有监控空档，按用户此前要求不重跑，整体严格可靠性验收仍未通过。
+- 历史 `342ms` 尖峰未复现，根因仍未知。viewer trace 新增宿主帧间隔、capture timestamp 帧间隔、bridge RTP 写入耗时、engine sender queue、ACK RTT、oldest frame 与 target bitrate，供后续复现时分段定位；旧上游 `captureMs`、`encodeMs`、单向 `networkMs`、`latencyMs` 仍不可得。
+- 本机 `.local/bin/desk` 已安装；LaunchAgent 重启、实际 engine 退出后同端口恢复、4K 截屏和 Accessibility 指针输入均已复测通过。生产 Relay 已更新，`/api/health` 与 `/__rtc/viewer` 返回 HTTP 200；本机保留 4K30、3Mbps 上限的缓解配置，原 4K60 配置的停帧尚未解决。
+- Safari、Windows 无硬解、真实 H.265 engine 控制闭环、M6 AV1 硬件编码及真实 HEVC/AV1 桌面链路仍待完成。

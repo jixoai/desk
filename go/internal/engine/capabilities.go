@@ -28,7 +28,23 @@ type LaneCapabilities struct {
 // Capabilities is the subset of /capabilities the bridge needs to decide which
 // codecs it may offer.
 type Capabilities struct {
-	Lanes []LaneCapabilities `json:"lanes"`
+	Encoder         string             `json:"encoder"`
+	HardwareEncoder bool               `json:"hardware_encoder"`
+	EncoderState    string             `json:"encoder_state"`
+	Lanes           []LaneCapabilities `json:"lanes"`
+}
+
+// Metrics is the live flow-control telemetry exposed by the engine's /metrics endpoint.
+type Metrics struct {
+	InflightFrames   int     `json:"inflight_frames"`
+	InflightBytes    int     `json:"inflight_bytes"`
+	TargetBitrateBps uint64  `json:"target_bitrate_bps"`
+	SenderQueueMs    float64 `json:"sender_queue_ms"`
+	AckRttMs         float64 `json:"ack_rtt_ms"`
+	OldestFrameMs    float64 `json:"oldest_frame_ms"`
+	FramesEncoded    uint64  `json:"frames_encoded"`
+	FramesAcked      uint64  `json:"frames_acked"`
+	AdmissionAgeMs   float64 `json:"admission_age_ms"`
 }
 
 // FetchCapabilities reads the engine's /capabilities document.
@@ -70,4 +86,30 @@ func (c Capabilities) HardwareCodecs() []string {
 		}
 	}
 	return codecs
+}
+
+// FetchMetrics reads the engine's /metrics endpoint when available.
+func FetchMetrics(ctx context.Context, port int, token string) (Metrics, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/metrics", port), nil)
+	if err != nil {
+		return Metrics{}, err
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	response, err := client.Do(request)
+	if err != nil {
+		return Metrics{}, fmt.Errorf("metrics: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		return Metrics{}, fmt.Errorf("metrics: HTTP %s: %s", response.Status, string(body))
+	}
+	var metrics Metrics
+	if err := json.NewDecoder(response.Body).Decode(&metrics); err != nil {
+		return Metrics{}, fmt.Errorf("metrics: decode: %w", err)
+	}
+	return metrics, nil
 }
