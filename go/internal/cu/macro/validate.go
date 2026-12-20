@@ -297,7 +297,7 @@ func validateParamValue(spec ParamSpec, value any, path string, issues *issueLis
 	case ParamInteger:
 		number, ok := integerValue(value)
 		if !ok {
-			issues.add(path, fmt.Sprintf("must be an exact integer between %d and %d", -MaxExactInteger, MaxExactInteger))
+			issues.add(path, fmt.Sprintf("must be an exact integer between %d and %d", int64(-MaxExactInteger), int64(MaxExactInteger)))
 			return
 		}
 		validateNumberRange(spec, number, path, issues)
