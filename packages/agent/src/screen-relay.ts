@@ -87,7 +87,7 @@ export function resolveScreenRelayCli(): string {
     }
   }
   throw new Error(
-    '找不到 screen-relay。请先安装: npm i -g screen-relay 或把它作为依赖安装；也可用 SCREEN_RELAY_BIN 指定路径。',
+    '找不到 screen-relay。请安装包含锁定引擎的 @fde2e/desk，或用 SCREEN_RELAY_BIN 指定自定义 CLI 路径。',
   );
 }
 

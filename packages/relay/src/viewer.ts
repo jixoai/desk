@@ -81,7 +81,14 @@ export function handleViewerHttp(ctx: RelayContext, slug: string, req: IncomingM
     }
     const cookie = buildCookie(VIEW_COOKIE, viewerCookieValue(ctx.config.cookieSecret, device.id), cookieOptions(ctx));
     const viewer = url.searchParams.get('viewer') ?? '';
-    const suffix = /^[A-Za-z0-9_-]{12,64}$/.test(viewer) ? `?viewer=${encodeURIComponent(viewer)}` : '';
+    const redirectParams = new URLSearchParams();
+    if (/^[A-Za-z0-9_-]{12,64}$/.test(viewer)) redirectParams.set('viewer', viewer);
+    const codec = url.searchParams.get('codec') ?? '';
+    if (['h264', 'hevc', 'h265', 'av1'].includes(codec)) redirectParams.set('codec', codec);
+    if (url.searchParams.get('view') === 'watch' || url.searchParams.get('readonly') === '1' || url.searchParams.get('scope') === 'watch') {
+      redirectParams.set('view', 'watch');
+    }
+    const suffix = redirectParams.size ? `?${redirectParams}` : '';
     res.writeHead(302, { location: '/__rtc/viewer' + suffix, 'set-cookie': cookie, 'cache-control': 'no-store' });
     res.end();
     return;

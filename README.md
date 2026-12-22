@@ -65,13 +65,10 @@ SERVER=fde2e-cloud ./deploy/deploy.sh
 
 ### 3. 注册设备
 
-设备需要 Node.js ≥ 22，以及 screen-relay（engine）。
+设备需要 Node.js ≥ 22。`@fde2e/desk` 发布包内含锁定的 screen-relay codec CLI 与源码，首次运行时按本机平台编译 engine。
 
 ```bash
-# engine：全局安装，或用 SCREEN_RELAY_BIN 指向已有可执行文件
-npm i -g screen-relay
-
-# 设备端 CLI（一个包 @fde2e/desk，内含 desk 与 desk-relay 两个命令）
+# 设备端 CLI（内含 desk、desk-relay 与锁定的 screen-relay codec source）
 npm i -g @fde2e/desk
 
 desk enroll https://desk.fde2e.com --code ABCDE-FGHJK

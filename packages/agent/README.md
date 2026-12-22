@@ -8,14 +8,14 @@ Desk 的设备端 CLI（bin：`desk`）。负责三件事：用一次性注册�
 
 ## 安装
 
-需要 Node.js ≥ 22，以及 screen-relay（提供 engine）。
+需要 Node.js ≥ 22。正式 `@fde2e/desk` 发布包内含锁定的 screen-relay codec CLI 与源码；首次串流时按本机平台编译 engine。
 
 ```bash
 pnpm install
 pnpm --filter @fde2e/desk-agent build
 npm link ./packages/agent        # 之后可直接用 devices；或 node packages/agent/dist/cli.js
 
-npm i -g screen-relay            # engine；也可用 SCREEN_RELAY_BIN 指向已有可执行文件
+SCREEN_RELAY_BIN=/path/to/screen-relay  # 可选，仅在使用自建 engine 时覆盖
 ```
 
 ## 最小示例

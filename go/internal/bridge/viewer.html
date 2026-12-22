@@ -9,6 +9,9 @@
   html, body { margin: 0; height: 100%; background: #0b0c0e; color: var(--ink);
     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: grid; place-items: center; cursor: none; }
+  #stage.actual { display: flex; align-items: flex-start; justify-content: flex-start; overflow: auto; }
+  #stage.actual video { flex: none; object-fit: contain; }
+  #stage.sharp video { image-rendering: pixelated; }
   video { width: 100%; height: 100%; object-fit: contain; background: #000; }
   #cursor { position: fixed; left: 0; top: 0; pointer-events: none; display: none; z-index: 5;
     image-rendering: auto; }
@@ -17,8 +20,42 @@
     backdrop-filter: blur(8px) saturate(1.2); border: 1px solid rgba(255,255,255,.09);
     font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .25s; z-index: 10; }
   body.show-ui #hud { opacity: 1; }
+  body.stats-pinned #hud { opacity: 1; }
   #hud b { color: var(--accent); font-weight: 600; }
   #hud .sep { width: 1px; height: 12px; background: rgba(255,255,255,.16); }
+  #toolbar { position: fixed; right: 14px; bottom: 12px; z-index: 12; opacity: 0;
+    transition: opacity .25s; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100vw - 28px); }
+  body.show-ui #toolbar, body.panel-open #toolbar { opacity: 1; }
+  #toolbar-actions { display: flex; align-items: center; gap: 6px; padding: 5px;
+    border-radius: 999px; background: rgba(16,18,21,.82); backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,.1); flex-wrap: wrap; justify-content: flex-end; }
+  #toolbar-actions[hidden] { display: none; }
+  #toolbar button { min-width: 34px; min-height: 34px; padding: 5px 9px; border: 1px solid rgba(255,255,255,.14);
+    border-radius: 999px; background: #202328; color: var(--ink); font: inherit; cursor: pointer; }
+  #toolbar button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  #toolbar-status { max-width: 210px; padding: 0 8px; color: var(--muted); font-size: 11px; }
+  .viewer-panel { width: min(420px, calc(100vw - 28px)); padding: 10px; border-radius: 12px;
+    background: rgba(16,18,21,.94); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.12);
+    box-shadow: 0 12px 36px rgba(0,0,0,.4); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .viewer-panel[hidden] { display: none; }
+  .viewer-panel button { min-height: 34px; padding: 5px 9px; border: 1px solid rgba(255,255,255,.14);
+    border-radius: 8px; background: #202328; color: var(--ink); font: inherit; cursor: pointer; }
+  .viewer-panel button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .viewer-panel button:disabled { opacity: .45; cursor: not-allowed; }
+  @media (max-width: 560px) {
+    #toolbar { left: 8px; right: 8px; max-width: calc(100vw - 16px); }
+    #toolbar-actions { justify-content: center; }
+    .viewer-panel { width: min(100%, calc(100vw - 16px)); justify-content: center; }
+    .viewer-panel button { min-height: 40px; }
+  }
+  #connection-panel { width: min(380px, calc(100vw - 28px)); padding: 14px; border-radius: 12px;
+    background: rgba(16,18,21,.94); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.12);
+    box-shadow: 0 12px 36px rgba(0,0,0,.4); }
+  #connection-panel h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+  #connection-details { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px;
+    color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #connection-details b { color: var(--ink); font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+  #connection-actions { display: flex; gap: 8px; margin-top: 12px; }
   #hint { position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%);
     padding: 7px 14px; border-radius: 999px; background: rgba(16,18,21,.8);
     border: 1px solid rgba(255,255,255,.1); color: var(--muted); opacity: 0;
@@ -47,6 +84,58 @@
   <b id="st-loss">直连</b><span class="sep"></span><span id="st-res">—</span><span class="sep"></span><button id="trace" type="button">导出诊断</button>
   <span class="sep"></span><span id="st-fps">—</span><span class="sep"></span><span id="st-mbps">—</span>
 </div>
+<nav id="toolbar" aria-label="Viewer controls">
+  <section id="connection-panel" hidden aria-label="Connection diagnostics">
+    <h2>连接诊断</h2>
+    <div id="connection-details">
+      <span>连接状态</span><b id="debug-state">等待连接</b>
+      <span>输入权限</span><b id="debug-control">等待连接</b>
+      <span>协商编码</span><b id="debug-codec">—</b>
+      <span>宿主编码器</span><b id="debug-encoder">等待能力信息</b>
+      <span>浏览器解码</span><b id="debug-decoder">—</b>
+      <span>画面 / 帧率</span><b id="debug-video">—</b>
+      <span>候选路径</span><b id="debug-route">—</b>
+      <span>往返时延</span><b id="debug-rtt">—</b>
+      <span>引擎队列 / ACK</span><b id="debug-queue">—</b>
+      <span>目标码率</span><b id="debug-bitrate">—</b>
+    </div>
+    <div id="connection-actions">
+      <button type="button" id="copy-diag">复制诊断</button>
+      <button type="button" id="export-trace">导出 trace</button>
+      <button type="button" id="reconnect-viewer">重新连接</button>
+    </div>
+  </section>
+  <button id="toolbar-toggle" type="button" aria-expanded="false" aria-controls="toolbar-actions">诊断</button>
+  <div id="toolbar-actions" hidden>
+    <span id="toolbar-status" role="status">连接诊断</span>
+    <button type="button" data-action="fullscreen" aria-pressed="false">全屏</button>
+    <button type="button" data-action="scale" aria-expanded="false" aria-controls="scale-panel">缩放</button>
+    <button type="button" data-action="keys" aria-expanded="false" aria-controls="keys-panel">快捷键</button>
+    <button type="button" data-action="screenshot">截图</button>
+    <button type="button" data-action="clipboard" aria-expanded="false" aria-controls="clipboard-panel">剪贴板</button>
+    <button type="button" data-action="connection" aria-expanded="false" aria-controls="connection-panel" aria-label="连接诊断">连接</button>
+    <button type="button" data-action="stats" aria-pressed="false">统计</button>
+    <button type="button" id="control-toggle" aria-pressed="false">获取控制</button>
+  </div>
+  <section id="scale-panel" class="viewer-panel" hidden aria-label="画面缩放">
+    <button type="button" data-scale="fit" aria-pressed="true">适应窗口</button>
+    <button type="button" data-scale="actual" aria-pressed="false">原始尺寸</button>
+    <button type="button" data-scale="sharp" aria-pressed="false">锐利像素</button>
+  </section>
+  <section id="keys-panel" class="viewer-panel" hidden aria-label="远程快捷键">
+    <button type="button" data-keys="ControlLeft+AltLeft+Delete">Ctrl+Alt+Del</button>
+    <button type="button" data-keys="Escape">Esc</button>
+    <button type="button" data-keys="Tab">Tab</button>
+    <button type="button" data-keys="AltLeft+Tab">Alt+Tab</button>
+    <button type="button" data-keys="ControlLeft+ShiftLeft+Escape">Ctrl+Shift+Esc</button>
+    <button type="button" data-keys="PrintScreen">Print Screen</button>
+    <button type="button" data-keys="MetaLeft+KeyD">Super+D</button>
+  </section>
+  <section id="clipboard-panel" class="viewer-panel" hidden aria-label="剪贴板同步">
+    <button type="button" data-clipboard="pull">复制远端到本机</button>
+    <button type="button" data-clipboard="push">发送本机到远端</button>
+  </section>
+</nav>
 <div id="hint">点击画面开始操控 · ⌘/Ctrl + Shift + F 全屏</div>
 <div id="toast"></div>
 <div id="connect"><div class="box"><div class="spin"></div><div>正在建立点对点连接…</div></div></div>
@@ -67,12 +156,27 @@ const connect = document.getElementById('connect');
 const fallback = document.getElementById('fallback');
 const fallbackMessage = document.getElementById('fallback-message');
 const retryButton = document.getElementById('retry');
+const pageUrl = new URL(location.href);
+const requestedCodec = pageUrl.searchParams.get('codec')?.trim().toLowerCase() || '';
+const viewOnly = pageUrl.searchParams.get('view') === 'watch' || pageUrl.searchParams.get('readonly') === '1' ||
+  new URLSearchParams(location.hash.slice(1)).get('scope') === 'watch';
+const validCodecs = new Set(['h264', 'hevc', 'h265', 'av1']);
 
 let pc = null, input = null, events = null, clipboard = null, framesDecoded = 0;
 let sessionUrl = '', statsTimer = 0, firstFrameTimer = 0, disconnectTimer = 0, retryTimer = 0;
 let attemptId = 0, retryDelay = 1000;
 let forceNext = false, reconnectPaused = false;
 let pauseTimer = 0, waitingForResume = false;
+let negotiatedCodec = '', latestSample = null, hostCodecInfo = null, inputClaimed = false, inputClaimPending = false;
+let scaleMode = 'fit', sharpPixels = false;
+const toolbarToggle = document.getElementById('toolbar-toggle');
+const toolbarActions = document.getElementById('toolbar-actions');
+const connectionPanel = document.getElementById('connection-panel');
+const controlToggle = document.getElementById('control-toggle');
+const statsToggle = document.querySelector('[data-action="stats"]');
+const viewerPanels = new Map(['connection', 'scale', 'keys', 'clipboard'].map((name) => [
+  name, document.getElementById(`${name}-panel`),
+]));
 const readPause = () => fetch(endpoint('/__desk/state'), { cache: 'no-store', signal: AbortSignal.timeout(1500) })
   .then(r => r.ok ? r.json() : null).catch(() => null);
 const viewerId = new URL(location.href).searchParams.get('viewer') || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -81,6 +185,12 @@ let previousRtcStats = null;
 function endpoint(name) {
   const url = new URL(name, location.href);
   url.searchParams.set('viewer', viewerId);
+  // Preserve an optional codec pin from the viewer URL for every reconnect.
+  // The bridge still verifies it against the browser offer and host capabilities.
+  if (url.pathname.endsWith('/offer') && validCodecs.has(requestedCodec)) {
+    url.searchParams.set('codec', requestedCodec);
+  }
+  if (url.pathname.endsWith('/offer') && viewOnly) url.searchParams.set('view', 'watch');
   if (forceNext) url.searchParams.set('force', '1');
   return url.href;
 }
@@ -130,7 +240,46 @@ function record(type, code = 0, value = 0, x = 0, y = 0, buttons = 0, mods = 0) 
 }
 
 function send(recordBuf) {
-  if (input && input.readyState === 'open') input.send(recordBuf);
+  if (inputClaimed && input && input.readyState === 'open') input.send(recordBuf);
+}
+
+function updateControlToggle() {
+  for (const button of document.querySelectorAll('#keys-panel button, #clipboard-panel button')) button.disabled = !inputClaimed;
+  if (viewOnly) {
+    controlToggle.textContent = '只读观看';
+    controlToggle.disabled = true;
+    controlToggle.setAttribute('aria-pressed', 'false');
+    return;
+  }
+  controlToggle.textContent = inputClaimPending ? '切换中…' : inputClaimed ? '释放控制' : '获取控制';
+  controlToggle.disabled = inputClaimPending || !sessionUrl || pc?.connectionState !== 'connected';
+  controlToggle.setAttribute('aria-pressed', String(inputClaimed));
+}
+
+async function setInputControl(enabled) {
+  if (viewOnly || inputClaimPending || !sessionUrl) return;
+  const targetSession = sessionUrl;
+  const run = attemptId;
+  if (!enabled && inputClaimed) send(record(7));
+  inputClaimPending = true;
+  updateControlToggle();
+  try {
+    const response = await fetch(endpoint(targetSession + (enabled ? '/claim' : '/release')), { method: 'POST' });
+    if (!response.ok) throw new Error((await response.text()).trim() || `HTTP ${response.status}`);
+    if (run !== attemptId || targetSession !== sessionUrl) return;
+    inputClaimed = enabled;
+    if (!enabled) {
+      heldKeys.clear();
+      pointer.buttons = 0;
+    }
+  } catch (error) {
+    if (run === attemptId && targetSession === sessionUrl) toast(`控制切换失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (run === attemptId && targetSession === sessionUrl) {
+      inputClaimPending = false;
+      updateControlToggle();
+    }
+  }
 }
 
 function hostIsMac() {
@@ -193,6 +342,7 @@ function sendTextFallback(text) {
 }
 
 function sendClipboardRequest(type, text = '') {
+  if (!inputClaimed) return Promise.reject(new Error('当前为只读观看'));
   if (!clipboard || clipboard.readyState !== 'open') return Promise.reject(new Error('剪贴板通道未连接'));
   const id = String(++clipboardRequestID);
   return new Promise((resolve, reject) => {
@@ -228,6 +378,7 @@ async function pasteToRemote(text, shortcutEvent = null) {
 }
 
 function onPaste(event) {
+  if (!inputClaimed) return;
   event.preventDefault();
   event.stopPropagation();
   const text = event.clipboardData?.getData('text/plain') || '';
@@ -267,10 +418,11 @@ stage.addEventListener('pointermove', (event) => {
   const [x, y] = positionOf(event);
   pointer.x = x; pointer.y = y; pointer.inside = true;
   showCursor();
-  send(record(3, 0, 0, x, y, pointer.buttons, 0));
+  if (inputClaimed) send(record(3, 0, 0, x, y, pointer.buttons, 0));
 });
 stage.addEventListener('pointerleave', () => { pointer.inside = false; showCursor(); });
 stage.addEventListener('pointerdown', (event) => {
+  if (!inputClaimed) return;
   event.preventDefault();
   const [x, y] = positionOf(event);
   const code = event.button === 0 ? 1 : event.button === 1 ? 2 : 3;
@@ -279,12 +431,14 @@ stage.addEventListener('pointerdown', (event) => {
   video.focus();
 });
 window.addEventListener('pointerup', (event) => {
+  if (!inputClaimed) return;
   const [x, y] = positionOf(event);
   const code = event.button === 0 ? 1 : event.button === 1 ? 2 : 3;
   pointer.buttons &= ~(1 << event.button);
   send(record(5, code, 0, x, y, pointer.buttons, 0));
 });
 stage.addEventListener('wheel', (event) => {
+  if (!inputClaimed) return;
   event.preventDefault();
   const [x, y] = positionOf(event);
   const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
@@ -300,6 +454,7 @@ stage.addEventListener('keydown', (event) => {
   if (event.metaKey && event.shiftKey && event.code === 'KeyF') {
     toggleFullscreen(); event.preventDefault(); return;
   }
+  if (!inputClaimed) return;
   if (isPasteShortcut(event)) {
     // Do not let the browser paste into the viewer while also sending a
     // remote shortcut. That race caused duplicate text and a trailing "v".
@@ -342,6 +497,7 @@ stage.addEventListener('keydown', (event) => {
   }
 });
 stage.addEventListener('keyup', (event) => {
+  if (!inputClaimed) return;
   const code = heldKeys.get(event.code) || remoteCode(event);
   if (code && heldKeys.has(event.code)) {
     heldKeys.delete(event.code);
@@ -357,6 +513,7 @@ window.addEventListener('blur', () => {
 // Touch: drag moves the pointer, tap clicks, two-finger scrolls.
 let touch = null;
 stage.addEventListener('touchstart', (event) => {
+  if (!inputClaimed) return;
   if (event.touches.length !== 1) return;
   const t = event.touches[0];
   const [x, y] = positionOf({ clientX: t.clientX, clientY: t.clientY });
@@ -366,6 +523,7 @@ stage.addEventListener('touchstart', (event) => {
   event.preventDefault();
 }, { passive: false });
 stage.addEventListener('touchmove', (event) => {
+  if (!inputClaimed) return;
   if (!touch || event.touches.length !== 1) return;
   const t = event.touches[0];
   const [x, y] = positionOf({ clientX: t.clientX, clientY: t.clientY });
@@ -376,6 +534,7 @@ stage.addEventListener('touchmove', (event) => {
   event.preventDefault();
 }, { passive: false });
 stage.addEventListener('touchend', (event) => {
+  if (!inputClaimed) return;
   if (!touch) return;
   if (!touch.moved && performance.now() - touch.at < 400) {
     send(record(4, 1, 0, touch.x, touch.y, 1, 0));
@@ -388,6 +547,89 @@ stage.addEventListener('touchend', (event) => {
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen();
   else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+function showViewerPanel(name) {
+  const current = viewerPanels.get(name);
+  const open = Boolean(current?.hidden);
+  for (const [panelName, panel] of viewerPanels) {
+    panel.hidden = panelName !== name || !open;
+    const button = document.querySelector(`[data-action="${panelName}"]`);
+    if (button) button.setAttribute('aria-expanded', String(panelName === name && open));
+  }
+  document.body.classList.toggle('panel-open', open);
+  if (open && name === 'connection') updateConnectionPanel(latestSample);
+  revealUI();
+}
+
+function applyScale() {
+  const stage = document.getElementById('stage');
+  const actual = scaleMode === 'actual';
+  stage.classList.toggle('actual', actual);
+  stage.classList.toggle('sharp', sharpPixels);
+  video.style.width = actual && video.videoWidth ? `${video.videoWidth}px` : '';
+  video.style.height = actual && video.videoHeight ? `${video.videoHeight}px` : '';
+  document.querySelector('[data-scale="actual"]').setAttribute('aria-pressed', String(actual));
+  document.querySelector('[data-scale="fit"]').setAttribute('aria-pressed', String(!actual));
+  document.querySelector('[data-scale="sharp"]').setAttribute('aria-pressed', String(sharpPixels));
+  pointer.inside = false;
+  showCursor();
+}
+
+function remoteKeyCode(name) {
+  let code = HID[name];
+  if (name === 'MetaLeft' || name === 'MetaRight') {
+    if (!remoteIsMac()) code = name === 'MetaLeft' ? HID.ControlLeft : HID.ControlRight;
+  } else if ((name === 'ControlLeft' || name === 'ControlRight') && remoteIsMac() && !hostIsMac()) {
+    code = name === 'ControlLeft' ? HID.MetaLeft : HID.MetaRight;
+  }
+  return code;
+}
+
+function sendShortcut(names) {
+  if (!inputClaimed) return;
+  const codes = names.map(remoteKeyCode).filter(Number.isFinite);
+  for (const code of codes) send(record(1, code, 0, pointer.x, pointer.y, 0, 0));
+  for (const code of codes.slice().reverse()) send(record(2, code, 0, pointer.x, pointer.y, 0, 0));
+}
+
+function saveScreenshot() {
+  if (!video.videoWidth || !video.videoHeight) return toast('还没有可保存的画面');
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  try {
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    canvas.toBlob((blob) => {
+      if (!blob) return toast('截图生成失败');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `desk-screen-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+  } catch {
+    toast('截图失败');
+  }
+}
+
+async function transferClipboard(direction) {
+  if (!inputClaimed) return;
+  try {
+    if (direction === 'pull') {
+      const value = await sendClipboardRequest('get');
+      await navigator.clipboard.writeText(value.text || '');
+      toast('远端剪贴板已复制到本机');
+    } else {
+      const text = await navigator.clipboard.readText();
+      await sendClipboardRequest('set', text);
+      toast('本机剪贴板已发送到远端');
+    }
+    showViewerPanel('clipboard');
+  } catch (error) {
+    toast(`剪贴板操作失败：${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function toast(text) {
@@ -527,14 +769,17 @@ async function stats(peer) {
   if (inbound) {
     const local = pair && report.get(pair.localCandidateId), remote = pair && report.get(pair.remoteCandidateId);
     const { current, sample } = rtcSample(inbound, pair, local, remote, peer.connectionState, metrics, now, previousRtcStats);
+    sample.decoderCodec = report.get(inbound.codecId)?.mimeType ?? null;
     traceSamples.push(sample);
     if (traceSamples.length > 180) traceSamples.shift();
     previousRtcStats = current;
+    latestSample = sample;
     framesDecoded = current.frames || 0;
     hud.res.textContent = (inbound.frameWidth || 0) + '×' + (inbound.frameHeight || 0);
     hud.fps.textContent = sample.fps === null ? '—' : Math.round(sample.fps) + ' fps';
     hud.mbps.textContent = sample.mbps === null ? '—' : sample.mbps.toFixed(1) + ' Mbps';
     hud.loss.textContent = !local || !remote ? '—' : sample.local === 'relay' || sample.remote === 'relay' ? '中继' : '直连';
+    updateConnectionPanel(sample);
   }
   if (framesDecoded > 0) {
     clearTimeout(firstFrameTimer);
@@ -554,6 +799,78 @@ function revealUI() {
   document.body.classList.add('show-ui');
   uiHideTimer = setTimeout(() => document.body.classList.remove('show-ui'), 3000);
 }
+
+function updateConnectionPanel(sample) {
+  const state = pc?.connectionState ?? 'connecting';
+  document.getElementById('toolbar-status').textContent = state === 'connected' ? 'WebRTC 已连接' : state;
+  document.getElementById('debug-state').textContent = sample?.transportState ?? state;
+  document.getElementById('debug-control').textContent = viewOnly ? '只读观看' : inputClaimed ? '已获取控制权' : '未获取控制权';
+  document.getElementById('debug-codec').textContent = negotiatedCodec || sample?.codec || '协商中';
+  const lane = hostCodecInfo?.lanes?.find((entry) => entry.codec === negotiatedCodec ||
+    (negotiatedCodec === 'hevc' && entry.codec === 'h265'));
+  document.getElementById('debug-encoder').textContent = lane
+    ? `${lane.encoder || '未知'} · ${lane.hardware ? '硬件' : '软件'} · ${lane.state || '状态未知'}`
+    : '等待能力信息';
+  document.getElementById('debug-decoder').textContent = sample?.decoderCodec || '等待浏览器统计';
+  document.getElementById('debug-video').textContent = sample?.width && sample?.height
+    ? `${sample.width}×${sample.height} · ${sample.fps === null ? '—' : sample.fps.toFixed(1)} fps` : '等待首帧';
+  document.getElementById('debug-route').textContent = sample?.local && sample?.remote
+    ? `${sample.local} → ${sample.remote}` : '等待 ICE 候选对';
+  document.getElementById('debug-rtt').textContent = Number.isFinite(sample?.rttMs) ? `${sample.rttMs.toFixed(1)} ms` : '—';
+  document.getElementById('debug-queue').textContent = Number.isFinite(sample?.engineSenderQueueMs)
+    ? `${sample.engineSenderQueueMs.toFixed(1)} / ${sample.engineAckRttMs?.toFixed?.(1) ?? '—'} ms` : '—';
+  document.getElementById('debug-bitrate').textContent = Number.isFinite(sample?.engineTargetBitrateMbps)
+    ? `${sample.engineTargetBitrateMbps.toFixed(2)} Mbps` : '—';
+  updateControlToggle();
+}
+
+function refreshHostCodecInfo() {
+  void fetch(endpoint('codecs'), { cache: 'no-store' }).then((response) => response.ok ? response.json() : null)
+    .then((info) => {
+      hostCodecInfo = info;
+      updateConnectionPanel(latestSample);
+    }).catch(() => {});
+}
+
+toolbarToggle.addEventListener('click', () => {
+  const open = toolbarActions.hidden;
+  toolbarActions.hidden = !open;
+  toolbarToggle.setAttribute('aria-expanded', String(open));
+  revealUI();
+});
+document.querySelector('[data-action="connection"]').addEventListener('click', () => {
+  showViewerPanel('connection');
+});
+for (const name of ['scale', 'keys', 'clipboard']) {
+  document.querySelector(`[data-action="${name}"]`).addEventListener('click', () => showViewerPanel(name));
+}
+document.querySelector('[data-action="fullscreen"]').addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', () => {
+  document.querySelector('[data-action="fullscreen"]').setAttribute('aria-pressed', String(Boolean(document.fullscreenElement)));
+});
+document.querySelector('[data-action="screenshot"]').addEventListener('click', saveScreenshot);
+document.querySelectorAll('[data-scale]').forEach((button) => button.addEventListener('click', () => {
+  const mode = button.dataset.scale;
+  if (mode === 'sharp') sharpPixels = !sharpPixels;
+  else scaleMode = mode;
+  applyScale();
+}));
+document.querySelectorAll('[data-keys]').forEach((button) => button.addEventListener('click', () => {
+  sendShortcut(button.dataset.keys.split('+'));
+  showViewerPanel('keys');
+}));
+document.querySelectorAll('[data-clipboard]').forEach((button) => button.addEventListener('click', () => {
+  void transferClipboard(button.dataset.clipboard);
+}));
+controlToggle.addEventListener('click', () => { void setInputControl(!inputClaimed); });
+statsToggle.addEventListener('click', () => {
+  const pinned = !document.body.classList.contains('stats-pinned');
+  document.body.classList.toggle('stats-pinned', pinned);
+  statsToggle.setAttribute('aria-pressed', String(pinned));
+  revealUI();
+});
+document.getElementById('reconnect-viewer').addEventListener('click', () => retryButton.click());
+updateControlToggle();
 document.addEventListener('pointermove', revealUI, { passive: true });
 document.addEventListener('pointerdown', revealUI, true);
 document.addEventListener('keydown', revealUI, true);
@@ -590,6 +907,9 @@ async function boot() {
   framesDecoded = 0;
   previousRtcStats = null;
   input = events = clipboard = null;
+  inputClaimed = false;
+  inputClaimPending = false;
+  updateControlToggle();
   for (const waiter of clipboardWaiters.values()) {
     clearTimeout(waiter.timer);
     waiter.reject(new Error('连接已重置'));
@@ -610,6 +930,8 @@ async function boot() {
     ]);
     remotePlatform = typeof version.platform === 'string' ? version.platform.toLowerCase() : '';
     if (run !== attemptId) return;
+    // Older bridges returned null for an empty list, which modern Chromium rejects.
+    if (!Array.isArray(config.iceServers)) config.iceServers = [];
     peer = new RTCPeerConnection(config);
     pc = peer;
     peer.addTransceiver('video', { direction: 'recvonly' });
@@ -630,12 +952,8 @@ async function boot() {
       if (peer.connectionState === 'connected') {
         clearTimeout(disconnectTimer);
         disconnectTimer = 0;
-        if (sessionUrl) {
-          // The bridge starts as a spectator so the offer probe cannot evict
-          // an existing viewer. Once this RTC peer is connected, claim input
-          // explicitly; otherwise keyboard and clipboard writes stay read-only.
-          void fetch(endpoint(sessionUrl + '/claim'), { method: 'POST' }).catch(() => {});
-        }
+        updateControlToggle();
+        if (sessionUrl && !viewOnly) void setInputControl(true);
       } else if (peer.connectionState === 'disconnected') {
         clearTimeout(disconnectTimer);
         disconnectTimer = setTimeout(() => {
@@ -656,6 +974,7 @@ async function boot() {
     const answerSdp = await response.text();
     if (!response.ok) throw new Error('offer ' + response.status + ': ' + answerSdp.slice(0, 200));
     const sessionId = response.headers.get('x-desk-rtc-session');
+    negotiatedCodec = response.headers.get('x-desk-rtc-codec') || '';
     const createdSessionUrl = sessionId
       ? new URL('sessions/' + encodeURIComponent(sessionId), location.href).href
       : '';
@@ -664,13 +983,20 @@ async function boot() {
       return;
     }
     sessionUrl = createdSessionUrl;
+    updateControlToggle();
     await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp });
 
     window.__desk = {
       get pc() { return pc; },
       get frames() { return framesDecoded; },
       get state() { return pc && pc.connectionState; },
+      get trace() { return traceSamples; },
+      requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto',
+      get negotiatedCodec() { return negotiatedCodec; },
+      get viewOnly() { return viewOnly || !inputClaimed; },
+      get hostCodecInfo() { return hostCodecInfo; },
     };
+    refreshHostCodecInfo();
     statsTimer = setInterval(() => void stats(peer), 1000);
     pauseTimer = setInterval(async () => {
       const state = await readPause();
@@ -727,10 +1053,14 @@ function fail(run, peer, reason) {
   if (pc === peer) pc = null;
   video.srcObject = null;
   input = events = clipboard = null;
+  inputClaimed = false;
+  inputClaimPending = false;
+  updateControlToggle();
   heldKeys.clear();
   closeSession();
   connect.style.display = 'none';
   fallback.classList.add('on');
+  revealUI();
   forceNext = false;
   const next = attemptId;
   void fetch(endpoint('/__desk/state'), { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({ paused: false })).catch(() => ({ paused: false })).then((state) => {
@@ -783,13 +1113,32 @@ function summarizeTrace(samples) {
     engineTargetBitrateMbps: measure('engineTargetBitrateMbps') };
 }
 
-document.getElementById('trace').addEventListener('click', () => {
-  const text = [JSON.stringify({ kind: 'meta', summary: summarizeTrace(traceSamples), meta: { version: 2, exportedAt: new Date().toISOString(), windowSeconds: traceSamples.length < 2 ? 0 : (Date.parse(traceSamples.at(-1).wall) - Date.parse(traceSamples[0].wall)) / 1000, page: location.pathname, userAgent: navigator.userAgent, hostPlatform: remotePlatform } }), ...traceSamples.map(JSON.stringify)].join('\n') + '\n';
+function exportTrace() {
+  const text = [JSON.stringify({ kind: 'meta', summary: summarizeTrace(traceSamples), meta: {
+    version: 2, exportedAt: new Date().toISOString(),
+    windowSeconds: traceSamples.length < 2 ? 0 : (Date.parse(traceSamples.at(-1).wall) - Date.parse(traceSamples[0].wall)) / 1000,
+    page: location.pathname, userAgent: navigator.userAgent, hostPlatform: remotePlatform,
+    requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto', negotiatedCodec,
+    viewOnly, inputClaimed, hostCodecInfo,
+  } }), ...traceSamples.map(JSON.stringify)].join('\n') + '\n';
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([text], { type: 'application/x-ndjson' }));
   link.download = 'desk-rtc-trace-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jsonl';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+document.getElementById('trace').addEventListener('click', exportTrace);
+document.getElementById('export-trace').addEventListener('click', exportTrace);
+document.getElementById('copy-diag').addEventListener('click', async () => {
+  const details = { requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto',
+    negotiatedCodec, viewOnly, inputClaimed, hostCodecInfo,
+    peerConnection: pc?.connectionState ?? 'closed', latestSample, trace: summarizeTrace(traceSamples) };
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(details, null, 2));
+    toast('诊断已复制');
+  } catch {
+    toast('无法读取剪贴板权限，请导出 trace');
+  }
 });
 window.addEventListener('pagehide', closeSession);
 boot();

@@ -219,16 +219,20 @@ try {
   const browserErrors = [];
   page.on('pageerror', error => browserErrors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') browserErrors.push(message.text()); });
-  await page.goto(`http://127.0.0.1:${bridgePort}/viewer?viewer=desk-${codec}-browser-regression`);
+  await page.goto(`http://127.0.0.1:${bridgePort}/viewer?viewer=desk-${codec}-browser-regression&codec=${codec}`);
   await page.waitForFunction(() => window.__desk?.state === 'connected' && window.__desk.frames > 10, undefined, { timeout: 60000 });
   await page.waitForTimeout(4000);
   const video = await page.evaluate(() => ({
     state: window.__desk?.state,
+    requestedCodec: window.__desk?.requestedCodec,
+    negotiatedCodec: window.__desk?.negotiatedCodec,
     frames: window.__desk?.frames,
     width: document.querySelector('video')?.videoWidth,
     height: document.querySelector('video')?.videoHeight,
     samples: window.__desk?.trace?.length ?? null,
   }));
+  assert.equal(video.requestedCodec, codec);
+  assert.equal(video.negotiatedCodec, codec);
   const sessions = await (await fetch(`http://127.0.0.1:${bridgePort}/sessions`)).json();
   assert.ok(sessions.sessions[0]?.id, 'bridge must publish the connected RTC session');
   const sessionId = sessions.sessions[0].id;

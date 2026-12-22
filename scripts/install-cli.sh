@@ -4,11 +4,11 @@
 # 为什么不能只靠 npm 的软链：npm 生成的 bin 用 `#!/usr/bin/env node`，
 # 谁在 PATH 前面就用谁。GUI 应用（launchd 只给 /usr/bin:/bin:/usr/sbin:/sbin）
 # 和非交互 shell 的 PATH 上往往只有系统自带的旧 node（本机 /usr/local/bin/node 是 v16），
-# 而 desk 与它拉起的 screen-relay 都要求 Node >= 20。
+# 而 desk 与它拉起的 screen-relay 都要求 Node >= 22。
 #
-# 所以这里：挑一个 >= 20 的 node -> 把包装进 prefix -> 写一个把该 node 与它的 bin
-# 目录固定下来的启动壳。screen-relay 不随 desk 打包，需要能在 PATH 上找到，
-# 因此壳里把 node 的 bin 目录放在最前。
+# 所以这里：挑一个 >= 22 的 node -> 把包装进 prefix -> 写一个把该 node 与它的 bin
+# 目录固定下来的启动壳。desk 发布包已自带锁定的 screen-relay codec CLI 与源码，
+# 这里同时为 desk 和 screen-relay 写入固定 Node 的启动壳。
 #
 # 用法：
 #   scripts/install-cli.sh                 # 装到 ~/.local（默认）
@@ -28,7 +28,7 @@ major_of() {
   "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0
 }
 
-# 1. 挑一个 Node >= 20：先 shell 里的，再常见安装位。
+# 1. 挑一个 Node >= 22：先 shell 里的，再常见安装位。
 NODE=""
 for candidate in \
   "$(command -v node 2>/dev/null || true)" \
@@ -37,10 +37,10 @@ for candidate in \
   "$HOME/.vite-plus/bin/node" \
   "$HOME/.local/bin/node"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
-  if [ "$(major_of "$candidate")" -ge 20 ]; then NODE="$candidate"; break; fi
+  if [ "$(major_of "$candidate")" -ge 22 ]; then NODE="$candidate"; break; fi
 done
 if [ -z "$NODE" ]; then
-  echo "需要 Node >= 20：请先安装新版 Node（brew install node）" >&2
+  echo "需要 Node >= 22：请先安装新版 Node（brew install node）" >&2
   exit 1
 fi
 NODE_BIN="$(cd "$(dirname "$NODE")" && pwd)"
@@ -51,7 +51,7 @@ echo "==> 安装到：$PREFIX"
 # 启动壳是我们后来写的普通文件，npm 想在同一路径建 bin 软链会因为 EEXIST 直接失败。
 # 先清掉旧壳与旧包，安装才是幂等的；先 pack 成 tarball 再安装，避免 npm
 # 对本地目录创建指向 release/ 的符号链接后漏装 runtime 依赖（如 ws）。
-rm -f "$PREFIX/bin/desk"
+rm -f "$PREFIX/bin/desk" "$PREFIX/bin/screen-relay"
 PACK_DIR="$(mktemp -d)"
 trap 'rm -rf "$PACK_DIR"' EXIT
 TARBALL="$("$NODE_BIN/npm" pack --silent --pack-destination "$PACK_DIR" "$SOURCE" | tail -n 1)"
@@ -83,41 +83,42 @@ LAUNCHER
 chmod 755 "$TMP"
 mv -f "$TMP" "$PREFIX/bin/desk"
 
-# 4. 自检：壳能跑；并确保 screen-relay 存在、够新、且就在这个 node 的 bin 里。
-#    为什么要卡版本：screen-relay 0.2.0 起才把 macOS 原生 VideoToolbox 编进引擎，
-#    更早的版本只有软编 x264，4K 屏会明显发顿、CPU 飙高。
-#    为什么要卡位置：GUI 拉起时 PATH 只有系统目录，只有放在启动壳前置的 NODE_BIN 里才找得到。
+# 4. 自检打包的 screen-relay codec CLI。bundle-release 已将精确 source SHA
+#    对应的 CLI 与引擎源码一并打入 desk npm 包，不依赖 PATH 中其他副本。
 "$PREFIX/bin/desk" version
 
-if ! PATH="$NODE_BIN:$PATH" command -v screen-relay >/dev/null 2>&1; then
-  echo "==> 安装 screen-relay（串流 CLI，装进 $(dirname "$NODE_BIN")/bin）"
-  "$NODE_BIN/npm" install -g screen-relay@latest >/dev/null 2>&1 || true
+SCREEN_RELAY_REVISION="ac44b348deae5809c47c7fb75c1d5c4711f8486f"
+SCREEN_RELAY_ROOT="$PREFIX/lib/node_modules/@fde2e/desk/node_modules/screen-relay"
+SCREEN_RELAY_JS="$SCREEN_RELAY_ROOT/dist/cli/relay.mjs"
+INSTALLED_SCREEN_RELAY_REVISION="$(cat "$PREFIX/lib/node_modules/@fde2e/desk/engine-source-revision.txt" 2>/dev/null || true)"
+if [ "$INSTALLED_SCREEN_RELAY_REVISION" != "$SCREEN_RELAY_REVISION" ] || [ ! -f "$SCREEN_RELAY_JS" ]; then
+  echo "desk npm 包缺少锁定的 screen-relay source ${SCREEN_RELAY_REVISION:0:7}" >&2
+  exit 1
+fi
+if ! "$NODE_BIN/node" "$SCREEN_RELAY_JS" up --help 2>&1 | grep -q -- '--codec'; then
+  echo "screen-relay CLI 没有 codec lane 支持" >&2
+  exit 1
 fi
 
-if SR="$(PATH="$NODE_BIN:$PATH" command -v screen-relay 2>/dev/null)"; then
-  SR_VERSION="$(PATH="$NODE_BIN:$PATH" screen-relay --version 2>/dev/null || echo 0)"
-  echo "==> screen-relay：$SR_VERSION"
-  case "$SR_VERSION" in
-    0.*)
-      case "$SR_VERSION" in
-        0.0.*|0.1.*)
-          echo "警告：$SR_VERSION 没有 macOS 硬件编码（只有软编 x264），4K 会卡。" >&2
-          echo "      升级：\"$NODE_BIN/npm\" install -g screen-relay@latest" >&2 ;;
-      esac ;;
-  esac
-  case "$(cd "$(dirname "$SR")" && pwd):" in
-    "$NODE_BIN":*) ;;
-    *) echo "警告：screen-relay 不在 $NODE_BIN；应用从 GUI 启动时可能找不到它。" >&2
-       echo "      重装到该目录：\"$NODE_BIN/npm\" install -g screen-relay@latest" >&2 ;;
-  esac
-  echo "首次串流前需编译/下载引擎（约 1~2 分钟）：screen-relay install --backend macos"
-else
-  echo "警告：没能安装 screen-relay；desk 的屏幕串流依赖它。" >&2
-  echo "      手动安装：\"$NODE_BIN/npm\" install -g screen-relay@latest" >&2
-fi
+# npm 生成的 bin 会用 PATH 上第一个 node。写稳定壳，保证手动运行 screen-relay
+# 也使用 desk 安装时选定的 Node，与 GUI / launchd 进程保持一致。
+SCREEN_RELAY_TMP="$PREFIX/bin/.screen-relay.tmp"
+cat > "$SCREEN_RELAY_TMP" <<LAUNCHER
+#!/bin/sh
+NODE_BIN="$NODE_BIN"
+SCREEN_RELAY_JS="$SCREEN_RELAY_JS"
+PATH="\$NODE_BIN:\$PATH"
+export PATH
+exec "\$NODE_BIN/node" "\$SCREEN_RELAY_JS" "\$@"
+LAUNCHER
+chmod 755 "$SCREEN_RELAY_TMP"
+mv -f "$SCREEN_RELAY_TMP" "$PREFIX/bin/screen-relay"
+echo "==> screen-relay：$("$NODE_BIN/node" "$SCREEN_RELAY_JS" --version 2>/dev/null || echo version unavailable) (source ${SCREEN_RELAY_REVISION:0:7})"
+echo "首次串流前需编译本机引擎（约 1~2 分钟）：screen-relay install --backend macos"
 
 echo
 echo "已安装：$PREFIX/bin/desk"
+
 case ":$PATH:" in
   *":$PREFIX/bin:"*) ;;
   *) echo "注意：$PREFIX/bin 不在当前 PATH 上，请把它加进 shell 配置。" ;;

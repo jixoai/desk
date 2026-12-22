@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -83,6 +83,14 @@ try {
   run(npmCommand.command, [...npmCommand.prefix, 'install', '--prefix', temp, '--no-audit', '--no-fund', tarball], { cwd: root });
 
   const packageRoot = join(temp, 'node_modules', '@fde2e', 'desk');
+  const screenRelayCli = join(packageRoot, 'node_modules', 'screen-relay', 'dist', 'cli', 'relay.mjs');
+  const screenRelayRevision = readFileSync(join(packageRoot, 'engine-source-revision.txt'), 'utf8').trim();
+  assert.ok(existsSync(screenRelayCli), 'package is missing the bundled screen-relay CLI');
+  assert.equal(screenRelayRevision, 'ac44b348deae5809c47c7fb75c1d5c4711f8486f');
+  const screenRelayHelp = run(process.execPath, [screenRelayCli, 'up', '--help']);
+  assert.match(screenRelayHelp, /--codec <CODEC>/, 'bundled screen-relay CLI must support codec lanes');
+  console.log(`screen-relay source: ${screenRelayRevision.slice(0, 7)}; --codec: ok`);
+
   const supportedTargets = [
     ['darwin-arm64', 'desk-rtc'], ['darwin-x64', 'desk-rtc'],
     ['linux-arm64', 'desk-rtc'], ['linux-x64', 'desk-rtc'],

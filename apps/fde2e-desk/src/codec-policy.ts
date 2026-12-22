@@ -29,7 +29,7 @@ export interface CodecMeta {
 /** 展示顺序：新到旧，最省带宽的在最前。 */
 export const CODECS: readonly CodecMeta[] = [
   { id: "av1", label: "AV1", tradeoff: "同画质最省带宽" },
-  { id: "hevc", label: "HEVC", tradeoff: "Apple 宿主默认硬编，4K60 最稳" },
+  { id: "hevc", label: "HEVC", tradeoff: "Apple 宿主可使用 VideoToolbox 硬编" },
   { id: "h264", label: "H.264", tradeoff: "通用兜底，任何浏览器都能解" },
 ];
 
