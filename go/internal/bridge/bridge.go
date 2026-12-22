@@ -414,6 +414,10 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
+	if session.readOnly {
+		http.Error(w, "view_only: this viewer cannot take control", http.StatusForbidden)
+		return
+	}
 	// Start the renewal loop before the first claim so the loop is ready to
 	// renew. Its first round cannot run during the claim itself: renewal takes
 	// remoteMu, which the claim write and engine switch hold. The wake after a
@@ -549,7 +553,9 @@ func coturnCredentials(sharedSecret, usernamePrefix string, now time.Time) (stri
 }
 
 func (s *Server) iceServers() []webrtc.ICEServer {
-	servers := append([]webrtc.ICEServer(nil), s.opts.ICEServers...)
+	// RTCPeerConnection rejects an explicit iceServers: null. JSON needs [] when
+	// no STUN/TURN endpoints are configured.
+	servers := append([]webrtc.ICEServer{}, s.opts.ICEServers...)
 	if s.opts.TURNSharedSecret == "" || s.opts.TURNUsername == "" {
 		return servers
 	}
@@ -631,6 +637,7 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	session := &Session{
 		id:           newID(),
 		codec:        codec,
+		readOnly:     r.URL.Query().Get("view") == "watch" || r.URL.Query().Get("readonly") == "1" || r.URL.Query().Get("scope") == "watch",
 		srv:          s,
 		lastActivity: time.Now(),
 		createdAt:    time.Now(),
@@ -778,17 +785,18 @@ func (s *Server) advertisedLanes() []advertisedLane {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token()); err == nil {
-		// Upstream 0.2.0 has one H.264 stream and reports its encoder at the
-		// top level. A missing lanes array must not turn actual hardware into software.
+		// Single-stream engines report the selected codec through their top-level encoder.
+		// Keep that mapping truthful for the desk-patched HEVC/AV1 encoders too.
 		if len(capabilities.Lanes) == 0 {
-			hardware[codecH264] = capabilities.HardwareEncoder
-			encoders[codecH264] = capabilities.Encoder
-			states[codecH264] = capabilities.EncoderState
+			codec := videoCodec(capabilities.SingleCodec())
+			hardware[codec] = capabilities.HardwareEncoder
+			encoders[codec] = capabilities.Encoder
+			states[codec] = normalizeEncoderState(capabilities.HardwareEncoder, capabilities.EncoderState)
 		}
 		for _, lane := range capabilities.Lanes {
 			hardware[videoCodec(lane.Codec)] = lane.Hardware
 			encoders[videoCodec(lane.Codec)] = lane.Encoder
-			states[videoCodec(lane.Codec)] = lane.State
+			states[videoCodec(lane.Codec)] = normalizeEncoderState(lane.Hardware, lane.State)
 			encoded[videoCodec(lane.Codec)] = lane.Encoded
 			if lane.Subscribers != nil {
 				subscribersKnown = true
@@ -819,6 +827,13 @@ func (s *Server) advertisedLanes() []advertisedLane {
 	return lanes
 }
 
+func normalizeEncoderState(hardware bool, state string) string {
+	if !hardware && state == "hardware_active" {
+		return "software_active"
+	}
+	return state
+}
+
 // lanesWriting decides which lanes produced frames since the previous sample.
 //
 // The engine's per-lane `state` is not proof of activity: an idle lane still reports its
@@ -846,7 +861,7 @@ func (s *Server) streamCodec(codec videoCodec) string {
 	s.advertisedCodecs()
 	s.codecsMu.Lock()
 	defer s.codecsMu.Unlock()
-	if codec == codecH264 && !s.codecQuery {
+	if !s.codecQuery {
 		return ""
 	}
 	return string(codec)
@@ -874,18 +889,29 @@ func (s *Server) advertisedCodecs() []videoCodec {
 		return []videoCodec{codecH264}
 	}
 	forced := s.forcedSet()
-	codecs := make([]videoCodec, 0, len(capabilities.Lanes))
+	codecs := make([]videoCodec, 0, len(capabilities.Lanes)+1)
+	if len(capabilities.Lanes) == 0 {
+		codec := videoCodec(capabilities.SingleCodec())
+		if codec == codecH264 || capabilities.HardwareEncoder || s.opts.AllowSoftwareCodecs || forced[string(codec)] {
+			codecs = append(codecs, codec)
+		}
+	}
 	for _, lane := range capabilities.Lanes {
 		if lane.Hardware || s.opts.AllowSoftwareCodecs || forced[strings.ToLower(lane.Codec)] {
 			codecs = append(codecs, videoCodec(lane.Codec))
 		}
 	}
-	if len(codecs) == 0 {
+	if len(codecs) == 0 && len(capabilities.Lanes) == 0 && capabilities.Codec == "" && capabilities.Encoder == "" {
+		// Capabilities-free legacy engines are known to stream default H.264.
+		// A known single HEVC/AV1 engine that is disabled by policy has no lane;
+		// claiming H.264 here would relabel its actual payload and produce silence.
 		codecs = []videoCodec{codecH264}
 	}
 	if !s.codecsOnce || !sameCodecs(codecs, s.codecs) {
 		s.opts.Log.Info("advertised codecs", "codecs", codecNames(codecs))
 	}
+	// Single-codec engines are configured with --encoder and emit that codec on
+	// the default /stream endpoint. Only lane-aware engines route by query.
 	s.codecQuery = len(capabilities.Lanes) > 0
 	s.codecs = codecs
 	s.codecsAt = time.Now()
@@ -928,9 +954,8 @@ func codecNames(codecs []videoCodec) []string {
 	return names
 }
 
-// bestCodec picks the best codec both the host advertises and the viewer decodes.
-// The requested codec wins so a viewer can pin a lane; otherwise the preference order
-// follows encoding efficiency, with H.264 last as the universal fallback.
+// bestCodec intersects the host lanes with the browser offer. An explicit pin wins
+// when both sides support it; automatic mode prefers AV1, then HEVC, then H.264.
 func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (videoCodec, bool) {
 	has := func(codec videoCodec) bool {
 		for _, candidate := range available {
@@ -940,7 +965,7 @@ func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (vide
 		}
 		return false
 	}
-	if has(requested) && offerSupportsCodec(offer, requested) {
+	if requested != codecAuto && has(requested) && offerSupportsCodec(offer, requested) {
 		return requested, true
 	}
 	for _, candidate := range []videoCodec{codecAV1, codecH265, codecH264} {
@@ -954,9 +979,8 @@ func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (vide
 // chooseSessionCodec picks the engine lane that suits the viewer's offer.
 //
 // The engine runs one lane per codec, so the bridge cannot relabel a payload: it has to
-// dial the lane the browser can actually decode. The requested codec wins when the offer
-// allows it; otherwise the other served codec is tried before giving up, which is what
-// lets an H.264-only browser share a host that also encodes HEVC.
+// dial the lane the browser can actually decode. An explicit request is honored when
+// possible, and automatic selection uses the same preference order as the offer handler.
 func chooseSessionCodec(requested videoCodec, offer []byte) (videoCodec, bool) {
 	return bestCodec(requested, offer, []videoCodec{codecH264, codecH265, codecAV1})
 }
@@ -982,25 +1006,30 @@ func negotiatePayloadType(sdp string, codec videoCodec) (uint8, error) {
 	return uint8(pt), nil
 }
 
-// videoCodec is the codec a session carries: the engine lane's codec, passed by
-// whoever forwards the offer. H.264 stays the default for older viewers.
+// videoCodec is the codec a session carries. codecAuto is only a request preference
+// and must be resolved before constructing a media track or dialing an engine lane.
 type videoCodec string
 
 const (
+	codecAuto videoCodec = "auto"
 	codecH264 videoCodec = "h264"
 	codecH265 videoCodec = "hevc"
 	codecAV1  videoCodec = "av1"
 )
 
-// videoCodecFromQuery maps the codec query parameter onto a session codec.
+// videoCodecFromQuery maps the optional codec query parameter onto a request preference.
 func videoCodecFromQuery(raw string) videoCodec {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "hevc", "h265":
 		return codecH265
 	case "av1":
 		return codecAV1
-	default:
+	case "h264":
 		return codecH264
+	default:
+		// With no pin, intersect the full browser offer with the host's lanes
+		// using the shared AV1, HEVC, H.264 preference order.
+		return codecAuto
 	}
 }
 
@@ -1075,6 +1104,7 @@ type Session struct {
 
 	payloadType uint8
 	codec       videoCodec
+	readOnly    bool
 	startOnce   sync.Once
 
 	mu sync.Mutex
@@ -2007,7 +2037,15 @@ func (s *Session) handleClipboardMessage(raw []byte) {
 	if err := json.Unmarshal(raw, &request); err != nil || request.ID == "" {
 		return
 	}
+	if !s.canUseClipboard() {
+		s.sendClipboardJSON(clipboardResponse{Type: request.Type + "Result", ID: request.ID, Error: "viewer does not hold input control"})
+		return
+	}
 	go func() {
+		if !s.canUseClipboard() {
+			s.sendClipboardJSON(clipboardResponse{Type: request.Type + "Result", ID: request.ID, Error: "viewer does not hold input control"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		defer cancel()
 		opts := engine.Options{Port: s.srv.opts.EnginePort, Token: s.srv.opts.token()}
@@ -2031,6 +2069,12 @@ func (s *Session) handleClipboardMessage(raw []byte) {
 		}
 		s.sendClipboardJSON(response)
 	}()
+}
+
+func (s *Session) canUseClipboard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.readOnly && s.wantInput && s.remoteClaimed
 }
 
 func (s *Session) sendClipboardJSON(value clipboardResponse) {

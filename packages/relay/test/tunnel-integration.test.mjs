@@ -228,6 +228,20 @@ test('viewer traffic crosses the tunnel for GET and for a body without content-l
   const viewerCookie = (auth.headers['set-cookie'] ?? [''])[0].split(';')[0];
   assert.match(viewerCookie, /^gd_view=/, 'viewer cookie issued');
 
+  const watchTicket = new URL(url);
+  watchTicket.searchParams.set('view', 'watch');
+  watchTicket.searchParams.set('codec', 'hevc');
+  const watchAuth = await rawRequest({ host: viewerHostHeader, path: watchTicket.pathname + watchTicket.search });
+  assert.equal(watchAuth.status, 302, 'watch-only viewer ticket accepted');
+  const watchLocation = new URL(watchAuth.headers.location, 'http://viewer.test');
+  assert.equal(watchLocation.searchParams.get('view'), 'watch');
+  assert.equal(watchLocation.searchParams.get('codec'), 'hevc');
+
+  const scopeTicket = new URL(url);
+  scopeTicket.searchParams.set('scope', 'watch');
+  const scopeAuth = await rawRequest({ host: viewerHostHeader, path: scopeTicket.pathname + scopeTicket.search });
+  assert.equal(new URL(scopeAuth.headers.location, 'http://viewer.test').searchParams.get('view'), 'watch');
+
   const get = await rawRequest({ host: viewerHostHeader, path: '/probe', headers: { cookie: viewerCookie } });
   const trace = JSON.stringify(agent.frames);
   assert.equal(get.status, 200, 'GET reaches the device (' + get.status + ' ' + get.body + ') frames=' + trace);

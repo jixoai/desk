@@ -164,11 +164,13 @@ grep -E 'encoder:|x264 \[info\]|exceeded the frame budget' \
 
 **A. 只有 `x264 [info]: profile Constrained Baseline…`，没有 videotoolbox 行**
 
-→ screen-relay **0.2.0 之前**的 macOS 引擎没编进 `vt_encoder.mm`，编码器候选里只有软编
-`x264`，`--encoder auto` 也只能落到软编。修复：
+→ 旧的 screen-relay macOS 引擎可能没有编进 `vt_encoder.mm`，编码器候选里只有软编
+`x264`，`--encoder auto` 也只能落到软编。当前 `@fde2e/desk` 发布包内含锁定的
+`screen-relay` codec CLI 与源码。请更新到包含该引擎的 desk 发布版，避免单独安装
+`screen-relay@latest` 覆盖它：
 
 ```bash
-npm i -g screen-relay@latest            # >= 0.2.0 才有 VideoToolbox
+npm i -g @fde2e/desk
 screen-relay install --backend macos    # 从源码编译引擎，约 1~2 分钟
 desk down && desk up -d                 # 或在应用里「停止服务」再「启动本机服务」
 ```
@@ -193,7 +195,8 @@ SCREEN_RELAY_FPS=20 desk up -d
 公网停帧还可能来自带宽与突发排队：本机原 8Mbps 配置有 RTT 超过 1 秒及停帧，
 2Mbps 起始/3Mbps 上限的 4K20、4K30 短测均无停帧。这是缓解配置，未实现自动带宽控制，也不证明原配置稳定。
 
-注意：desk 用哪个 Node 启动，就把 screen-relay 装进同一 Node 的全局目录。实际 Node 路径以安装脚本输出为准。
+正常安装时 screen-relay CLI 已随 `@fde2e/desk` 打包，并通过 desk 的固定 Node 启动壳运行。
+只有显式设置 `SCREEN_RELAY_BIN` 使用自定义 CLI 时，才需要自行保证其 Node 运行环境兼容。
 
 
 ## 12. WebRTC 重启、连接管理与延迟 trace

@@ -15,6 +15,23 @@ import (
 	"github.com/jixoai/desk/go/internal/nsli"
 )
 
+func TestSingleCodecFromTopLevelEncoder(t *testing.T) {
+	for _, tc := range []struct{ codec, encoder, want string }{
+		{codec: "hevc", encoder: "videotoolbox", want: "hevc"},
+		{encoder: "hevc_videotoolbox", want: "hevc"},
+		{encoder: "h265_nvenc", want: "hevc"},
+		{encoder: "av1_nvenc", want: "av1"},
+		{encoder: "libsvtav1", want: "av1"},
+		{encoder: "x264", want: "h264"},
+		{encoder: "videotoolbox", want: "h264"},
+		{encoder: "", want: "h264"},
+	} {
+		if got := (Capabilities{Codec: tc.codec, Encoder: tc.encoder}).SingleCodec(); got != tc.want {
+			t.Errorf("SingleCodec(codec=%q, encoder=%q) = %q, want %q", tc.codec, tc.encoder, got, tc.want)
+		}
+	}
+}
+
 // The engine rejects any /stream target whose flags are not strictly ascending, so the
 // exact order of this string is part of the protocol, not a formatting preference.
 func TestStreamQueryKeepsEngineFlagOrder(t *testing.T) {

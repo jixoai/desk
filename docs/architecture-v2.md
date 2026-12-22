@@ -5,7 +5,7 @@
 
 ## 0. 目标与不变量
 
-1. **安装即完成**：`npm i -g @fde2e/desk` 秒级；首次 `desk up` 下载预编译引擎，不在用户机器上编译任何东西。
+1. **安装即完成**：`npm i -g @fde2e/desk` 秒级并包含锁定的 engine CLI/source；首次串流按本机平台编译 engine。
 2. **P2P 优先**：同一局域网或可打洞的 NAT 下，视频/输入直连，不经过我们的服务器。
 3. **失败只降级不失败**：打洞不成功自动回落到现有 WS 中继（同一套隧道），用户无感。
 4. **单文件交付**：每个平台一个自带运行时的可执行文件；引擎作为独立文件随行（GPL 边界）。
@@ -122,17 +122,21 @@
 
 #### 引擎接入与当前交付边界
 
-desk 使用 npm 上游 `screen-relay@0.2.0`；用户的本地 screen-relay fork 是独立实验，与此项目无关。
-本节之前关于软链到本地 fork、替换引擎二进制和多 lane 出帧的说明不能作为 desk 的发布能力或验收证据。
-ADR-7 中的多 codec lane 是目标架构；当前上游依赖只有 H.264，未提供 `--codec` 或 HEVC/AV1 lane。
+desk 发布包将 `jixoai/screen-relay@ac44b348deae5809c47c7fb75c1d5c4711f8486f` 的 codec CLI
+与源码一并锁定打包，首次使用时按本机平台编译 engine。用户自己的本地 screen-relay fork
+是独立实验，与此项目无关，也不属于发布包或验收证据。此前关于软链到本地 fork、替换引擎
+二进制和多 lane 出帧的说明仍不能作为 desk 的交付证据。
 
-`resolveScreenRelayCli()` 依次检查 `SCREEN_RELAY_BIN`、已安装依赖和 PATH。agent 会尝试
-`DESK_CODEC` 指定的 codec，遇到上游不支持的 `--codec` 时去掉参数并恢复 H.264。
-desk-rtc 的 HEVC/AV1 RTP 支持与合成浏览器测试已经存在，但仍需要一个可复现、可分发且真正支持这些 codec 的引擎来源。
+`resolveScreenRelayCli()` 依次检查 `SCREEN_RELAY_BIN`、desk 包内依赖和 PATH。agent 会尝试
+`DESK_CODEC` 指定的 codec，遇到旧引擎不支持的 `--codec` 时去掉参数并恢复 H.264。
+锁定引擎已经实测支持独立 H.264/HEVC/AV1 lane。M2 上默认 HEVC lane 可由 VideoToolbox 硬编，
+但该设备没有 AV1 硬编，AV1 使用 `libsvtav1` 软件编码。
 
-2026-12-20 的 M2 VideoToolbox 编码器基准为 HEVC 82.1fps、H.264 26.6fps（4K 高熵、120 帧、4 帧并行）。
-这是编码器吞吐证据，不能证明引擎 HEVC lane 或浏览器 4K60。当前本机采用 H.264 4K20、2Mbps 起始/3Mbps 上限，
-已验证 VideoToolbox 硬编和短时公网 TURN 出画。4K60/8Mbps 仍未通过；完整 24 小时观察另行采集。
+2026-12-22 的隔离浏览器实测中，默认自动协商选择 HEVC，Chrome 解码 3840×2160，约 20fps，
+VideoToolbox 状态为 `hardware_active`，trace 为 `host->host` 且该短窗口没有 stale/stalled 样本。
+M2 上启用 AV1 软件 lane 后，engine 运行但没有输出帧，日志报告 capture/flow 失败；desk 默认过滤
+软件 AV1。放开软件 codec 后 bridge 将其标为软件编码，但这个短测没有证明 AV1 可用。该测试不代表
+4K60/8Mbps、公网或长时间验收通过。严格 24 小时观察结果仍以交接验收报告为准。
 
 ## ADR-8 媒体面：保留自研 pion 桥，不采用引擎内置 RTC
 

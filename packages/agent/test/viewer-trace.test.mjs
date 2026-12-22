@@ -66,6 +66,63 @@ test('trace summary reports percentile samples and continuous frame stalls', () 
   assert.equal(result.hostFps.count, 0);
 });
 
+test('viewer carries an explicit codec through reconnect offers only', () => {
+  const source = html.slice(html.indexOf('function endpoint('), html.indexOf('let remotePlatform'));
+  const endpoint = runInNewContext('(' + source + ')', {
+    URL,
+    location: { href: 'https://viewer.example/__rtc/viewer?viewer=debug-viewer&codec=hevc' },
+    viewerId: 'debug-viewer',
+    forceNext: false,
+    requestedCodec: 'hevc',
+    validCodecs: new Set(['h264', 'hevc', 'h265', 'av1']),
+    viewOnly: false,
+  });
+
+  const offer = new URL(endpoint('/__rtc/offer'));
+  assert.equal(offer.searchParams.get('codec'), 'hevc');
+  assert.equal(offer.searchParams.get('viewer'), 'debug-viewer');
+  assert.equal(new URL(endpoint('/__rtc/ice')).searchParams.has('codec'), false);
+});
+
+test('viewer pins watch-only access on read-only offer URLs', () => {
+  assert.match(html, /new URLSearchParams\(location\.hash\.slice\(1\)\)\.get\('scope'\) === 'watch'/);
+  const source = html.slice(html.indexOf('function endpoint('), html.indexOf('let remotePlatform'));
+  const endpoint = runInNewContext('(' + source + ')', {
+    URL,
+    location: { href: 'https://viewer.example/__rtc/viewer?viewer=watch-viewer&readonly=1' },
+    viewerId: 'watch-viewer',
+    forceNext: false,
+    requestedCodec: '',
+    validCodecs: new Set(['h264', 'hevc', 'h265', 'av1']),
+    viewOnly: true,
+  });
+  assert.equal(new URL(endpoint('/__rtc/offer')).searchParams.get('view'), 'watch');
+  assert.equal(new URL(endpoint('/__rtc/ice')).searchParams.has('view'), false);
+  assert.match(html, /id="control-toggle"/);
+  assert.match(html, /if \(!inputClaimed\) return Promise\.reject/);
+  assert.match(html, /data-keys="ControlLeft\+AltLeft\+Delete"/);
+  assert.match(html, /data-clipboard="pull"/);
+  assert.match(html, /data-action="screenshot"/);
+  assert.match(html, /data-scale="actual"/);
+});
+
+test('viewer keeps the connection panel and trace export controls available', () => {
+  assert.match(html, /id="toolbar-toggle"/);
+  assert.match(html, /data-action="connection"/);
+  assert.match(html, /id="connection-panel"/);
+  assert.match(html, /id="export-trace"/);
+  assert.match(html, /id="copy-diag"/);
+  assert.match(html, /data-action="stats"/);
+  assert.match(html, /id="reconnect-viewer"/);
+  assert.match(html, /body\.stats-pinned #hud/);
+  assert.match(html, /get negotiatedCodec\(\)/);
+  assert.match(html, /get hostCodecInfo\(\)/);
+  assert.match(html, /decoderCodec/);
+  assert.match(html, /function saveScreenshot\(\)/);
+  assert.match(html, /function sendShortcut\(names\)/);
+  assert.match(html, /function transferClipboard\(direction\)/);
+});
+
 test('ICE gathering timeout submits existing candidates and rejects an empty offer', async () => {
   const source = html.slice(html.indexOf('function waitForIceGathering('), html.indexOf('async function boot()'));
   const waitForGathering = runInNewContext('(' + source + ')', {

@@ -38,6 +38,15 @@ func enginePortFromURL(t *testing.T, raw string) int {
 	return port
 }
 
+func TestICEEndpointSerializesNoServersAsArray(t *testing.T) {
+	server := New(Options{EnginePort: 1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/ice", nil))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"iceServers":[]`) {
+		t.Fatalf("ICE response = %d %s, want an empty server array", recorder.Code, recorder.Body.String())
+	}
+}
+
 // TestViewerOfferStillNegotiatesMediaAndDataChannels proves task 2.3 beyond
 // route registration: a real viewer offer reaches the bridge, is answered with
 // a sendonly video track and an SCTP data channel section, and the resulting
@@ -89,7 +98,7 @@ func TestViewerOfferStillNegotiatesMediaAndDataChannels(t *testing.T) {
 		t.Fatal("viewer produced an empty offer")
 	}
 
-	request := httptest.NewRequest(http.MethodPost, "/offer?codec=h264", strings.NewReader(local.SDP))
+	request := httptest.NewRequest(http.MethodPost, "/offer?codec=h264&view=watch", strings.NewReader(local.SDP))
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusCreated {
@@ -106,6 +115,17 @@ func TestViewerOfferStillNegotiatesMediaAndDataChannels(t *testing.T) {
 		t.Fatal("answer did not report a session id")
 	}
 	sessionID := recorder.Header().Get("X-Desk-RTC-Session")
+	server.mu.Lock()
+	session := server.sessions[sessionID]
+	server.mu.Unlock()
+	if session == nil || !session.readOnly {
+		t.Fatal("watch-only offer did not create a read-only session")
+	}
+	claim := httptest.NewRecorder()
+	handler.ServeHTTP(claim, httptest.NewRequest(http.MethodPost, "/sessions/"+sessionID+"/claim", nil))
+	if claim.Code != http.StatusForbidden {
+		t.Fatalf("watch-only claim = %d %s, want 403", claim.Code, claim.Body.String())
+	}
 
 	list := httptest.NewRecorder()
 	handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/sessions", nil))
