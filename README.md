@@ -65,10 +65,13 @@ SERVER=fde2e-cloud ./deploy/deploy.sh
 
 ### 3. 注册设备
 
-设备需要 Node.js ≥ 22。`@fde2e/desk` 发布包内含锁定的 screen-relay codec CLI 与源码，首次运行时按本机平台编译 engine。
+设备需要 Node.js ≥ 22，以及单独安装的 screen-relay engine CLI。Desk 不捆绑 screen-relay；可以全局安装 CLI，也可以通过 `SCREEN_RELAY_BIN` 指定可执行文件。
 
 ```bash
-# 设备端 CLI（内含 desk、desk-relay 与锁定的 screen-relay codec source）
+# 屏幕采集与编码引擎
+npm i -g screen-relay
+
+# 设备端 CLI（desk 与 desk-relay）
 npm i -g @fde2e/desk
 
 desk enroll https://desk.fde2e.com --code ABCDE-FGHJK
@@ -113,7 +116,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `SCREEN_RELAY_BIN` | 空 | 显式指定 screen-relay 可执行文件；否则依次找本包依赖、`PATH` |
+| `SCREEN_RELAY_BIN` | 空 | 显式指定单独安装的 screen-relay CLI；否则依次通过 Node 依赖解析和 `PATH` 查找 |
 | `SCREEN_RELAY_AUDIO_OUTPUT` | `auto` | `auto` 保留桌面音频；`off` 禁用音频。Windows 无播放设备时 Desk 自动降级；设为 `auto` 可强制保留 |
 | `SCREEN_RELAY_FPS` / `SCREEN_RELAY_ENCODER` | 上游默认 | 引擎帧率与编码器策略；`desk service install` 会保存，已有引擎需重启 |
 | `SCREEN_RELAY_BITRATE_MIN` / `SCREEN_RELAY_BITRATE_START` / `SCREEN_RELAY_BITRATE_MAX` | 上游默认 | 引擎码率范围；服务安装时保存。公网容量不足时先降低发送压力并复测 |
