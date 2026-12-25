@@ -164,11 +164,13 @@ grep -E 'encoder:|x264 \[info\]|exceeded the frame budget' \
 
 **A. 只有 `x264 [info]: profile Constrained Baseline…`，没有 videotoolbox 行**
 
-→ screen-relay **0.2.0 之前**的 macOS 引擎没编进 `vt_encoder.mm`，编码器候选里只有软编
-`x264`，`--encoder auto` 也只能落到软编。修复：
+→ 当前解析到的 screen-relay engine 可能没有编进 `vt_encoder.mm`，编码器候选里只有软编
+`x264`，`--encoder auto` 也只能落到软编。screen-relay 由部署方单独安装或通过
+`SCREEN_RELAY_BIN` 指定，Desk 发布包不包含其 CLI 或引擎源码。确认 Desk 实际解析到的 CLI
+版本与路径后，更新/构建对应的 screen-relay engine：
 
 ```bash
-npm i -g screen-relay@latest            # >= 0.2.0 才有 VideoToolbox
+npm i -g screen-relay@latest
 screen-relay install --backend macos    # 从源码编译引擎，约 1~2 分钟
 desk down && desk up -d                 # 或在应用里「停止服务」再「启动本机服务」
 ```
@@ -177,15 +179,25 @@ desk down && desk up -d                 # 或在应用里「停止服务」再�
 switching to x264`**
 
 → 硬编路径存在，但当前「分辨率 × 帧率」超预算（4K 下单帧 >16.6ms），watchdog 永久回落软编。
-本机 3840×2160 实测：60fps、45fps 都不达标，**30fps 稳定**（引擎 CPU 约 7%，软编 60fps 约 30~40%）。
-没有中间档：要硬编就降到 30fps，要 60fps 就接受软编。
+帧率阈值取决于机器、内容与编码器。当前 M2 的 4K H.264 基准约 26.6fps，30fps 也观察到
+`24 of the last 30 frames` 超预算并回退 x264；不能把 30fps 当作所有主机的硬编保证。
+本机降到 20fps 后，`/capabilities` 返回 `hardware_encoder:true`、`encoder_state:hardware_active`，
+公网短测约 20fps、零停帧。需要同时核对这些字段和 viewer trace，启动日志中的 videotoolbox 仅代表初始选择。
 
 ```bash
-SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
+SCREEN_RELAY_FPS=20 desk up -d
 ```
 
-注意：desk 用哪个 node 启动，就要把 screen-relay 装进那个 node 的全局目录。
-本机 launcher 钉的是 `~/.vite-plus/js_runtime/node/26.13.1`，所以要用它的 npm 安装。
+已运行的引擎会继续使用原 profile，修改环境后应先停止旧会话再启动；常驻服务的环境需要通过
+`desk service install` 保存。它现在也保存 `SCREEN_RELAY_FPS`、`SCREEN_RELAY_ENCODER` 和
+`SCREEN_RELAY_BITRATE_MIN/START/MAX`。不要通过强制编码器选项把不达标的 4K60 标成已通过。
+
+公网停帧还可能来自带宽与突发排队：本机原 8Mbps 配置有 RTT 超过 1 秒及停帧，
+2Mbps 起始/3Mbps 上限的 4K20、4K30 短测均无停帧。这是缓解配置，未实现自动带宽控制，也不证明原配置稳定。
+
+screen-relay CLI 独立于 `@fde2e/desk` 安装。GUI 或服务环境找不到它时，将 screen-relay
+安装到服务 PATH 可见的位置，或把 `SCREEN_RELAY_BIN` 设为 CLI 的绝对路径；若 CLI 是 Node
+程序，还需确保服务启动环境能找到兼容的 Node.js。
 
 
 ## 12. WebRTC 重启、连接管理与延迟 trace
@@ -195,6 +207,9 @@ SCREEN_RELAY_FPS=30 desk up -d   # 走硬件 VideoToolbox
 - 控制台连接抽屉显示传输方式、IP、浏览器、连接时长和 codec。显示“连接信息未上报”表示设备尚未发送新格式 roster。
 - 暂停会断开现有观看者并阻止自动重连。页面出现“强制重连”后，人工操作会带 force=1。暂停状态写在 agent state 目录，重启后保留。
 - viewer 的 trace 按实际采样间隔计算 fps 和码率，并记录 RTT、RTP 抖动、jitter buffer、解码耗时与桥端发帧率。首个样本没有增量时使用 null。摘要包含 p50、p95、最大值和连续停帧长度。
+- viewer 打开「诊断 → 连接」可比较引擎、桥发送、浏览器三处帧率，以及目标、RTP payload 实际发送、浏览器实际接收码率。RTP payload 不含 RTP/SRTP、TURN 等头部开销，不能当作链路总带宽；不支持的统计显示为「—」。
+- HEVC/AV1 的 WebRTC 应答无法应用，或 ICE 已连通但首帧解码超时，且宿主未明确排除 H.264 时，viewer 在原页面只切换一次到 H.264。诊断和 trace 保留原请求、协商结果和降级原因；刷新页面可重新尝试原 codec。
+- 手动重连关闭原 peer 和会话后再连接；异常断流会写入 trace 事件，不应与重连后的稳定窗口合并验收。
 - rttMs 是 ICE 候选对的往返时间，不能当作单向网络延迟。上游未提供的 networkMs、latencyMs、captureMs 和 encodeMs 保持 null。
 - 上游 screen-relay 没有 lanes 能力信息时按旧协议打开默认 H.264 流，不附加 codec 查询参数。桥不会对旧宿主宣告 HEVC 或 AV1。
 

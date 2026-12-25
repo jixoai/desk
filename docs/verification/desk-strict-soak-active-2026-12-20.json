@@ -1,0 +1,52 @@
+{
+  "checkedAt": "2026-12-20T04:17:33.591766+00:00",
+  "state": "running",
+  "passed": false,
+  "scope": "one installed desk agent, one bridge, engine process health, logs and reported hardware encoder continuity; 4K20 H264",
+  "requestedDurationSeconds": 86400,
+  "firstSampleAt": "2026-12-20T04:14:27.766Z",
+  "earliestCompletionAt": "2026-12-21T04:14:27.766Z",
+  "package": {
+    "tarball": "/tmp/desk-pr39-b942e33-20261220/fde2e-desk-0.1.1.tgz",
+    "sha256": "62d4aa46957eac5cf1122dffda2b8d3f61f253e157cf5474134e47984a079597",
+    "buildCommit": "b942e33",
+    "version": "0.1.1"
+  },
+  "profile": {
+    "resolution": "3840x2160",
+    "fps": 20,
+    "encoder": "videotoolbox",
+    "hardware": true
+  },
+  "runtimeDirectory": "/tmp/desk-pr39-b942e33-24h-20261220",
+  "files": {
+    "baseline": "soak-baseline.json",
+    "samples": "runtime.jsonl",
+    "liveStatus": "status.json",
+    "finalVerification": "verification.json"
+  },
+  "limitations": [
+    "This file is a start snapshot, not the final 24-hour result.",
+    "The first real production samples are H.264 at 20fps, not 4K60 or HEVC.",
+    "Topology and logs alone do not establish 24-hour public video delivery."
+  ],
+  "lastObserved": {
+    "sampledSeconds": 184.121,
+    "samples": 37,
+    "issues": 0,
+    "hardwareSamples": 37,
+    "lastSampleAt": "2026-12-20T04:17:31.887Z",
+    "logIssues": 0
+  },
+  "pullRequest": "https://github.com/jixoai/desk/pull/39",
+  "installedPackageMatchesCandidate": true,
+  "supersededWindow": {
+    "runtimeDirectory": "/tmp/desk-strict-24h-20261220",
+    "firstSampleAt": "2026-12-20T03:26:03.141Z",
+    "lastSampleAt": "2026-12-20T04:08:09.829Z",
+    "sampledSeconds": 2526.688,
+    "sampleCount": 495,
+    "passed": false,
+    "reason": "Stopped before 24 hours to replace the pre-PR package with an exact build of PR #39 commit b942e33. Windows are not combined."
+  }
+}

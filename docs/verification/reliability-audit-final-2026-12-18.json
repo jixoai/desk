@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T03:16:26+08:00",
+  "updatedAt": "2026-12-20T04:17:33.591766+00:00",
   "scope": {
     "repository": "desk only",
     "screenRelayForkTouched": false
@@ -11,8 +11,9 @@
   },
   "overall": {
     "strictReliabilityAcceptance": false,
-    "userRequestedNoFurther24hMonitoring": true,
-    "assessment": "Strong sampled evidence indicates stable local runtime. The first uninterrupted topology segment is 0.304 seconds short of 24 hours and a monitoring-side gap follows. User attributed the gap to the monitor agent disconnect and requested no rerun. Criterion 1 is therefore not strictly proven. Do not characterize all original reliability criteria as passed."
+    "userRequestedNoFurther24hMonitoring": false,
+    "assessment": "Previous windows remain incomplete. The earlier 2026-12-20 window was stopped before 24 hours to install an exact build of PR #39 commit b942e33. Its replacement started at 2026-12-20T04:14:27.766Z and remains pending. The current profile is H.264 4K20 with VideoToolbox; original 4K60 is not accepted.",
+    "new24HourMonitoringAuthorized": true
   },
   "firstWindow": {
     "baselineStartedAt": "2026-12-17T10:30:11.159Z",
@@ -152,14 +153,14 @@
     "passed": true
   },
   "remainingEvidenceGaps": [
-    "public TURN stability at the original 4K60 / 8Mbps profile",
-    "long-duration public TURN video stability",
-    "Safari automation",
-    "Windows Chrome without hardware decode",
-    "M6 hardware AV1 encoding",
-    "real screen-relay 4K HEVC/AV1 control chain"
+    "original 4K60/8Mbps public profile with sustained hardware encoding",
+    "strict 24-hour runtime acceptance for the current package (new observation pending)",
+    "Safari new-session automation after system-level authorization",
+    "Windows Chrome without hardware decode via a reachable Rex endpoint",
+    "real screen-relay 4K HEVC/AV1 lanes from a supported reproducible engine source",
+    "hardware AV1 encoder on a host that actually exposes one"
   ],
-  "decision": "Two short public TURN media tests at 4K30 with a 3Mbps cap had zero stalled samples; the repeat completed browser teardown and passed. The original 4K60/8Mbps profile still had stalled samples. No further 24-hour monitoring was performed after the user requested stopping; overall strict reliability acceptance remains not passed.",
+  "decision": "PR #39 is the continuation branch. Runtime acceptance remains pending for the exact b942e33 package; all earlier short windows remain separate. The 4K20 profile passed earlier short browser checks, but those do not establish 24-hour public media, 4K60, Safari/Windows, or actual HEVC/AV1 engine acceptance.",
   "postDeploymentPublicBrowser": {
     "path": "docs/verification/desk-public-rtc-postdeploy-2026-12-20.json",
     "browser": "Chrome for Testing 159 on Linux x86_64",
@@ -186,5 +187,39 @@
     "stalledSamples": 10,
     "profile": "4K60 / 8Mbps start",
     "passed": false
+  },
+  "currentRuntimeWindow": {
+    "path": "docs/verification/desk-strict-soak-active-2026-12-20.json",
+    "pullRequest": "https://github.com/jixoai/desk/pull/39",
+    "runtimeDirectory": "/tmp/desk-pr39-b942e33-24h-20261220",
+    "startedAt": "2026-12-20T04:14:27.766Z",
+    "earliestFinishAt": "2026-12-21T04:14:27.766Z",
+    "buildCommit": "b942e33",
+    "packageSha256": "62d4aa46957eac5cf1122dffda2b8d3f61f253e157cf5474134e47984a079597",
+    "state": "running",
+    "passed": false
+  },
+  "currentHardwareBaseline": {
+    "path": "docs/verification/desk-public-rtc-4k20-2026-12-20.json",
+    "macosChrome": "docs/verification/desk-macos-chrome-4k20-2026-12-20.json",
+    "fps": 20,
+    "resolution": [
+      "3840x2160"
+    ],
+    "encoder": "videotoolbox",
+    "hardware": true,
+    "publicSamples": 19,
+    "publicStalledSamples": 0,
+    "macosSamples": 34,
+    "macosStalledSamples": 0
+  },
+  "superseded20261220RuntimeWindow": {
+    "runtimeDirectory": "/tmp/desk-strict-24h-20261220",
+    "firstSampleAt": "2026-12-20T03:26:03.141Z",
+    "lastSampleAt": "2026-12-20T04:08:09.829Z",
+    "sampledSeconds": 2526.688,
+    "sampleCount": 495,
+    "passed": false,
+    "reason": "Stopped before 24 hours to replace the pre-PR package with an exact build of PR #39 commit b942e33. Windows are not combined."
   }
 }

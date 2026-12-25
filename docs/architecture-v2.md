@@ -5,11 +5,11 @@
 
 ## 0. 目标与不变量
 
-1. **安装即完成**：`npm i -g @fde2e/desk` 秒级；首次 `desk up` 下载预编译引擎，不在用户机器上编译任何东西。
+1. **Desk 安装与采集引擎分离**：`@fde2e/desk` 发布 agent/relay/bridge；screen-relay CLI 与 engine 由部署方单独安装和升级。
 2. **P2P 优先**：同一局域网或可打洞的 NAT 下，视频/输入直连，不经过我们的服务器。
 3. **失败只降级不失败**：打洞不成功自动回落到现有 WS 中继（同一套隧道），用户无感。
 4. **单文件交付**：每个平台一个自带运行时的可执行文件；引擎作为独立文件随行（GPL 边界）。
-5. **我们掌控全部代码**：不再追求向上游贡献；引擎只作为「采集 + 编码黑盒」被 pin 版本使用。
+5. **引擎边界清楚**：Desk 管理信令、桥接与生命周期；screen-relay 负责采集和编码，不把其源码或二进制混入 Desk npm 包。
 
 ## 1. 组件与数据流
 
@@ -48,10 +48,11 @@
 - ICE 默认配置 STUN；对称 NAT 或 UDP 受限网络可配置 TURN，coturn shared secret 由 desk-rtc 按小时生成临时凭据。
 - 会话与 relay 票据绑定：一个 viewer 页面一个 PeerConnection，页面关闭即回收。
 
-### ADR-3 引擎：pin 版本 + CI 预编译，agent 直接 spawn
-- 不再依赖 `screen-relay` npm CLI 与它的 supervisor/session.json。
-- agent 直接以子进程拉起 `relay-engine`，自己传 `--port`、`--token-file`、后端、fps、码率等参数。
-- 引擎保持上游原样（WS-only），无 fork 行为改动；上游升级＝换二进制 + 跑一遍回归。
+### ADR-3 引擎：使用外部 screen-relay CLI
+- agent 通过 `screen-relay` CLI 管理引擎会话；Desk 发布包不捆绑 screen-relay，也不 pin 上游源码 revision。
+- 设备通过全局安装/依赖解析提供 screen-relay，或设置 `SCREEN_RELAY_BIN` 指向自定义 CLI。screen-relay CLI 自行准备并启动本机 `relay-engine`。
+- `SCREEN_RELAY_FPS`、`SCREEN_RELAY_ENCODER` 和码率变量由 Desk 传给 CLI；实际 codec 与硬件编码支持取决于部署方安装的 screen-relay 版本和宿主能力。
+- 每次更换 CLI/engine 都应记录版本和二进制哈希，并在目标平台重跑验收；Desk 的 npm 包验收不代表 screen-relay engine 已随包验证或交付。
 
 ### ADR-4 macOS 权限：CLI 现场生成 app，一次性授权
 - `desk app install` 在本地生成 `/Applications/fde2e desk.app`，ad-hoc 签名 `codesign -s -`。
@@ -120,28 +121,25 @@
   4K 软件编码约 10 秒/帧，未做播放验证。
 - **已知代价**：每条 lane 各自开一路采集，4K 双路采集开销翻倍；下一步应改为“单采集 + 多编码器”扇出。
 
-#### 引擎接入（desk 侧）
+#### 引擎接入与当前交付边界
 
-fork 分支 `fork/hevc-lanes`（本地克隆 `default-workspace/screen-relay`）包含三件事：多 codec lane、HEVC/AV1 编码、CLI `--codec` 透传。
+desk 发布包不包含 screen-relay CLI 或引擎源码。运行设备需单独安装 screen-relay，或通过
+`SCREEN_RELAY_BIN` 指定可执行文件；未设置时 agent 从 Node 依赖解析和 `PATH` 中查找。
+screen-relay 的版本、源码和本机 engine 构建由部署方管理，Desk 不固定上游 revision，也不会在
+`pnpm bundle` 时拉取或编译 screen-relay。验收时必须记录实际 screen-relay CLI 版本、engine
+二进制路径/哈希及其能力响应，不能把工作区里的 fork 或独立构建误报为发布包随附能力。
 
-desk 通过两条路径拿到它：
+`resolveScreenRelayCli()` 依次检查 `SCREEN_RELAY_BIN`、可解析的 screen-relay 依赖和 `PATH`。
+agent 会尝试 `DESK_CODEC` 指定的 codec，遇到旧引擎不支持 `--codec` 时去掉参数并恢复 H.264。
+具体 codec lane 和硬件编码能力取决于实际安装的 screen-relay/engine 版本及宿主设备。M2 上，
+支持该 codec lane 的 engine 可使用 VideoToolbox 硬编；
+但该设备没有 AV1 硬编，AV1 使用 `libsvtav1` 软件编码。
 
-1. **CLI 解析**：`resolveScreenRelayCli()` 依次看 `SCREEN_RELAY_BIN` → 依赖解析 → PATH。开发机把全局
-   `node_modules/screen-relay` 换成指向 fork 的软链（原包备份为 `screen-relay.orig`），PATH 里的
-   `screen-relay` shim 因而解析到 fork 的 `dist/cli/relay.mjs`。
-2. **引擎二进制**：`engineDirectory()` = `~/.local/share/screen-relay/engine/<version>/relay-engine`，
-   换成 fork 构建产物（原厂备份 `relay-engine.orig`）。
-
-agent 启动引擎时默认请求硬件 HEVC：
-
-- macOS → `--codec hevc`；其它平台不传，保持引擎默认的 H.264。
-- `DESK_CODEC` 可覆盖（逗号分隔，如 `hevc,h264` 开双 lane）；设为空串则回到 H.264。
-- 引擎不认识 `--codec`（旧版本）时自动重试不带该参数，而不是让服务起不来。
-
-实测（M1 / 4K 屏 / desk 服务）：`lanes: [('hevc','videotoolbox',True,'hardware_active')]`，3840×2160@60。
-
-**遗留**：发布包还没有内置 fork。正式发布前需要把 screen-relay fork 作为依赖固定进 release
-（或由 CI 构建引擎并随包分发），否则用户机器上仍是上游 0.2.0，得不到 HEVC。
+2026-12-22 的隔离浏览器实测中，默认自动协商选择 HEVC，Chrome 解码 3840×2160，约 20fps，
+VideoToolbox 状态为 `hardware_active`，trace 为 `host->host` 且该短窗口没有 stale/stalled 样本。
+M2 上启用 AV1 软件 lane 后，engine 运行但没有输出帧，日志报告 capture/flow 失败；desk 默认过滤
+软件 AV1。放开软件 codec 后 bridge 将其标为软件编码，但这个短测没有证明 AV1 可用。该测试不代表
+4K60/8Mbps、公网或长时间验收通过。严格 24 小时观察结果仍以交接验收报告为准。
 
 ## ADR-8 媒体面：保留自研 pion 桥，不采用引擎内置 RTC
 

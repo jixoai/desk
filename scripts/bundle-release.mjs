@@ -99,7 +99,10 @@ const pkg = {
   bugs: { url: 'https://github.com/jixoai/desk/issues' },
   type: 'module',
   engines: { node: '>=22' },
-  bin: { desk: './dist/desk.js', 'desk-relay': './dist/desk-relay.js' },
+  bin: {
+    desk: './dist/desk.js',
+    'desk-relay': './dist/desk-relay.js',
+  },
   files: ['dist', 'bin', 'README.md', 'LICENSE'],
   dependencies: { ws: '^8.18.3' },
   keywords: ['remote-desktop', 'screen-relay', 'self-hosted', 'reverse-tunnel', 'webrtc', 'remote-control', 'cli'],
@@ -113,4 +116,4 @@ for (const file of ['README.md', 'LICENSE']) {
 }
 for (const file of ['desk.js', 'desk-relay.js']) chmodSync(join(dist, file), 0o755);
 
-console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${nativeTargets.length * 2} 个平台二进制：desk-rtc/desk-cu，依赖仅 ws）`);
+console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${nativeTargets.length * 2} 个平台二进制：desk-rtc/desk-cu）`);

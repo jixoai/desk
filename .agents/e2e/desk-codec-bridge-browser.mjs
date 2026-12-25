@@ -219,16 +219,20 @@ try {
   const browserErrors = [];
   page.on('pageerror', error => browserErrors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') browserErrors.push(message.text()); });
-  await page.goto(`http://127.0.0.1:${bridgePort}/viewer?viewer=desk-${codec}-browser-regression`);
+  await page.goto(`http://127.0.0.1:${bridgePort}/viewer?viewer=desk-${codec}-browser-regression&codec=${codec}`);
   await page.waitForFunction(() => window.__desk?.state === 'connected' && window.__desk.frames > 10, undefined, { timeout: 60000 });
   await page.waitForTimeout(4000);
   const video = await page.evaluate(() => ({
     state: window.__desk?.state,
+    requestedCodec: window.__desk?.requestedCodec,
+    negotiatedCodec: window.__desk?.negotiatedCodec,
     frames: window.__desk?.frames,
     width: document.querySelector('video')?.videoWidth,
     height: document.querySelector('video')?.videoHeight,
     samples: window.__desk?.trace?.length ?? null,
   }));
+  assert.equal(video.requestedCodec, codec);
+  assert.equal(video.negotiatedCodec, codec);
   const sessions = await (await fetch(`http://127.0.0.1:${bridgePort}/sessions`)).json();
   assert.ok(sessions.sessions[0]?.id, 'bridge must publish the connected RTC session');
   const sessionId = sessions.sessions[0].id;
@@ -306,6 +310,18 @@ try {
   assert.ok(cursorDataUrl?.startsWith('data:image/png'), 'cursor event must reach and render in the browser');
   assert.ok(ackCount >= 20, `expected video ACKs, received ${ackCount}`);
   assert.ok(inputRecords.some(record => record.code === 4) && inputRecords.some(record => record.code === 25), 'keyboard and paste input records must reach the engine stream');
+  await page.locator('#toolbar-toggle').click();
+  await page.locator('[data-action="connection"]').click();
+  await page.waitForFunction(() => window.__desk.trace.some(sample => sample.bridgeMbps > 0));
+  const bitratePanel = await page.locator('#debug-bitrate').innerText();
+  assert.match(bitratePanel, /\/ \d+\.\d+ \/ \d+\.\d+ Mbps$/);
+  await page.evaluate(() => { window.initialPeer = window.__desk.pc; });
+  await page.locator('#reconnect-viewer').click();
+  await page.waitForFunction(() => window.initialPeer.connectionState === 'closed' &&
+    window.__desk.pc !== window.initialPeer && window.__desk.state === 'connected' && window.__desk.frames > 10);
+  const reconnectedSessions = await (await fetch(`http://127.0.0.1:${bridgePort}/sessions`)).json();
+  assert.equal(reconnectedSessions.sessions.length, 1, 'manual reconnect must not leave a second session');
+  assert.notEqual(reconnectedSessions.sessions[0].id, sessionId);
   await page.screenshot({ path: screenshotFile });
   const sampleResponse = previous.stats;
   const result = {
@@ -325,6 +341,7 @@ try {
     interactionRegression: { inputRecords: inputRecords.length, keyA: inputRecords.some(record => record.code === 4), pasteKeyV: inputRecords.some(record => record.code === 25), ackCount,
       clipboardSet: clipboardText, clipboardReceivedByBrowser: remoteClipboard, cursorDataUrlRendered: true },
     bridgeStats: sampleResponse,
+    diagnosticsRegression: { bitratePanel, manualReconnectClosedPreviousPeer: true },
     browserErrors,
     bridgeLog,
     caveat: `Uses a synthetic pre-encoded ${codec.toUpperCase()} stream, a fake software-lane engine capability response and DESK_RTC_ALLOW_SOFTWARE_CODECS=1 in the test bridge. It validates desk bridge packetization, browser decode and control/data channels. It does not validate screen-relay hardware encoding or the production relay tunnel.`,

@@ -129,6 +129,44 @@ func TestRemoteClaimHandlerWritesIdempotentLeaseAndReleasesOwner(t *testing.T) {
 	}
 }
 
+func TestReadOnlySessionCannotClaimRemoteInput(t *testing.T) {
+	server, _ := newRemoteBridgeServer(t, nil)
+	session := addRemoteSession(server, "watcher")
+	session.readOnly = true
+
+	recorder := remoteRequest(session.id, server.handleClaimInput)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("read-only claim status = %d, want 403", recorder.Code)
+	}
+	if wantInput, claimed := sessionInputState(session); wantInput || claimed {
+		t.Fatalf("read-only session acquired input: wantInput=%v claimed=%v", wantInput, claimed)
+	}
+	if _, active, err := server.remote.Active(); err != nil || active {
+		t.Fatalf("read-only session wrote a remote claim: active=%v err=%v", active, err)
+	}
+}
+
+func TestReadOnlySessionCannotUseClipboard(t *testing.T) {
+	called := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	session := &Session{
+		srv:           &Server{opts: Options{EnginePort: enginePortFromURL(t, upstream.URL)}},
+		ctx:           context.Background(),
+		readOnly:      true,
+		wantInput:     true,
+		remoteClaimed: true,
+	}
+	session.handleClipboardMessage([]byte(`{"type":"set","id":"request-1","text":"blocked"}`))
+	if called {
+		t.Fatal("read-only clipboard request reached the engine")
+	}
+}
+
 func TestRemoteClaimHandlerFailsClosedWithoutState(t *testing.T) {
 	server, _ := newRemoteBridgeServer(t, nil)
 	addRemoteSession(server, "viewer-a")

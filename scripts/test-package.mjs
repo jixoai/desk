@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -83,6 +83,11 @@ try {
   run(npmCommand.command, [...npmCommand.prefix, 'install', '--prefix', temp, '--no-audit', '--no-fund', tarball], { cwd: root });
 
   const packageRoot = join(temp, 'node_modules', '@fde2e', 'desk');
+  const packageManifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
+  assert.equal(packageManifest.dependencies['screen-relay'], undefined, 'desk must not bundle screen-relay');
+  assert.equal(packageManifest.bundledDependencies?.includes('screen-relay') ?? false, false, 'screen-relay must not be an npm bundled dependency');
+  assert.equal(packageManifest.bin['screen-relay'], undefined, 'desk must not publish screen-relay as its own CLI');
+
   const supportedTargets = [
     ['darwin-arm64', 'desk-rtc'], ['darwin-x64', 'desk-rtc'],
     ['linux-arm64', 'desk-rtc'], ['linux-x64', 'desk-rtc'],
