@@ -4,7 +4,7 @@
 
 ## 核查结论
 
-Desk 的 Go viewer 历史版本已有键鼠输入、剪贴板粘贴、全屏快捷键、trace 下载和重连入口。历史记录没有显示完整的 watch/control 工具栏曾经存在于 Desk viewer 中，因此无法据此认定它是在近期变更里被删除。交接所指的完整 toolbar、watch scope、stats、快捷键、缩放、截图和剪贴板面板存在于锁定引擎 `jixoai/screen-relay@ac44b348deae5809c47c7fb75c1d5c4711f8486f` 的 viewer。Desk bridge 使用独立的 RTC 页面，之前没有把这些入口迁移过来。
+Desk 的 Go viewer 历史版本已有键鼠输入、剪贴板粘贴、全屏快捷键、trace 下载和重连入口。历史记录没有显示完整的 watch/control 工具栏曾经存在于 Desk viewer 中，因此无法据此认定它是在近期变更里被删除。交接所指的完整 toolbar、watch scope、stats、快捷键、缩放、截图和剪贴板面板曾在 2026-12-23 的分支验证所用 screen-relay viewer 中。该验证版本不代表 Desk 发布包会附带 screen-relay；Desk bridge 使用独立的 RTC 页面，之前没有把这些入口迁移过来。
 
 ## 当前补齐
 
@@ -26,5 +26,5 @@ Desk 的 Go viewer 历史版本已有键鼠输入、剪贴板粘贴、全屏快�
 - 只读 viewer 收到 121 帧；bridge 控制申请返回 HTTP 403，快捷键和剪贴板按钮均禁用。普通 viewer 的获取/释放控制、视频帧、缩放模式、截图下载、统计固定、trace 下载及重连均通过浏览器实测。
 - 最终 release bridge 对旧格式 `#scope=watch` hash 链接也完成实测，收到 118 帧，控制申请仍返回 HTTP 403。
 - `pnpm typecheck`、`pnpm test`（agent 75 项、relay 4 项）、`go vet ./...`、`go test -race ./...`、`pnpm bundle`、`pnpm test:package`、`openspec validate --all --no-interactive` 均通过。
-- `scripts/install-cli.sh` 在独立临时 prefix 安装通过。生成的 `screen-relay` launcher 报告 source `ac44b34`，`up --help` 含 `--codec`。
+- 历史快照：当时的 `scripts/install-cli.sh` 在独立临时 prefix 安装通过，生成的 `screen-relay` launcher 报告 source `ac44b34`，`up --help` 含 `--codec`。后续恢复外部 screen-relay 安装方式后，此结果不再描述当前 Desk 发布包。
 - browser/engine/bridge 测试均使用独立 `/tmp` 路径和端口。没有停止或重启用户已有的 desk 常驻服务，也没有读取、修改或执行用户本地 screen-relay fork。

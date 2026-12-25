@@ -8,14 +8,14 @@ Desk 的设备端 CLI（bin：`desk`）。负责三件事：用一次性注册�
 
 ## 安装
 
-需要 Node.js ≥ 22。正式 `@fde2e/desk` 发布包内含锁定的 screen-relay codec CLI 与源码；首次串流时按本机平台编译 engine。
+需要 Node.js ≥ 22，以及单独安装的 screen-relay CLI。Desk 不捆绑 screen-relay；可通过 `SCREEN_RELAY_BIN` 指定 CLI 路径，未指定时从可解析依赖和 `PATH` 查找。
 
 ```bash
 pnpm install
 pnpm --filter @fde2e/desk-agent build
 npm link ./packages/agent        # 之后可直接用 devices；或 node packages/agent/dist/cli.js
 
-SCREEN_RELAY_BIN=/path/to/screen-relay  # 可选，仅在使用自建 engine 时覆盖
+SCREEN_RELAY_BIN=/path/to/screen-relay  # 可选，指定外部 screen-relay CLI
 ```
 
 ## 最小示例
@@ -82,7 +82,7 @@ desk doctor
 
 | 变量 | 说明 |
 | --- | --- |
-| `SCREEN_RELAY_BIN` | 显式指定 screen-relay 可执行文件；否则依次尝试本包依赖、`PATH` |
+| `SCREEN_RELAY_BIN` | 显式指定单独安装的 screen-relay CLI；否则依次通过依赖解析和 `PATH` 查找 |
 | `DESK_CU_BIN` | 显式指定 `desk-cu` 可执行文件；设置后不再回退，路径无效则 CU 不可用（fail-closed）。未设置时依次尝试发布包 `bin/<platform>-<arch>/`、仓库 `go/bin/`、`PATH` |
 | `DESK_CU_PORT` | 固定 CU 回环端口（默认 `0` 由系统分配，仅调试/受限环境使用） |
 | `DESK_CU_STATE_DIR` / `DESK_CU_CONFIG_DIR` | 覆盖 CU 的状态 / 配置根目录（agent 与 `desk-cu` 共用） |
