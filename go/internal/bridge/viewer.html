@@ -48,7 +48,7 @@
     .viewer-panel { width: min(100%, calc(100vw - 16px)); justify-content: center; }
     .viewer-panel button { min-height: 40px; }
   }
-  #connection-panel { width: min(380px, calc(100vw - 28px)); padding: 14px; border-radius: 12px;
+  #connection-panel { width: min(440px, calc(100vw - 28px)); max-height: 65dvh; overflow: auto; padding: 14px; border-radius: 12px;
     background: rgba(16,18,21,.94); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.12);
     box-shadow: 0 12px 36px rgba(0,0,0,.4); }
   #connection-panel h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
@@ -63,7 +63,7 @@
   body.show-ui #hint { opacity: 1; }
   #toast { position: fixed; right: 16px; bottom: 16px; padding: 9px 14px; border-radius: 10px;
     background: rgba(24,27,31,.92); border: 1px solid rgba(255,255,255,.1);
-    transform: translateY(8px); opacity: 0; transition: all .22s; z-index: 20; }
+    transform: translateY(8px); opacity: 0; transition: all .22s; pointer-events: none; z-index: 20; }
   #toast.on { transform: none; opacity: 1; }
   #fallback { position: fixed; inset: 0; display: none; place-items: center; text-align: center;
     background: #0b0c0e; z-index: 30; padding: 24px; }
@@ -90,14 +90,17 @@
     <div id="connection-details">
       <span>连接状态</span><b id="debug-state">等待连接</b>
       <span>输入权限</span><b id="debug-control">等待连接</b>
-      <span>协商编码</span><b id="debug-codec">—</b>
+      <span>请求 → 协商编码</span><b id="debug-codec">—</b>
       <span>宿主编码器</span><b id="debug-encoder">等待能力信息</b>
       <span>浏览器解码</span><b id="debug-decoder">—</b>
-      <span>画面 / 帧率</span><b id="debug-video">—</b>
+      <span>画面 / 已解码帧数</span><b id="debug-video">—</b>
+      <span>引擎 → 桥发送 → 浏览器帧率</span><b id="debug-fps">—</b>
       <span>候选路径</span><b id="debug-route">—</b>
       <span>往返时延</span><b id="debug-rtt">—</b>
-      <span>引擎队列 / ACK</span><b id="debug-queue">—</b>
-      <span>目标码率</span><b id="debug-bitrate">—</b>
+      <span>发送队列 / ACK RTT / 最旧帧</span><b id="debug-queue">—</b>
+      <span>采集间隔 / 宿主间隔 / 写 RTP 最大值</span><b id="debug-timing">—</b>
+      <span>抖动 / 缓冲 / 解码</span><b id="debug-receive">—</b>
+      <span>目标 / RTP 发送 / 浏览器接收码率</span><b id="debug-bitrate">—</b>
     </div>
     <div id="connection-actions">
       <button type="button" id="copy-diag">复制诊断</button>
@@ -168,6 +171,9 @@ let attemptId = 0, retryDelay = 1000;
 let forceNext = false, reconnectPaused = false;
 let pauseTimer = 0, waitingForResume = false;
 let negotiatedCodec = '', latestSample = null, hostCodecInfo = null, inputClaimed = false, inputClaimPending = false;
+let codecFallbackReason = null;
+let connectionStatus = 'connecting';
+let lastCodecProbeAt = -Infinity;
 let scaleMode = 'fit', sharpPixels = false;
 const toolbarToggle = document.getElementById('toolbar-toggle');
 const toolbarActions = document.getElementById('toolbar-actions');
@@ -187,8 +193,11 @@ function endpoint(name) {
   url.searchParams.set('viewer', viewerId);
   // Preserve an optional codec pin from the viewer URL for every reconnect.
   // The bridge still verifies it against the browser offer and host capabilities.
-  if (url.pathname.endsWith('/offer') && validCodecs.has(requestedCodec)) {
-    url.searchParams.set('codec', requestedCodec);
+  if (url.pathname.endsWith('/offer')) {
+    if (codecFallbackReason) {
+      url.searchParams.set('codec', 'h264');
+      url.searchParams.set('strictCodec', '1');
+    } else if (validCodecs.has(requestedCodec)) url.searchParams.set('codec', requestedCodec);
   }
   if (url.pathname.endsWith('/offer') && viewOnly) url.searchParams.set('view', 'watch');
   if (forceNext) url.searchParams.set('force', '1');
@@ -558,7 +567,10 @@ function showViewerPanel(name) {
     if (button) button.setAttribute('aria-expanded', String(panelName === name && open));
   }
   document.body.classList.toggle('panel-open', open);
-  if (open && name === 'connection') updateConnectionPanel(latestSample);
+  if (open && name === 'connection') {
+    updateConnectionPanel(latestSample);
+    if (pc) refreshHostCodecInfo(attemptId);
+  }
   revealUI();
 }
 
@@ -706,12 +718,12 @@ function rtcSample(inbound, pair, local, remote, state, metrics, now, prev) {
   const current = { now, stream: inbound.id, bytes: inbound.bytesReceived, frames: inbound.framesDecoded,
     jitterDelay: inbound.jitterBufferDelay, jitterCount: inbound.jitterBufferEmittedCount,
     decodeTime: inbound.totalDecodeTime, lost: inbound.packetsLost,
-    bridge: metrics?.bridgeFramesSent, host: metrics?.hostFramesReceived,
+    bridge: metrics?.bridgeFramesSent, bridgeBytes: metrics?.bridgePayloadBytesSent, host: metrics?.hostFramesReceived,
     hostTime: metrics?.sampledAtMs };
-  const delta = key => elapsed && Number.isFinite(current[key]) && current[key] >= prev[key]
+  const delta = key => elapsed && Number.isFinite(current[key]) && Number.isFinite(prev[key]) && current[key] >= prev[key]
     ? current[key] - prev[key] : null;
   const frames = delta('frames'), bytes = delta('bytes'), emitted = delta('jitterCount');
-  const bridge = delta('bridge'), host = delta('host'), hostTime = delta('hostTime');
+  const bridge = delta('bridge'), bridgeBytes = delta('bridgeBytes'), host = delta('host'), hostTime = delta('hostTime');
   const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
   const transportState = state === 'connected' && current.frames > 0 ? 'rtc-live' : 'rtc-connecting';
   const videoState = frames === null ? 'unknown' : frames > 0 ? 'flowing' : 'stalled';
@@ -727,10 +739,13 @@ function rtcSample(inbound, pair, local, remote, state, metrics, now, prev) {
   const sample = { kind: 'sample', wall: new Date().toISOString(), intervalMs: elapsed,
     transportState, videoState,
     peerConnection: state, fps: frames === null ? null : frames * 1000 / elapsed, bytes,
+    framesDecoded: inbound.framesDecoded ?? null,
     mbps: bytes === null ? null : bytes * 8 / elapsed / 1000,
     hostFpsSource: 'engine-video-frames-read-per-rtc-session',
     bridgeFpsSource: 'bridge-rtp-frames-written-per-rtc-session',
-    bridgeFps: bridge === null ? null : bridge * 1000 / elapsed,
+    bridgeFps: bridge !== null && hostTime ? bridge * 1000 / hostTime : null,
+    bridgeMbps: bridgeBytes !== null && hostTime ? bridgeBytes * 8 / hostTime / 1000 : null,
+    bridgeMbpsSource: 'bridge-rtp-payload-bytes-written-per-rtc-session',
     codec: metrics?.codec ?? null,
     hostFps: host !== null && hostTime ? host * 1000 / hostTime : null,
     captureMs: null, encodeMs: null, networkMs: null, latencyMs: null,
@@ -740,8 +755,14 @@ function rtcSample(inbound, pair, local, remote, state, metrics, now, prev) {
     jitterBufferMs: emitted && delta('jitterDelay') !== null ? delta('jitterDelay') * 1000 / emitted : null,
     decodeMs: frames && delta('decodeTime') !== null ? delta('decodeTime') * 1000 / frames : null,
     lost: delta('lost'), local: local?.candidateType ?? null, remote: remote?.candidateType ?? null,
-    width: inbound.frameWidth ?? null, height: inbound.frameHeight ?? null, stale: frames === null ? null : frames === 0 };
+    width: inbound.frameWidth ?? null, height: inbound.frameHeight ?? null, stale: frames === null ? null : frames === 0,
+    decoderImplementation: inbound.decoderImplementation ?? null, powerEfficientDecoder: inbound.powerEfficientDecoder ?? null };
   return { current, sample };
+}
+
+function appendTrace(sample) {
+  traceSamples.push(sample);
+  if (traceSamples.length > 180) traceSamples.shift();
 }
 
 let samplingPeer = null;
@@ -752,17 +773,15 @@ async function stats(peer) {
   try {
     [report, metrics] = await Promise.all([
       peer.getStats().then(value => { now = performance.now(); return value; }),
-      fetch(endpoint(sessionUrl + '/stats'), { cache: 'no-store', signal: AbortSignal.timeout(800) })
-        .then(r => r.ok ? r.json() : null)
-        .then(m => m && ({ ...m, sampledAtMs: performance.now() }))
-        .catch(() => null),
+      sessionUrl ? fetch(endpoint(sessionUrl + '/stats'), { cache: 'no-store', signal: AbortSignal.timeout(800) })
+        .then(r => r.ok ? r.json() : null).catch(() => null) : null,
     ]);
   } catch { return; }
   finally { if (samplingPeer === peer) samplingPeer = null; }
   if (peer !== pc) return;
   let inbound = null, pair = null;
   report.forEach((entry) => {
-    if (entry.type === 'inbound-rtp' && entry.kind === 'video') inbound = entry;
+    if (entry.type === 'inbound-rtp' && (entry.kind ?? entry.mediaType) === 'video') inbound = entry;
     if (entry.type === 'transport' && entry.selectedCandidatePairId) pair = report.get(entry.selectedCandidatePairId);
     else if (entry.type === 'candidate-pair' && entry.selected && !pair) pair = entry;
   });
@@ -770,8 +789,10 @@ async function stats(peer) {
     const local = pair && report.get(pair.localCandidateId), remote = pair && report.get(pair.remoteCandidateId);
     const { current, sample } = rtcSample(inbound, pair, local, remote, peer.connectionState, metrics, now, previousRtcStats);
     sample.decoderCodec = report.get(inbound.codecId)?.mimeType ?? null;
-    traceSamples.push(sample);
-    if (traceSamples.length > 180) traceSamples.shift();
+    sample.codec ??= negotiatedCodec || null;
+    sample.codecFallbackReason = codecFallbackReason;
+    sample.peerAttempt = attemptId;
+    appendTrace(sample);
     previousRtcStats = current;
     latestSample = sample;
     framesDecoded = current.frames || 0;
@@ -781,6 +802,7 @@ async function stats(peer) {
     hud.loss.textContent = !local || !remote ? '—' : sample.local === 'relay' || sample.remote === 'relay' ? '中继' : '直连';
     updateConnectionPanel(sample);
   }
+  if (!connectionPanel.hidden) refreshHostCodecInfo(attemptId);
   if (framesDecoded > 0) {
     clearTimeout(firstFrameTimer);
     firstFrameTimer = 0;
@@ -801,35 +823,47 @@ function revealUI() {
 }
 
 function updateConnectionPanel(sample) {
-  const state = pc?.connectionState ?? 'connecting';
+  const format = (value, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) : '—';
+  const state = pc?.connectionState ?? connectionStatus;
   document.getElementById('toolbar-status').textContent = state === 'connected' ? 'WebRTC 已连接' : state;
-  document.getElementById('debug-state').textContent = sample?.transportState ?? state;
+  document.getElementById('debug-state').textContent = sample ? `${sample.transportState} · ${sample.videoState}` : state;
   document.getElementById('debug-control').textContent = viewOnly ? '只读观看' : inputClaimed ? '已获取控制权' : '未获取控制权';
-  document.getElementById('debug-codec').textContent = negotiatedCodec || sample?.codec || '协商中';
+  const requested = validCodecs.has(requestedCodec) ? requestedCodec : '自动';
+  const effective = negotiatedCodec || sample?.codec || '协商中';
+  document.getElementById('debug-codec').textContent = `${requested} → ${effective}${codecFallbackReason ? ` (${codecFallbackReason})` : ''}`;
   const lane = hostCodecInfo?.lanes?.find((entry) => entry.codec === negotiatedCodec ||
     (negotiatedCodec === 'hevc' && entry.codec === 'h265'));
   document.getElementById('debug-encoder').textContent = lane
     ? `${lane.encoder || '未知'} · ${lane.hardware ? '硬件' : '软件'} · ${lane.state || '状态未知'}`
     : '等待能力信息';
-  document.getElementById('debug-decoder').textContent = sample?.decoderCodec || '等待浏览器统计';
+  document.getElementById('debug-decoder').textContent = [sample?.decoderCodec, sample?.decoderImplementation].filter(Boolean).join(' · ') || '等待浏览器统计';
   document.getElementById('debug-video').textContent = sample?.width && sample?.height
-    ? `${sample.width}×${sample.height} · ${sample.fps === null ? '—' : sample.fps.toFixed(1)} fps` : '等待首帧';
+    ? `${sample.width}×${sample.height} · ${format(sample.framesDecoded, 0)}` : '等待首帧';
+  document.getElementById('debug-fps').textContent = `${format(sample?.hostFps)} / ${format(sample?.bridgeFps)} / ${format(sample?.fps)} fps`;
   document.getElementById('debug-route').textContent = sample?.local && sample?.remote
     ? `${sample.local} → ${sample.remote}` : '等待 ICE 候选对';
   document.getElementById('debug-rtt').textContent = Number.isFinite(sample?.rttMs) ? `${sample.rttMs.toFixed(1)} ms` : '—';
-  document.getElementById('debug-queue').textContent = Number.isFinite(sample?.engineSenderQueueMs)
-    ? `${sample.engineSenderQueueMs.toFixed(1)} / ${sample.engineAckRttMs?.toFixed?.(1) ?? '—'} ms` : '—';
-  document.getElementById('debug-bitrate').textContent = Number.isFinite(sample?.engineTargetBitrateMbps)
-    ? `${sample.engineTargetBitrateMbps.toFixed(2)} Mbps` : '—';
+  document.getElementById('debug-queue').textContent = `${format(sample?.engineSenderQueueMs)} / ${format(sample?.engineAckRttMs)} / ${format(sample?.engineOldestFrameMs)} ms`;
+  document.getElementById('debug-timing').textContent = `${format(sample?.captureFrameIntervalMsMax)} / ${format(sample?.hostFrameGapMsMax)} / ${format(sample?.bridgeWriteMsMax)} ms`;
+  document.getElementById('debug-receive').textContent = `${format(sample?.jitterMs)} / ${format(sample?.jitterBufferMs)} / ${format(sample?.decodeMs)} ms`;
+  document.getElementById('debug-bitrate').textContent = `${format(sample?.engineTargetBitrateMbps, 2)} / ${format(sample?.bridgeMbps, 2)} / ${format(sample?.mbps, 2)} Mbps`;
   updateControlToggle();
 }
 
-function refreshHostCodecInfo() {
-  void fetch(endpoint('codecs'), { cache: 'no-store' }).then((response) => response.ok ? response.json() : null)
+function refreshHostCodecInfo(run) {
+  const now = performance.now();
+  if (now - lastCodecProbeAt < 5000) return;
+  lastCodecProbeAt = now;
+  void fetch(endpoint('codecs'), { cache: 'no-store', signal: AbortSignal.timeout(1500) }).then((response) => response.ok ? response.json() : null)
     .then((info) => {
+      if (run !== attemptId) return;
       hostCodecInfo = info;
       updateConnectionPanel(latestSample);
-    }).catch(() => {});
+    }).catch(() => {
+      if (run !== attemptId) return;
+      hostCodecInfo = null;
+      updateConnectionPanel(latestSample);
+    });
 }
 
 toolbarToggle.addEventListener('click', () => {
@@ -906,10 +940,14 @@ async function boot() {
   connect.style.display = 'grid';
   framesDecoded = 0;
   previousRtcStats = null;
+  latestSample = hostCodecInfo = null;
+  lastCodecProbeAt = -Infinity;
+  negotiatedCodec = '';
+  connectionStatus = 'connecting';
   input = events = clipboard = null;
   inputClaimed = false;
   inputClaimPending = false;
-  updateControlToggle();
+  updateConnectionPanel(null);
   for (const waiter of clipboardWaiters.values()) {
     clearTimeout(waiter.timer);
     waiter.reject(new Error('连接已重置'));
@@ -925,11 +963,11 @@ async function boot() {
     let lastPaused = reconnectPaused;
     if (reconnectPaused && !forceNext) { showPaused(); return; }
     const [config, version] = await Promise.all([
-      fetch(endpoint('ice'), { cache: 'no-store' }).then((r) => r.json()),
-      fetch(endpoint('version'), { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({})).catch(() => ({})),
+      fetch(endpoint('ice'), { cache: 'no-store', signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
+      fetch(endpoint('version'), { cache: 'no-store', signal: AbortSignal.timeout(1500) }).then((r) => r.ok ? r.json() : ({})).catch(() => ({})),
     ]);
-    remotePlatform = typeof version.platform === 'string' ? version.platform.toLowerCase() : '';
     if (run !== attemptId) return;
+    remotePlatform = typeof version.platform === 'string' ? version.platform.toLowerCase() : '';
     // Older bridges returned null for an empty list, which modern Chromium rejects.
     if (!Array.isArray(config.iceServers)) config.iceServers = [];
     peer = new RTCPeerConnection(config);
@@ -970,11 +1008,10 @@ async function boot() {
     if (run !== attemptId || peer !== pc) return;
     const localDescription = peer.localDescription;
     if (!localDescription?.sdp) throw new Error('ICE 收集完成但本地 SDP 为空');
-    const response = await fetch(endpoint('offer'), { method: 'POST', body: localDescription.sdp });
+    const response = await fetch(endpoint('offer'), { method: 'POST', body: localDescription.sdp, signal: AbortSignal.timeout(20_000) });
     const answerSdp = await response.text();
     if (!response.ok) throw new Error('offer ' + response.status + ': ' + answerSdp.slice(0, 200));
     const sessionId = response.headers.get('x-desk-rtc-session');
-    negotiatedCodec = response.headers.get('x-desk-rtc-codec') || '';
     const createdSessionUrl = sessionId
       ? new URL('sessions/' + encodeURIComponent(sessionId), location.href).href
       : '';
@@ -982,9 +1019,19 @@ async function boot() {
       if (createdSessionUrl) void fetch(createdSessionUrl, { method: 'DELETE', keepalive: true }).catch(() => {});
       return;
     }
+    negotiatedCodec = response.headers.get('x-desk-rtc-codec') || '';
     sessionUrl = createdSessionUrl;
+    if (codecFallbackReason && negotiatedCodec && negotiatedCodec !== 'h264') {
+      throw new Error('设备没有提供 H.264 降级通道');
+    }
     updateControlToggle();
-    await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    try {
+      await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    } catch (error) {
+      fail(run, peer, '应用 WebRTC 应答失败', 'set_remote_description_failed');
+      return;
+    }
+    if (run !== attemptId || peer !== pc) return;
 
     window.__desk = {
       get pc() { return pc; },
@@ -993,10 +1040,11 @@ async function boot() {
       get trace() { return traceSamples; },
       requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto',
       get negotiatedCodec() { return negotiatedCodec; },
+      get codecFallbackReason() { return codecFallbackReason; },
       get viewOnly() { return viewOnly || !inputClaimed; },
       get hostCodecInfo() { return hostCodecInfo; },
     };
-    refreshHostCodecInfo();
+    refreshHostCodecInfo(run);
     statsTimer = setInterval(() => void stats(peer), 1000);
     pauseTimer = setInterval(async () => {
       const state = await readPause();
@@ -1005,7 +1053,9 @@ async function boot() {
       lastPaused = state.paused;
     }, 2000);
     firstFrameTimer = setTimeout(() => {
-      if (peer === pc && framesDecoded === 0) fail(run, peer, '连接成功但没有收到视频帧');
+      if (peer === pc && framesDecoded === 0) {
+        fail(run, peer, '没有收到视频帧', peer.connectionState === 'connected' ? 'no_decoded_frame' : null);
+      }
     }, 8000);
     revealUI();
   } catch (error) {
@@ -1024,6 +1074,8 @@ function showPaused() {
   retryTimer = 0;
   clearInterval(pauseTimer);
   waitingForResume = true;
+  connectionStatus = 'paused';
+  updateConnectionPanel(null);
   pauseTimer = setInterval(async () => {
     if (!waitingForResume) return;
     const state = await readPause();
@@ -1041,31 +1093,48 @@ function showPaused() {
   retryButton.textContent = '强制重连';
 }
 
-function fail(run, peer, reason) {
-  if (run !== attemptId || (peer && peer !== pc)) return;
+function resetPeer() {
   attemptId++;
   clearInterval(statsTimer);
   clearInterval(pauseTimer);
   clearTimeout(firstFrameTimer);
   clearTimeout(disconnectTimer);
-  statsTimer = firstFrameTimer = disconnectTimer = 0;
+  clearTimeout(retryTimer);
+  statsTimer = firstFrameTimer = disconnectTimer = retryTimer = pauseTimer = 0;
+  const peer = pc;
+  pc = null;
   if (peer) peer.close();
-  if (pc === peer) pc = null;
   video.srcObject = null;
   input = events = clipboard = null;
   inputClaimed = false;
   inputClaimPending = false;
   updateControlToggle();
   heldKeys.clear();
+  pointer.buttons = 0;
+  touch = null;
   closeSession();
+}
+
+function fail(run, peer, reason, codecFailure = null) {
+  if (run !== attemptId || (peer && peer !== pc)) return;
+  const fallbackToH264 = codecFailure && !codecFallbackReason && ['hevc', 'h265', 'av1'].includes(negotiatedCodec) &&
+    (!Array.isArray(hostCodecInfo?.codecs) || hostCodecInfo.codecs.includes('h264'));
+  appendTrace({ kind: 'event', wall: new Date().toISOString(), event: 'connection_lost', peerAttempt: run,
+    peerConnection: peer?.connectionState ?? null, codec: negotiatedCodec || null,
+    reason: fallbackToH264 ? codecFailure : reason, fallbackCodec: fallbackToH264 ? 'h264' : null });
+  if (fallbackToH264) codecFallbackReason = codecFailure;
+  resetPeer();
+  latestSample = null;
+  connectionStatus = 'reconnecting';
+  updateConnectionPanel(null);
   connect.style.display = 'none';
   fallback.classList.add('on');
   revealUI();
   forceNext = false;
   const next = attemptId;
-  void fetch(endpoint('/__desk/state'), { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({ paused: false })).catch(() => ({ paused: false })).then((state) => {
+  void readPause().then((state) => {
     if (attemptId !== next) return;
-    reconnectPaused = state.paused === true;
+    reconnectPaused = state?.paused === true;
     if (reconnectPaused) { showPaused(); return; }
     const delay = retryDelay;
     retryDelay = Math.min(30_000, retryDelay * 2);
@@ -1076,10 +1145,7 @@ function fail(run, peer, reason) {
 }
 
 retryButton.addEventListener('click', () => {
-  clearTimeout(retryTimer);
-  retryTimer = 0;
-  clearInterval(pauseTimer);
-  pauseTimer = 0;
+  resetPeer();
   waitingForResume = false;
   retryDelay = 1000;
   if (reconnectPaused) forceNext = true;
@@ -1091,8 +1157,13 @@ function percentile(values, fraction) {
 }
 
 function summarizeTrace(samples) {
+  const interruptedAttempts = samples.filter(row => row.kind === 'event' && row.event === 'connection_lost').length;
+  samples = samples.filter(row => row.kind !== 'event');
   let maxStaleRun = 0, staleRun = 0;
+  let lastPeerAttempt;
   for (const sample of samples) {
+    if (sample.peerAttempt !== lastPeerAttempt) staleRun = 0;
+    lastPeerAttempt = sample.peerAttempt;
     if (sample.stale === true) { staleRun++; maxStaleRun = Math.max(maxStaleRun, staleRun); }
     else if (sample.stale === false) staleRun = 0;
   }
@@ -1101,12 +1172,12 @@ function summarizeTrace(samples) {
     return { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), max: values.length ? Math.max(...values) : null };
   };
   return { pairs: [...new Set(samples.filter(row => row.local && row.remote).map(row => row.local + '->' + row.remote))],
-    sampleCount: samples.length, liveSamples: samples.filter(row => row.transportState === 'rtc-live').length,
+    sampleCount: samples.length, interruptedAttempts, liveSamples: samples.filter(row => row.transportState === 'rtc-live').length,
     stalledSamples: samples.filter(row => row.videoState === 'stalled').length,
     staleSamples: samples.filter(row => row.stale === true).length, maxConsecutiveStaleSamples: maxStaleRun,
     resolutions: [...new Set(samples.filter(row => row.width && row.height).map(row => row.width + 'x' + row.height))],
     fps: measure('fps'), hostFps: measure('hostFps'), bridgeFps: measure('bridgeFps'), rttMs: measure('rttMs'), jitterMs: measure('jitterMs'),
-    jitterBufferMs: measure('jitterBufferMs'), decodeMs: measure('decodeMs'), mbps: measure('mbps'),
+    jitterBufferMs: measure('jitterBufferMs'), decodeMs: measure('decodeMs'), mbps: measure('mbps'), bridgeMbps: measure('bridgeMbps'),
     hostFrameGapMsMax: measure('hostFrameGapMsMax'), captureFrameIntervalMsMax: measure('captureFrameIntervalMsMax'),
     bridgeWriteMsMax: measure('bridgeWriteMsMax'), engineSenderQueueMs: measure('engineSenderQueueMs'),
     engineAckRttMs: measure('engineAckRttMs'), engineOldestFrameMs: measure('engineOldestFrameMs'),
@@ -1118,7 +1189,7 @@ function exportTrace() {
     version: 2, exportedAt: new Date().toISOString(),
     windowSeconds: traceSamples.length < 2 ? 0 : (Date.parse(traceSamples.at(-1).wall) - Date.parse(traceSamples[0].wall)) / 1000,
     page: location.pathname, userAgent: navigator.userAgent, hostPlatform: remotePlatform,
-    requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto', negotiatedCodec,
+    requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto', negotiatedCodec, codecFallbackReason,
     viewOnly, inputClaimed, hostCodecInfo,
   } }), ...traceSamples.map(JSON.stringify)].join('\n') + '\n';
   const link = document.createElement('a');
@@ -1131,7 +1202,7 @@ document.getElementById('trace').addEventListener('click', exportTrace);
 document.getElementById('export-trace').addEventListener('click', exportTrace);
 document.getElementById('copy-diag').addEventListener('click', async () => {
   const details = { requestedCodec: validCodecs.has(requestedCodec) ? requestedCodec : 'auto',
-    negotiatedCodec, viewOnly, inputClaimed, hostCodecInfo,
+    negotiatedCodec, codecFallbackReason, viewOnly, inputClaimed, hostCodecInfo,
     peerConnection: pc?.connectionState ?? 'closed', latestSample, trace: summarizeTrace(traceSamples) };
   try {
     await navigator.clipboard.writeText(JSON.stringify(details, null, 2));

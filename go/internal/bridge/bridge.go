@@ -327,7 +327,8 @@ func (s *Server) Handler() http.Handler {
 		payload := map[string]any{
 			"framesSent": session.sentFrames.Load(), "bridgeFramesSent": session.sentFrames.Load(),
 			"hostFramesReceived": session.receivedFrames.Load(), "sampledAtMs": time.Now().UnixMilli(),
-			"elapsedMs": time.Since(session.createdAt).Milliseconds(), "codec": session.codec,
+			"bridgePayloadBytesSent": session.sentPayloadBytes.Load(),
+			"elapsedMs":              time.Since(session.createdAt).Milliseconds(), "codec": session.codec,
 			"bridgeWriteMsMax":          diag.bridgeWriteMsMax,
 			"hostFrameGapMsMax":         diag.hostFrameGapMsMax,
 			"captureFrameIntervalMsMax": diag.captureFrameIntervalMsMax,
@@ -606,23 +607,26 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pc, err := s.api.NewPeerConnection(webrtc.Configuration{ICEServers: s.iceServers()})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 	requested := videoCodecFromQuery(r.URL.Query().Get("codec"))
 	available := s.advertisedCodecs()
 	codec, ok := bestCodec(requested, offer, available)
+	if r.URL.Query().Get("strictCodec") == "1" && codec != requested {
+		ok = false
+	}
 	// A browser that cannot decode any served lane must be told so explicitly: a 500 from
 	// AddTrack reads like a bridge fault and makes the viewer retry a hopeless offer.
 	if !ok {
 		w.Header().Set("X-Desk-RTC-Reason", "codec_unsupported")
-		http.Error(w, "codec_unsupported: offer has none of "+strings.Join(codecNames(available), ","), http.StatusUnsupportedMediaType)
+		http.Error(w, "codec_unsupported: no compatible requested codec (host: "+strings.Join(codecNames(available), ",")+")", http.StatusUnsupportedMediaType)
 		return
 	}
 	if codec != requested {
 		s.opts.Log.Debug("serving fallback lane", "requested", requested, "codec", codec)
+	}
+	pc, err := s.api.NewPeerConnection(webrtc.Configuration{ICEServers: s.iceServers()})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 	track, err := webrtc.NewTrackLocalStaticRTP(codec.capability(), "video", "desk")
 	if err != nil {
@@ -1148,6 +1152,7 @@ type Session struct {
 	userAgent                 string
 	timeline                  rtpTimeline
 	sentFrames                atomic.Uint64
+	sentPayloadBytes          atomic.Uint64
 	receivedFrames            atomic.Uint64
 	diagMu                    sync.Mutex
 	lastFrameAt               time.Time
@@ -2256,6 +2261,7 @@ func (s *Session) pump(conn engineStream) error {
 				if err := s.video.WriteRTP(packet); err != nil {
 					return fmt.Errorf("write rtp: %w", err)
 				}
+				s.sentPayloadBytes.Add(uint64(len(payload)))
 			}
 			s.recordFrameTiming(video.CaptureUS, receivedAt, time.Since(receivedAt))
 			frames++

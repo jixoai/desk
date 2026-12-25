@@ -48,8 +48,9 @@ try {
         const rows = [];
         const report = peer && await Promise.race([peer.getStats(),new Promise(resolve=>setTimeout(()=>resolve(null),2000))]);
         report?.forEach(entry => {
-          if(entry.type === 'inbound-rtp' && entry.kind === 'video') rows.push({
+          if(entry.type === 'inbound-rtp' && (entry.kind ?? entry.mediaType) === 'video') rows.push({
             type:entry.type,framesDecoded:entry.framesDecoded,framesDropped:entry.framesDropped,
+            codec:report.get(entry.codecId)?.mimeType,
             decoderImplementation:entry.decoderImplementation,powerEfficientDecoder:entry.powerEfficientDecoder,
             frameWidth:entry.frameWidth,frameHeight:entry.frameHeight });
           if(entry.type === 'transport' && entry.selectedCandidatePairId) {
@@ -79,12 +80,13 @@ try {
   if (!traceText.text) throw new Error(traceText.error || 'trace missing');
   const rows = traceText.text.trim().split('\n').map(JSON.parse);
   result.traceSummary = rows[0].summary;
-  result.connectedSamples = rows.slice(1).filter(row => row.peerConnection === 'connected').length;
+  result.connectedSamples = rows.filter(row => row.kind === 'sample' && row.peerConnection === 'connected').length;
   result.trace = outputPrefix + '-trace.jsonl';
   await writeFile(result.trace, traceText.text);
   const last = result.snapshots.at(-1), summary = result.traceSummary;
   result.connectivityPassed = last.state === 'connected' && result.connectedSamples >= 5 && summary.pairs.length > 0;
-  result.mediaStabilityPassed = last.video?.frames > 20 && summary.sampleCount >= 5 && summary.stalledSamples === 0;
+  result.mediaStabilityPassed = last.video?.frames > 20 && summary.sampleCount >= 5 && summary.stalledSamples === 0 &&
+    summary.staleSamples === 0 && (summary.interruptedAttempts ?? 0) === 0;
   result.success = result.connectivityPassed && result.mediaStabilityPassed;
 } catch (error) { result.error = error.message; }
 finally {

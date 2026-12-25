@@ -206,6 +206,9 @@ SCREEN_RELAY_FPS=20 desk up -d
 - 控制台连接抽屉显示传输方式、IP、浏览器、连接时长和 codec。显示“连接信息未上报”表示设备尚未发送新格式 roster。
 - 暂停会断开现有观看者并阻止自动重连。页面出现“强制重连”后，人工操作会带 force=1。暂停状态写在 agent state 目录，重启后保留。
 - viewer 的 trace 按实际采样间隔计算 fps 和码率，并记录 RTT、RTP 抖动、jitter buffer、解码耗时与桥端发帧率。首个样本没有增量时使用 null。摘要包含 p50、p95、最大值和连续停帧长度。
+- viewer 打开「诊断 → 连接」可比较引擎、桥发送、浏览器三处帧率，以及目标、RTP payload 实际发送、浏览器实际接收码率。RTP payload 不含 RTP/SRTP、TURN 等头部开销，不能当作链路总带宽；不支持的统计显示为「—」。
+- HEVC/AV1 的 WebRTC 应答无法应用，或 ICE 已连通但首帧解码超时，且宿主未明确排除 H.264 时，viewer 在原页面只切换一次到 H.264。诊断和 trace 保留原请求、协商结果和降级原因；刷新页面可重新尝试原 codec。
+- 手动重连关闭原 peer 和会话后再连接；异常断流会写入 trace 事件，不应与重连后的稳定窗口合并验收。
 - rttMs 是 ICE 候选对的往返时间，不能当作单向网络延迟。上游未提供的 networkMs、latencyMs、captureMs 和 encodeMs 保持 null。
 - 上游 screen-relay 没有 lanes 能力信息时按旧协议打开默认 H.264 流，不附加 codec 查询参数。桥不会对旧宿主宣告 HEVC 或 AV1。
 
