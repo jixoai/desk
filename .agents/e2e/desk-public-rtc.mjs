@@ -83,13 +83,14 @@ try {
     const rows = (await readFile(tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     result.traceSource = 'viewer-export';
     result.traceSummary = rows[0].summary;
-    result.connectedSamples = rows.slice(1).filter(row => row.peerConnection === 'connected').length;
+    result.connectedSamples = rows.filter(row => row.kind === 'sample' && row.peerConnection === 'connected').length;
   } catch (error) { result.traceExportError = error.message; }
   result.connectivityPassed = last?.state === 'connected' && result.connectedSamples >= 5 &&
     result.traceSummary?.pairs?.length > 0;
   result.mediaStabilityPassed = last?.video?.frames > 20 &&
     typeof result.traceSummary?.stalledSamples === 'number' &&
-    result.traceSummary.stalledSamples === 0;
+    result.traceSummary.stalledSamples === 0 && result.traceSummary.staleSamples === 0 &&
+    (result.traceSummary.interruptedAttempts ?? 0) === 0;
   result.success = result.connectivityPassed && result.mediaStabilityPassed && !samplingError;
   await writeFile(`${artifactPrefix}.json`, JSON.stringify(result, null, 2) + '\n');
   if (!result.success) process.exitCode = 1;

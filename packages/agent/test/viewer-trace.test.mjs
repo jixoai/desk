@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../../../go/internal/bridge/viewer.html', import.meta.url), 'utf8');
-const sample = runInNewContext('(' + html.slice(html.indexOf('function rtcSample('), html.indexOf('let samplingPeer')) + ')');
+const sample = runInNewContext('(' + html.slice(html.indexOf('function rtcSample('), html.indexOf('function appendTrace(')) + ')');
 function read(time, frames, prev, host = frames) {
   return sample({ id: 'stream', framesDecoded: frames, bytesReceived: frames * 12500, totalDecodeTime: frames / 100 },
     { currentRoundTripTime: 0.012 }, null, null, 'connected', {
       hostFramesReceived: host,
       bridgeFramesSent: frames - 2,
+      bridgePayloadBytesSent: frames * 15000,
       sampledAtMs: time,
       hostFrameGapMsMax: 42.5,
       captureFrameIntervalMsMax: 33.3,
@@ -21,10 +22,13 @@ test('viewer uses elapsed time and keeps unknown counters separate from zero', (
   const start = read(100, 20);
   assert.equal(start.sample.fps, null);
   assert.equal(start.sample.stale, null);
+  assert.equal(start.sample.bridgeMbps, null);
   const { sample } = read(2100, 60, start.current, 80);
   assert.equal(sample.hostFps, 30);
   assert.equal(sample.fps, 20);
   assert.equal(sample.mbps, 2);
+  assert.equal(sample.bridgeMbps, 2.4);
+  assert.equal(sample.framesDecoded, 60);
   assert.equal(sample.rttMs, 12);
   assert.equal(sample.networkMs, null);
   assert.equal(sample.bridgeFps, 20);
@@ -44,6 +48,9 @@ test('viewer uses elapsed time and keeps unknown counters separate from zero', (
   assert.equal(stalled.transportState, 'rtc-live');
   assert.equal(stalled.videoState, 'stalled');
   assert.equal(read(2100, 5, start.current).sample.hostFps, null);
+  assert.equal(read(2100, 60, { ...start.current, bridgeBytes: null }).sample.bridgeMbps, null);
+  assert.equal(read(2100, 60, { ...start.current, hostTime: 1100 }).sample.bridgeFps, 40);
+  assert.equal(read(2100, 60, { ...start.current, hostTime: 2100 }).sample.bridgeFps, null);
 });
 
 
@@ -56,8 +63,10 @@ test('trace summary reports percentile samples and continuous frame stalls', () 
     { local: 'host', remote: 'srflx', transportState: 'rtc-live', stale: false, fps: 20, rttMs: 10, width: 3840, height: 2160 },
     { local: 'host', remote: 'srflx', transportState: 'rtc-live', stale: true, fps: 0, rttMs: 30, width: 3840, height: 2160 },
     { local: 'host', remote: 'srflx', transportState: 'rtc-live', videoState: 'stalled', stale: true, fps: 0, rttMs: 50, width: 3840, height: 2160 },
+    { kind: 'event', event: 'connection_lost' },
   ]);
   assert.equal(result.sampleCount, 3);
+  assert.equal(result.interruptedAttempts, 1);
   assert.equal(result.stalledSamples, 1);
   assert.equal(result.maxConsecutiveStaleSamples, 2);
   assert.equal(result.rttMs.p50, 30);
@@ -74,6 +83,7 @@ test('viewer carries an explicit codec through reconnect offers only', () => {
     viewerId: 'debug-viewer',
     forceNext: false,
     requestedCodec: 'hevc',
+    codecFallbackReason: null,
     validCodecs: new Set(['h264', 'hevc', 'h265', 'av1']),
     viewOnly: false,
   });
@@ -93,6 +103,7 @@ test('viewer pins watch-only access on read-only offer URLs', () => {
     viewerId: 'watch-viewer',
     forceNext: false,
     requestedCodec: '',
+    codecFallbackReason: null,
     validCodecs: new Set(['h264', 'hevc', 'h265', 'av1']),
     viewOnly: true,
   });
@@ -104,6 +115,18 @@ test('viewer pins watch-only access on read-only offer URLs', () => {
   assert.match(html, /data-clipboard="pull"/);
   assert.match(html, /data-action="screenshot"/);
   assert.match(html, /data-scale="actual"/);
+});
+
+test('codec fallback requests H.264 only and preserves the watch session', () => {
+  const source = html.slice(html.indexOf('function endpoint('), html.indexOf('let remotePlatform'));
+  const endpoint = runInNewContext('(' + source + ')', {
+    URL, location: { href: 'https://viewer.example/__rtc/viewer?codec=hevc&view=watch' },
+    viewerId: 'debug-viewer', forceNext: true, requestedCodec: 'hevc', codecFallbackReason: 'no_decoded_frame', viewOnly: true,
+  });
+  assert.deepEqual(Object.fromEntries(new URL(endpoint('offer')).searchParams), {
+    viewer: 'debug-viewer', codec: 'h264', strictCodec: '1', view: 'watch', force: '1',
+  });
+  assert.equal(new URL(endpoint('ice')).searchParams.has('strictCodec'), false);
 });
 
 test('viewer keeps the connection panel and trace export controls available', () => {

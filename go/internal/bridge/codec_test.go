@@ -141,6 +141,17 @@ func TestBestCodecUsesAdvertisedLanes(t *testing.T) {
 	}
 }
 
+func TestStrictCodecDoesNotFallBackToAnotherLane(t *testing.T) {
+	server := New(Options{Log: slog.Default()})
+	defer server.Close()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/offer?codec=hevc&strictCodec=1", strings.NewReader(h264Offer))
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnsupportedMediaType || response.Header().Get("X-Desk-RTC-Reason") != "codec_unsupported" {
+		t.Fatalf("strict offer = %d, %q; want unsupported codec", response.Code, response.Body.String())
+	}
+}
+
 func TestAV1RtpMapAndCapability(t *testing.T) {
 	if !offerSupportsCodec([]byte(av1Offer), codecAV1) {
 		t.Error("AV1 offer should be recognised")
