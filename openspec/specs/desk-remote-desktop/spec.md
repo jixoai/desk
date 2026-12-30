@@ -1,0 +1,66 @@
+# desk-remote-desktop Specification
+
+## Purpose
+
+RTC viewer 的基本控制、诊断、只读会话模式与 Opus 桌面音频行为。
+
+## Requirements
+
+### Requirement: RTC viewer basic controls
+
+The RTC viewer SHALL expose fullscreen, scale modes, remote shortcuts, screenshot, clipboard sync, connection diagnostics, stats, trace export and reconnect controls, and SHALL keep video and control channels working across reconnect.
+
+#### Scenario: Reconnect
+
+- **WHEN** the viewer reconnects after the user clicks reconnect
+- **THEN** a new PeerConnection SHALL connect, decode video frames, and keep the session roster consistent
+
+### Requirement: Read-only viewer mode
+
+The viewer SHALL support a read-only session mode via `view=watch`, `readonly=1` or `#scope=watch`; the bridge SHALL reject input claims for that session and the viewer SHALL disable input controls. The mode SHALL be documented as a viewer-selected session mode, not a relay-enforced authorization boundary.
+
+#### Scenario: Watch-only offer
+
+- **WHEN** a viewer offers `view=watch`
+- **THEN** the bridge SHALL mark the session read-only
+- **AND** a claim request SHALL return 403
+
+### Requirement: Desktop audio over WebRTC
+
+The bridge SHALL negotiate an Opus send-only audio track only when the viewer offers Opus and the engine reports desktop audio output. The bridge SHALL forward NSL1 type 8 Opus frames directly as 48 kHz RTP and SHALL skip PCM frames. Audio RTP timestamps SHALL remain monotonic across engine reconnects.
+
+#### Scenario: Engine with audio output
+
+- **WHEN** the viewer offers Opus and the engine capabilities report audio output
+- **THEN** the answer SHALL include an Opus track
+- **AND** engine type 8 packets SHALL arrive as RTP on the viewer connection
+
+#### Scenario: Engine without audio output
+
+- **WHEN** the engine reports no audio output
+- **THEN** the bridge SHALL NOT advertise an audio track
+- **AND** video and control channels SHALL continue working
+
+#### Scenario: Viewer without Opus
+
+- **WHEN** the viewer offer has no audio section
+- **THEN** the answer SHALL remain video-only
+
+### Requirement: Engine stream flags and fallback
+
+The bridge SHALL dial the engine `/stream` with flags in engine order (`view`, `take`, `clipboard`, `audio`, `codec`). On HTTP 400 from an older engine it SHALL drop optional `audio=1`, then default `codec=h264`, retrying without silently relabeling a non-default codec.
+
+#### Scenario: Legacy engine rejects audio flag
+
+- **WHEN** the engine returns 400 for a query containing `audio=1`
+- **THEN** the bridge SHALL retry without `audio=1`
+- **AND** video and control SHALL continue
+
+### Requirement: Service environment persistence
+
+`desk service install` SHALL persist screen-relay and desk runtime settings needed by the service, including external CLI path (`SCREEN_RELAY_BIN`), fps/encoder/bitrate, codec and TURN settings.
+
+#### Scenario: External screen-relay path
+
+- **WHEN** `SCREEN_RELAY_BIN` is set during `desk service install`
+- **THEN** the installed launchd/systemd unit SHALL include it
