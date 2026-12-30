@@ -130,9 +130,22 @@ test('codec fallback requests H.264 only and preserves the watch session', () =>
 });
 
 test('codec fallback only engages when host codecs explicitly advertise H.264', () => {
-  assert.match(html, /function hostAdvertisesH264\(\)/);
-  assert.match(html, /Array\.isArray\(hostCodecInfo\?\.codecs\) && hostCodecInfo\.codecs\.includes\('h264'\)/);
-  assert.match(html, /codecFailure && !codecFallbackReason && \['hevc', 'h265', 'av1'\]\.includes\(negotiatedCodec\) &&\s+hostAdvertisesH264\(\)/);
+  const source = html.slice(html.indexOf('function hostAdvertisesH264('), html.indexOf('function fail(')) +
+    '\n;({ hostAdvertisesH264, shouldFallbackToH264 })';
+  const decide = runInNewContext(source, {});
+  assert.equal(decide.hostAdvertisesH264(null), false);
+  assert.equal(decide.hostAdvertisesH264({ codecs: ['hevc'] }), false);
+  assert.equal(decide.hostAdvertisesH264({ codecs: ['hevc', 'h264'] }), true);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'set_remote_description_failed', null, null), false);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'set_remote_description_failed', null, { codecs: ['hevc'] }), false);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'set_remote_description_failed', null, { codecs: ['h264', 'hevc'] }), true);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'no_decoded_frame', 'no_decoded_frame', { codecs: ['h264', 'hevc'] }), false);
+  assert.equal(decide.shouldFallbackToH264('h264', 'no_decoded_frame', null, { codecs: ['h264', 'hevc'] }), false);
+  assert.equal(decide.shouldFallbackToH264('hevc', null, null, { codecs: ['h264', 'hevc'] }), false);
+});
+
+test('boot probes /codecs before the offer so failed answers still know H.264 availability', () => {
+  assert.match(html, /fetch\(endpoint\('codecs'\), \{ cache: 'no-store'[\s\S]*?r\.ok \? r\.json\(\) : null\)/);
 });
 
 test('415 on a fallback offer clears the fallback flag and retries original codec', () => {

@@ -1012,11 +1012,17 @@ async function boot() {
     reconnectPaused = pause?.paused === true;
     let lastPaused = reconnectPaused;
     if (reconnectPaused && !forceNext) { showPaused(); return; }
-    const [config, version] = await Promise.all([
+    const [config, version, codecInfo] = await Promise.all([
       fetch(endpoint('ice'), { cache: 'no-store', signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
       fetch(endpoint('version'), { cache: 'no-store', signal: AbortSignal.timeout(1500) }).then((r) => r.ok ? r.json() : ({})).catch(() => ({})),
+      // Probe host codecs before the offer so a failed answer still knows whether
+      // H.264 fallback is available (hostCodecInfo was otherwise null until after
+      // setRemoteDescription succeeded or the diagnostics panel opened).
+      fetch(endpoint('codecs'), { cache: 'no-store', signal: AbortSignal.timeout(1500) })
+        .then((r) => r.ok ? r.json() : null).catch(() => null),
     ]);
     if (run !== attemptId) return;
+    if (codecInfo) { hostCodecInfo = codecInfo; lastCodecProbeAt = performance.now(); }
     remotePlatform = typeof version.platform === 'string' ? version.platform.toLowerCase() : '';
     // Older bridges returned null for an empty list, which modern Chromium rejects.
     if (!Array.isArray(config.iceServers)) config.iceServers = [];
@@ -1194,14 +1200,17 @@ function resetPeer() {
   closeSession();
 }
 
-function hostAdvertisesH264() {
-  return Array.isArray(hostCodecInfo?.codecs) && hostCodecInfo.codecs.includes('h264');
+function hostAdvertisesH264(codecInfo = hostCodecInfo) {
+  return Array.isArray(codecInfo?.codecs) && codecInfo.codecs.includes('h264');
+}
+
+function shouldFallbackToH264(codec, codecFailure, existingFallback, codecInfo) {
+  return Boolean(codecFailure) && !existingFallback && ['hevc', 'h265', 'av1'].includes(codec) && hostAdvertisesH264(codecInfo);
 }
 
 function fail(run, peer, reason, codecFailure = null) {
   if (run !== attemptId || (peer && peer !== pc)) return;
-  const fallbackToH264 = codecFailure && !codecFallbackReason && ['hevc', 'h265', 'av1'].includes(negotiatedCodec) &&
-    hostAdvertisesH264();
+  const fallbackToH264 = shouldFallbackToH264(negotiatedCodec, codecFailure, codecFallbackReason, hostCodecInfo);
   appendTrace({ kind: 'event', wall: new Date().toISOString(), event: 'connection_lost', peerAttempt: run,
     peerConnection: peer?.connectionState ?? null, codec: negotiatedCodec || null,
     reason: fallbackToH264 ? codecFailure : reason, fallbackCodec: fallbackToH264 ? 'h264' : null });
