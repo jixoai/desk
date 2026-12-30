@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 
 const [viewerLinkPath, artifactPrefix] = process.argv.slice(2);
+const packageSha256 = process.env.DESK_PACKAGE_TARBALL
+  ? createHash('sha256').update(readFileSync(process.env.DESK_PACKAGE_TARBALL)).digest('hex')
+  : null;
 assert.ok(viewerLinkPath && artifactPrefix && process.env.CHROME_BIN,
   'CHROME_BIN=<chrome> node desk-public-rtc.mjs <viewer-link-file> <artifact-prefix>');
 const viewerLink = (await readFile(viewerLinkPath, 'utf8')).trim();
@@ -70,7 +75,7 @@ try {
   }
 
   const last = snapshots.at(-1);
-  result = { startedAt, endedAt: new Date().toISOString(), authRedirectPath,
+  result = { packageSha256, startedAt, endedAt: new Date().toISOString(), authRedirectPath,
     viewerOrigin: new URL(page.url()).origin, userAgent: await page.evaluate(() => navigator.userAgent),
     snapshots, samplingError, pageErrors, failedRequests };
   try {
@@ -83,13 +88,14 @@ try {
     const rows = (await readFile(tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     result.traceSource = 'viewer-export';
     result.traceSummary = rows[0].summary;
-    result.connectedSamples = rows.slice(1).filter(row => row.peerConnection === 'connected').length;
+    result.connectedSamples = rows.filter(row => row.kind === 'sample' && row.peerConnection === 'connected').length;
   } catch (error) { result.traceExportError = error.message; }
   result.connectivityPassed = last?.state === 'connected' && result.connectedSamples >= 5 &&
     result.traceSummary?.pairs?.length > 0;
   result.mediaStabilityPassed = last?.video?.frames > 20 &&
     typeof result.traceSummary?.stalledSamples === 'number' &&
-    result.traceSummary.stalledSamples === 0;
+    result.traceSummary.stalledSamples === 0 && result.traceSummary.staleSamples === 0 &&
+    (result.traceSummary.interruptedAttempts ?? 0) === 0;
   result.success = result.connectivityPassed && result.mediaStabilityPassed && !samplingError;
   await writeFile(`${artifactPrefix}.json`, JSON.stringify(result, null, 2) + '\n');
   if (!result.success) process.exitCode = 1;
