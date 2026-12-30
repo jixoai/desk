@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
@@ -149,6 +150,64 @@ func TestStrictCodecDoesNotFallBackToAnotherLane(t *testing.T) {
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusUnsupportedMediaType || response.Header().Get("X-Desk-RTC-Reason") != "codec_unsupported" {
 		t.Fatalf("strict offer = %d, %q; want unsupported codec", response.Code, response.Body.String())
+	}
+}
+
+// strictCodec without an explicit codec (auto) must not pin a codec mismatch:
+// auto selects a compatible host lane instead of returning 415 forever.
+func TestStrictCodecWithoutExplicitCodecUsesAuto(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}]}`)
+	}))
+	defer upstream.Close()
+	server := New(Options{EnginePort: upstream.Listener.Addr().(*net.TCPAddr).Port, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	defer server.Close()
+	viewer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if _, err := viewer.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := viewer.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(viewer)
+	if err := viewer.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gathered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("viewer ICE gathering did not finish")
+	}
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/offer?strictCodec=1", strings.NewReader(viewer.LocalDescription().SDP))
+	server.Handler().ServeHTTP(response, request)
+	if response.Code == http.StatusUnsupportedMediaType {
+		t.Fatalf("strictCodec without codec must not 415: %s", response.Body.String())
+	}
+	if response.Code != http.StatusCreated || response.Header().Get("X-Desk-RTC-Codec") != "h264" {
+		t.Fatalf("strictCodec auto offer = %d codec=%q body=%s", response.Code, response.Header().Get("X-Desk-RTC-Codec"), response.Body.String())
+	}
+}
+
+// A host with no H.264 lane rejects an explicit H.264 fallback with 415, the
+// signal the viewer uses to clear its sticky fallback flag.
+func TestStrictCodec415WhenHostHasNoH264Lane(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"lanes":[{"codec":"hevc","hardware":true}]}`)
+	}))
+	defer upstream.Close()
+	server := New(Options{EnginePort: upstream.Listener.Addr().(*net.TCPAddr).Port, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	defer server.Close()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/offer?codec=h264&strictCodec=1", strings.NewReader(hevcOffer))
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnsupportedMediaType || response.Header().Get("X-Desk-RTC-Reason") != "codec_unsupported" {
+		t.Fatalf("host without h264 should 415: %d %s", response.Code, response.Body.String())
 	}
 }
 

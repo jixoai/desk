@@ -201,10 +201,12 @@ relay 签发的 ticket/cookie 只绑定设备、不绑定 scope；因此它是�
 
 ## 桌面音频
 
-- 桥向 engine 拨号时在 `clipboard=1` 之后、`codec=` 之前追加 `audio=1`；engine 不支持该参数
-  （HTTP 400）时自动去掉 `audio=1` 重试，视频与控制不受影响。
+- 桥向 engine 拨号时在 `clipboard=1` 之后、`codec=` 之前追加 `audio=1`；旧 engine 不支持该
+  参数（HTTP 400）时自动去掉 `audio=1` 重试（随后可再去掉默认的 `codec=h264`），视频与控制
+  不受影响。
 - viewer 在 offer 里增加一个 recvonly 的 audio m-section，Chrome 会提供 Opus/48000；桥只在
-  offer 含 Opus 时加 sendonly 音频轨，不从 PCM 转码。
+  offer 含 Opus 且 engine 能力报告 `audio`/`audio_info.output` 时加 sendonly 音频轨，
+  不从 PCM 转码。
 - 引擎 NSL1 type 8 的 payload = 8 字节 steady-clock µs + 一个 20 ms Opus 包；桥按 48 kHz
   RTP 时钟直接转发，时间戳用会话内非线性 timeline，stream 重连后不会回跳；PCM（flags bit 0）
   在桥端跳过。

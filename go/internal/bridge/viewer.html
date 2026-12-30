@@ -1068,7 +1068,15 @@ async function boot() {
     if (!localDescription?.sdp) throw new Error('ICE 收集完成但本地 SDP 为空');
     const response = await fetch(endpoint('offer'), { method: 'POST', body: localDescription.sdp, signal: AbortSignal.timeout(20_000) });
     const answerSdp = await response.text();
-    if (!response.ok) throw new Error('offer ' + response.status + ': ' + answerSdp.slice(0, 200));
+    if (!response.ok) {
+      if (response.status === 415 && codecFallbackReason) {
+        codecFallbackReason = null;
+        appendTrace({ kind: 'event', wall: new Date().toISOString(), event: 'codec_fallback_rejected', peerAttempt: run,
+          status: 415, reason: answerSdp.slice(0, 200) });
+        throw new Error('H.264 降级通道不可用，恢复原始编码设置重试');
+      }
+      throw new Error('offer ' + response.status + ': ' + answerSdp.slice(0, 200));
+    }
     const sessionId = response.headers.get('x-desk-rtc-session');
     const createdSessionUrl = sessionId
       ? new URL('sessions/' + encodeURIComponent(sessionId), location.href).href
@@ -1186,10 +1194,14 @@ function resetPeer() {
   closeSession();
 }
 
+function hostAdvertisesH264() {
+  return Array.isArray(hostCodecInfo?.codecs) && hostCodecInfo.codecs.includes('h264');
+}
+
 function fail(run, peer, reason, codecFailure = null) {
   if (run !== attemptId || (peer && peer !== pc)) return;
   const fallbackToH264 = codecFailure && !codecFallbackReason && ['hevc', 'h265', 'av1'].includes(negotiatedCodec) &&
-    (!Array.isArray(hostCodecInfo?.codecs) || hostCodecInfo.codecs.includes('h264'));
+    hostAdvertisesH264();
   appendTrace({ kind: 'event', wall: new Date().toISOString(), event: 'connection_lost', peerAttempt: run,
     peerConnection: peer?.connectionState ?? null, codec: negotiatedCodec || null,
     reason: fallbackToH264 ? codecFailure : reason, fallbackCodec: fallbackToH264 ? 'h264' : null });

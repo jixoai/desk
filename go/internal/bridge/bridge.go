@@ -634,7 +634,8 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	requested := videoCodecFromQuery(r.URL.Query().Get("codec"))
 	available := s.advertisedCodecs()
 	codec, ok := bestCodec(requested, offer, available)
-	if r.URL.Query().Get("strictCodec") == "1" && codec != requested {
+	// strictCodec only pins an explicit codec request; auto has no pin to enforce.
+	if r.URL.Query().Get("strictCodec") == "1" && requested != codecAuto && codec != requested {
 		ok = false
 	}
 	// A browser that cannot decode any served lane must be told so explicitly: a 500 from

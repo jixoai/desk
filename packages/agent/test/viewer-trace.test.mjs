@@ -129,6 +129,17 @@ test('codec fallback requests H.264 only and preserves the watch session', () =>
   assert.equal(new URL(endpoint('ice')).searchParams.has('strictCodec'), false);
 });
 
+test('codec fallback only engages when host codecs explicitly advertise H.264', () => {
+  assert.match(html, /function hostAdvertisesH264\(\)/);
+  assert.match(html, /Array\.isArray\(hostCodecInfo\?\.codecs\) && hostCodecInfo\.codecs\.includes\('h264'\)/);
+  assert.match(html, /codecFailure && !codecFallbackReason && \['hevc', 'h265', 'av1'\]\.includes\(negotiatedCodec\) &&\n    hostAdvertisesH264\(\)/);
+});
+
+test('415 on a fallback offer clears the fallback flag and retries original codec', () => {
+  assert.match(html, /response\.status === 415 && codecFallbackReason/);
+  assert.match(html, /codecFallbackReason = null;/);
+});
+
 test('viewer keeps the connection panel and trace export controls available', () => {
   assert.match(html, /id="toolbar-toggle"/);
   assert.match(html, /data-action="connection"/);
