@@ -199,8 +199,24 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Toke
 		return auth.Token{}, false
 	}
 	s.limiter.Succeed(authLimiterKey(s.remoteKey(r), secret))
-	go s.auth.Touch(token.ID)
+	s.touchToken(token.ID)
 	return token, true
+}
+
+// touchToken records token use in the background. Shutdown waits for these
+// writes so a server teardown cannot race callers removing its state dir.
+func (s *Server) touchToken(id string) {
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return
+	}
+	s.bg.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bg.Done()
+		s.auth.Touch(id)
+	}()
 }
 
 // authRateLimited applies the per-token failure budget. It returns true when
