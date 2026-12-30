@@ -120,6 +120,10 @@ type Server struct {
 	served  chan error
 	once    sync.Once
 
+	bgMu     sync.Mutex
+	bgClosed bool
+	bg       sync.WaitGroup
+
 	stateMu       sync.RWMutex
 	stopped       bool
 	stopEpoch     int
@@ -406,6 +410,24 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.logger.Info("desk-cu stopping")
 		if s.http != nil {
 			shutdownErr = s.http.Shutdown(ctx)
+		}
+		// Background auth touches write the config-dir auth store. Tests remove
+		// their TempDir as soon as Shutdown returns, so wait for those writes to
+		// finish instead of leaving them racing the cleanup.
+		s.bgMu.Lock()
+		s.bgClosed = true
+		s.bgMu.Unlock()
+		bgDone := make(chan struct{})
+		go func() {
+			s.bg.Wait()
+			close(bgDone)
+		}()
+		select {
+		case <-bgDone:
+		case <-ctx.Done():
+			if shutdownErr == nil {
+				shutdownErr = ctx.Err()
+			}
 		}
 		s.logger.Info("desk-cu stopped")
 	})
