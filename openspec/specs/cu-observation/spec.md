@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change desk-ai-native-cu-kernel. Update Purpose after archive.
+像素帧与窗口/显示器/DPI 元数据、只读 CDP/UIA 语义观测 Provider 及坐标/快照版本约束（无 OCR）。
 
 ## Requirements
 

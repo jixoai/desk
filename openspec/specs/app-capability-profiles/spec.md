@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change desk-ai-native-cu-kernel. Update Purpose after archive.
+按应用匹配、可热更新并带版本/校验/回滚的观测（observe）与动作（act）能力配置及优先级规则，默认不启用 UIA。
 
 ## Requirements
 

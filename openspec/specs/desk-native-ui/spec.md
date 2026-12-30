@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change desk-ui-solid-glass. Update Purpose after archive.
+Desk 原生应用的 UI 源、NSH-Solid-Glass 主题、shell 与控件、导入/样式门禁及打包许可约束。
 
 ## Requirements
 

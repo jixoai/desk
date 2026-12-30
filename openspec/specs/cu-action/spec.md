@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change desk-ai-native-cu-kernel. Update Purpose after archive.
+Computer Use 动作后端路由（Desk 键鼠/宏、UIA Pattern、CDP 结构化动作）、动作结果与前后验证、超时/停止/输入释放与参数化宏配方。
 
 ## Requirements
 

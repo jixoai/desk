@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-hevc-av1-media-plane. Update Purpose after archive.
+engine 重编独立的自研 WebRTC bridge、codec 选择与 H.265/AV1 RTP packetization；真实 HEVC/AV1 引擎链路待后续 change。
 
 ## Requirements
 

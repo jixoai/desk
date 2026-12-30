@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change desk-ai-native-cu-kernel. Update Purpose after archive.
+只绑定回环、配对 token 鉴权、独立于远程 WebRTC viewer 链路的本地 observe/act/events/Profile API。
 
 ## Requirements
 

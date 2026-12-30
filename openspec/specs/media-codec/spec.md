@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-hevc-av1-media-plane. Update Purpose after archive.
+按宿主编码能力与客户端解码能力协商视频 codec（HEVC/AV1/H.264）并携带解码参数集；部分能力仍在后续 change 跟踪。
 
 ## Requirements
 
