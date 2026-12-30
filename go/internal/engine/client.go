@@ -47,6 +47,8 @@ type Options struct {
 	// engine's default lane; set it whenever the viewer decodes a specific codec, since
 	// each lane carries exactly one and the payload cannot be relabelled downstream.
 	Codec string
+	// Audio asks the engine to also send desktop audio (Opus, type 8) on this stream.
+	Audio bool
 }
 
 // Clipboard reads the desktop clipboard through the engine's HTTP API.
@@ -131,6 +133,9 @@ func streamQuery(opts Options) string {
 	if opts.Clipboard {
 		flags = append(flags, "clipboard=1")
 	}
+	if opts.Audio {
+		flags = append(flags, "audio=1")
+	}
 	if opts.Codec != "" {
 		flags = append(flags, "codec="+opts.Codec)
 	}
@@ -190,25 +195,36 @@ type Client struct {
 func Dial(ctx context.Context, opts Options) (*Client, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	conn, resp, err := dialStream(dialCtx, opts)
-	if err != nil && opts.Codec == "h264" && resp != nil && resp.StatusCode == http.StatusBadRequest {
-		// Older engines reject the codec query flag. H.264 is their default lane, so retry
-		// without the flag; non-default codecs must fail rather than silently relabel frames.
-		if resp.Body != nil {
+	// Older engines reject flags they do not know. Audio is optional for the
+	// viewer, so drop it first; H.264 is the legacy default lane, so drop its
+	// explicit codec flag second. A non-default codec must fail instead of
+	// silently relabelling frames.
+	for attempt := 0; ; attempt++ {
+		conn, resp, err := dialStream(dialCtx, opts)
+		if err == nil {
+			conn.SetReadLimit(ReadLimit)
+			return &Client{conn: conn}, nil
+		}
+		retry := false
+		if resp != nil && resp.StatusCode == http.StatusBadRequest && attempt < 2 {
+			if opts.Audio {
+				opts.Audio = false
+				retry = true
+			} else if opts.Codec == "h264" {
+				opts.Codec = ""
+				retry = true
+			}
+		}
+		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		legacy := opts
-		legacy.Codec = ""
-		conn, resp, err = dialStream(dialCtx, legacy)
-	}
-	if err != nil {
-		if resp != nil {
-			return nil, fmt.Errorf("engine dial: %w (HTTP %s)", err, resp.Status)
+		if !retry {
+			if resp != nil {
+				return nil, fmt.Errorf("engine dial: %w (HTTP %s)", err, resp.Status)
+			}
+			return nil, fmt.Errorf("engine dial: %w", err)
 		}
-		return nil, fmt.Errorf("engine dial: %w", err)
 	}
-	conn.SetReadLimit(ReadLimit)
-	return &Client{conn: conn}, nil
 }
 
 func dialStream(ctx context.Context, opts Options) (*websocket.Conn, *http.Response, error) {

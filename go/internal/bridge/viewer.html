@@ -78,7 +78,7 @@
     animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
-<div id="stage"><video id="v" autoplay playsinline muted tabindex="0"></video></div>
+<div id="stage"><video id="v" autoplay playsinline muted tabindex="0"></video><audio id="a" autoplay playsinline muted></audio></div>
 <img id="cursor" alt="">
 <div id="hud">
   <b id="st-loss">直连</b><span class="sep"></span><span id="st-res">—</span><span class="sep"></span><button id="trace" type="button">导出诊断</button>
@@ -101,6 +101,7 @@
       <span>采集间隔 / 宿主间隔 / 写 RTP 最大值</span><b id="debug-timing">—</b>
       <span>抖动 / 缓冲 / 解码</span><b id="debug-receive">—</b>
       <span>目标 / RTP 发送 / 浏览器接收码率</span><b id="debug-bitrate">—</b>
+      <span>音频轨 / 接收包 / 码率</span><b id="debug-audio">—</b>
     </div>
     <div id="connection-actions">
       <button type="button" id="copy-diag">复制诊断</button>
@@ -116,6 +117,7 @@
     <button type="button" data-action="keys" aria-expanded="false" aria-controls="keys-panel">快捷键</button>
     <button type="button" data-action="screenshot">截图</button>
     <button type="button" data-action="clipboard" aria-expanded="false" aria-controls="clipboard-panel">剪贴板</button>
+    <button type="button" data-action="audio" aria-pressed="false">声音</button>
     <button type="button" data-action="connection" aria-expanded="false" aria-controls="connection-panel" aria-label="连接诊断">连接</button>
     <button type="button" data-action="stats" aria-pressed="false">统计</button>
     <button type="button" id="control-toggle" aria-pressed="false">获取控制</button>
@@ -148,6 +150,8 @@
 </div>
 <script type="module">
 const video = document.getElementById('v');
+const audio = document.getElementById('a');
+const audioToggle = document.querySelector('[data-action="audio"]');
 const cursorEl = document.getElementById('cursor');
 const hud = {
   loss: document.getElementById('st-loss'),
@@ -171,6 +175,8 @@ let attemptId = 0, retryDelay = 1000;
 let forceNext = false, reconnectPaused = false;
 let pauseTimer = 0, waitingForResume = false;
 let negotiatedCodec = '', latestSample = null, hostCodecInfo = null, inputClaimed = false, inputClaimPending = false;
+let audioTrackPresent = false, audioState = null;
+let latestAudio = null, previousAudio = null;
 let codecFallbackReason = null;
 let connectionStatus = 'connecting';
 let lastCodecProbeAt = -Infinity;
@@ -263,6 +269,24 @@ function updateControlToggle() {
   controlToggle.textContent = inputClaimPending ? '切换中…' : inputClaimed ? '释放控制' : '获取控制';
   controlToggle.disabled = inputClaimPending || !sessionUrl || pc?.connectionState !== 'connected';
   controlToggle.setAttribute('aria-pressed', String(inputClaimed));
+}
+
+function updateAudioControl() {
+  if (!audioToggle) return;
+  const audible = audioTrackPresent && !audio.muted;
+  audioToggle.disabled = !audioTrackPresent;
+  audioToggle.setAttribute('aria-pressed', String(audible));
+  audioToggle.textContent = audioTrackPresent ? (audible ? '静音' : '声音') : '无音频';
+  if (audioState) audioToggle.title = audioState.output ? '远端音频输出可用' : '远端没有音频输出';
+}
+
+async function toggleAudio() {
+  if (!audioTrackPresent) return;
+  audio.muted = !audio.muted;
+  if (!audio.muted) {
+    try { await audio.play(); } catch { audio.muted = true; toast('浏览器阻止了自动播放，请再点一次声音'); }
+  }
+  updateAudioControl();
 }
 
 async function setInputControl(enabled) {
@@ -662,6 +686,11 @@ function wireEvents() {
     const type = view.getUint8(5);
     if (type === 6) drawRemoteCursor(view);
     else if (type === 7) toast('远程剪贴板已更新');
+    else if (type === 10 && view.byteLength >= 23) {
+      const flags = view.getUint8(20);
+      audioState = { output: (flags & 1) !== 0, microphone: (flags & 2) !== 0, revision: view.getUint16(21), flags };
+      updateAudioControl();
+    }
   };
 }
 
@@ -766,6 +795,14 @@ function appendTrace(sample) {
 }
 
 let samplingPeer = null;
+function formatAudioMbps() {
+  if (!latestAudio) return '—';
+  const prev = previousAudio;
+  previousAudio = latestAudio;
+  if (!prev || prev.at === latestAudio.at || latestAudio.bytesReceived < prev.bytesReceived) return '—';
+  const mbps = (latestAudio.bytesReceived - prev.bytesReceived) * 8 / (latestAudio.at - prev.at) / 1000;
+  return mbps.toFixed(2);
+}
 async function stats(peer) {
   if (!peer || peer !== pc || samplingPeer === peer) return;
   samplingPeer = peer;
@@ -779,12 +816,22 @@ async function stats(peer) {
   } catch { return; }
   finally { if (samplingPeer === peer) samplingPeer = null; }
   if (peer !== pc) return;
-  let inbound = null, pair = null;
+  let inbound = null, inboundAudio = null, pair = null;
   report.forEach((entry) => {
     if (entry.type === 'inbound-rtp' && (entry.kind ?? entry.mediaType) === 'video') inbound = entry;
+    if (entry.type === 'inbound-rtp' && (entry.kind ?? entry.mediaType) === 'audio') inboundAudio = entry;
     if (entry.type === 'transport' && entry.selectedCandidatePairId) pair = report.get(entry.selectedCandidatePairId);
     else if (entry.type === 'candidate-pair' && entry.selected && !pair) pair = entry;
   });
+  latestAudio = inboundAudio ? {
+    packetsReceived: Number(inboundAudio.packetsReceived) || 0,
+    bytesReceived: Number(inboundAudio.bytesReceived) || 0,
+    codec: report.get(inboundAudio.codecId)?.mimeType ?? null,
+    at: now,
+  } : null;
+  document.getElementById('debug-audio').textContent = latestAudio
+    ? `${audioTrackPresent ? '已协商' : '无'} · ${latestAudio.packetsReceived} · ${formatAudioMbps()} Mbps`
+    : audioTrackPresent ? '已协商 · 等待统计' : '未协商';
   if (inbound) {
     const local = pair && report.get(pair.localCandidateId), remote = pair && report.get(pair.remoteCandidateId);
     const { current, sample } = rtcSample(inbound, pair, local, remote, peer.connectionState, metrics, now, previousRtcStats);
@@ -847,6 +894,7 @@ function updateConnectionPanel(sample) {
   document.getElementById('debug-timing').textContent = `${format(sample?.captureFrameIntervalMsMax)} / ${format(sample?.hostFrameGapMsMax)} / ${format(sample?.bridgeWriteMsMax)} ms`;
   document.getElementById('debug-receive').textContent = `${format(sample?.jitterMs)} / ${format(sample?.jitterBufferMs)} / ${format(sample?.decodeMs)} ms`;
   document.getElementById('debug-bitrate').textContent = `${format(sample?.engineTargetBitrateMbps, 2)} / ${format(sample?.bridgeMbps, 2)} / ${format(sample?.mbps, 2)} Mbps`;
+  updateAudioControl();
   updateControlToggle();
 }
 
@@ -897,6 +945,7 @@ document.querySelectorAll('[data-clipboard]').forEach((button) => button.addEven
   void transferClipboard(button.dataset.clipboard);
 }));
 controlToggle.addEventListener('click', () => { void setInputControl(!inputClaimed); });
+audioToggle?.addEventListener('click', () => { void toggleAudio(); });
 statsToggle.addEventListener('click', () => {
   const pinned = !document.body.classList.contains('stats-pinned');
   document.body.classList.toggle('stats-pinned', pinned);
@@ -905,6 +954,7 @@ statsToggle.addEventListener('click', () => {
 });
 document.getElementById('reconnect-viewer').addEventListener('click', () => retryButton.click());
 updateControlToggle();
+updateAudioControl();
 document.addEventListener('pointermove', revealUI, { passive: true });
 document.addEventListener('pointerdown', revealUI, true);
 document.addEventListener('keydown', revealUI, true);
@@ -973,6 +1023,7 @@ async function boot() {
     peer = new RTCPeerConnection(config);
     pc = peer;
     peer.addTransceiver('video', { direction: 'recvonly' });
+    peer.addTransceiver('audio', { direction: 'recvonly' });
     input = peer.createDataChannel('input', { ordered: true });
     events = peer.createDataChannel('events', { ordered: true });
     clipboard = peer.createDataChannel('clipboard', { ordered: true });
@@ -982,6 +1033,13 @@ async function boot() {
 
     peer.ontrack = (event) => {
       if (peer !== pc) return;
+      if (event.track.kind === 'audio') {
+        audioTrackPresent = true;
+        audio.srcObject = new MediaStream([event.track]);
+        audio.play().catch(() => {});
+        updateAudioControl();
+        return;
+      }
       video.srcObject = event.streams[0] || new MediaStream([event.track]);
       video.play().catch(() => {});
     };
@@ -1043,6 +1101,7 @@ async function boot() {
       get codecFallbackReason() { return codecFallbackReason; },
       get viewOnly() { return viewOnly || !inputClaimed; },
       get hostCodecInfo() { return hostCodecInfo; },
+      get audio() { return { track: audioTrackPresent, state: audioState, stats: latestAudio, muted: audio.muted }; },
     };
     refreshHostCodecInfo(run);
     statsTimer = setInterval(() => void stats(peer), 1000);
@@ -1093,6 +1152,16 @@ function showPaused() {
   retryButton.textContent = '强制重连';
 }
 
+function resetAudioState() {
+  audio.srcObject = null;
+  audio.muted = true;
+  audioTrackPresent = false;
+  audioState = null;
+  latestAudio = null;
+  previousAudio = null;
+  updateAudioControl();
+}
+
 function resetPeer() {
   attemptId++;
   clearInterval(statsTimer);
@@ -1105,10 +1174,12 @@ function resetPeer() {
   pc = null;
   if (peer) peer.close();
   video.srcObject = null;
+  resetAudioState();
   input = events = clipboard = null;
   inputClaimed = false;
   inputClaimPending = false;
   updateControlToggle();
+  updateAudioControl();
   heldKeys.clear();
   pointer.buttons = 0;
   touch = null;

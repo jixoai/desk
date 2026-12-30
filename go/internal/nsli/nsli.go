@@ -10,8 +10,9 @@
 //	12 sequence (meaning depends on type)
 //	16 payload length
 //
-// The bridge only speaks video (1), ack (2), input (3), cursor (6) and
-// clipboard (7); audio types are deliberately absent until audio ships.
+// The bridge speaks video (1), ack (2), input (3), cursor (6), clipboard (7)
+// and desktop audio (8). Audio state (10) and track-mask (11) are accepted for
+// completeness; the bridge only needs type 8 to carry Opus frames.
 package nsli
 
 import (
@@ -28,15 +29,21 @@ const (
 
 // Message types the bridge handles.
 const (
-	TypeVideo     = 1
-	TypeAck       = 2
-	TypeInput     = 3
-	TypeCursor    = 6
-	TypeClipboard = 7
+	TypeVideo      = 1
+	TypeAck        = 2
+	TypeInput      = 3
+	TypeCursor     = 6
+	TypeClipboard  = 7
+	TypeAudio      = 8
+	TypeAudioState = 10
+	TypeAudioTrack = 11
 )
 
 // FlagKeyframe marks a video access unit that starts with a keyframe.
 const FlagKeyframe uint16 = 1 << 0
+
+// FlagPCM marks an audio message whose payload is PCM16 instead of Opus.
+const FlagPCM uint16 = 1 << 0
 
 // Input record types (payload of TypeInput).
 const (
@@ -185,4 +192,27 @@ func ParseCursor(p []byte) (Cursor, error) {
 		return Cursor{}, ErrLength
 	}
 	return c, nil
+}
+
+// Audio is a decoded type 8 payload: one 20 ms desktop-audio frame.
+type Audio struct {
+	// TimestampUS is the engine's steady-clock capture time in microseconds.
+	TimestampUS uint64
+	// Data is one Opus packet, or 3840 bytes of interleaved 48 kHz stereo s16le
+	// PCM when PCM is true.
+	Data []byte
+	PCM  bool
+}
+
+// ParseAudio decodes a type 8 payload. The engine prefixes every frame with an
+// 8-byte big-endian steady-clock timestamp; flags bit 0 selects PCM16.
+func ParseAudio(flags uint16, p []byte) (Audio, error) {
+	if len(p) < 8 {
+		return Audio{}, ErrShort
+	}
+	return Audio{
+		TimestampUS: binary.BigEndian.Uint64(p[0:8]),
+		Data:        p[8:],
+		PCM:         flags&FlagPCM != 0,
+	}, nil
 }

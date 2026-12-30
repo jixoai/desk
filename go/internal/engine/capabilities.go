@@ -26,14 +26,27 @@ type LaneCapabilities struct {
 	Subscribers *uint64 `json:"subscribers"`
 }
 
+// AudioCapabilities is the engine's desktop-audio advertisement.
+type AudioCapabilities struct {
+	Output bool `json:"output"`
+}
+
 // Capabilities is the subset of /capabilities the bridge needs to decide which
-// codecs it may offer.
+// codecs and media tracks it may offer.
 type Capabilities struct {
 	Codec           string             `json:"codec"`
 	Encoder         string             `json:"encoder"`
 	HardwareEncoder bool               `json:"hardware_encoder"`
 	EncoderState    string             `json:"encoder_state"`
 	Lanes           []LaneCapabilities `json:"lanes"`
+	Audio           bool               `json:"audio"`
+	AudioInfo       AudioCapabilities  `json:"audio_info"`
+}
+
+// AudioOutput reports whether the engine can deliver desktop audio output. It
+// accepts both the legacy boolean and the newer audio_info object.
+func (c Capabilities) AudioOutput() bool {
+	return c.Audio || c.AudioInfo.Output
 }
 
 // SingleCodec reports the actual stream codec for engines that expose one top-level

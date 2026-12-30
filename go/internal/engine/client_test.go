@@ -44,6 +44,8 @@ func TestStreamQueryKeepsEngineFlagOrder(t *testing.T) {
 		{"owner without codec", Options{TakeInput: true, Clipboard: true}, "take=1&clipboard=1"},
 		{"owner with codec", Options{TakeInput: true, Clipboard: true, Codec: "h264"}, "take=1&clipboard=1&codec=h264"},
 		{"spectator without clipboard", Options{View: true}, "view=1"},
+		{"audio sits between clipboard and codec", Options{TakeInput: true, Clipboard: true, Audio: true, Codec: "hevc"}, "take=1&clipboard=1&audio=1&codec=hevc"},
+		{"spectator audio keeps audio before codec", Options{View: true, Audio: true, Codec: "h264"}, "view=1&audio=1&codec=h264"},
 		{"nothing", Options{}, ""},
 	}
 	for _, test := range cases {
