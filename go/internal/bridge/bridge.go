@@ -70,6 +70,15 @@ const (
 	// av1ClockRate is the same 90 kHz video clock. AV1 carries its sequence header in
 	// band, so no fmtp line is required.
 	av1ClockRate = 90000
+	// audioSampleRate is the engine's desktop-audio sample rate, and therefore the
+	// RTP clock for Opus.
+	audioSampleRate = 48000
+	// audioFmtp advertises one in-band Opus packet per 20 ms frame, matching the
+	// engine's audio_pipeline frame size.
+	audioFmtp = "minptime=10;useinbandfec=1"
+	// audioFrameStep is 20 ms at 48 kHz, used when a capture timestamp cannot be
+	// converted into an exact delta.
+	audioFrameStep = audioSampleRate / 50
 	// keyframeInterval rate-limits PLI-driven engine reconnects.
 	keyframeInterval = 500 * time.Millisecond
 	// reconnectPause keeps a failing engine from spinning the loop.
@@ -120,6 +129,7 @@ var (
 	h265RtpMap = regexp.MustCompile(`a=rtpmap:([0-9]+) H265/90000`)
 	// Browsers spell AV1 as AV1/90000 in the SDP (the RTP payload is AV1 RTP).
 	av1RtpMap         = regexp.MustCompile(`a=rtpmap:([0-9]+) AV1/90000`)
+	audioRtpMap       = regexp.MustCompile(`(?mi)a=rtpmap:([0-9]+) opus/48000`)
 	videoRTCPFeedback = []webrtc.RTCPFeedback{
 		{Type: "ccm", Parameter: "fir"},
 		{Type: "nack"},
@@ -195,11 +205,12 @@ type Server struct {
 	// codecsMu guards the advertised codec cache, which mirrors the engine's hardware
 	// lanes. It is refreshed lazily so an engine restart (or a new lane) is picked up
 	// without restarting the bridge.
-	codecsMu   sync.Mutex
-	codecs     []videoCodec
-	codecsAt   time.Time
-	codecsOnce bool
-	codecQuery bool
+	codecsMu    sync.Mutex
+	codecs      []videoCodec
+	codecsAt    time.Time
+	codecsOnce  bool
+	codecQuery  bool
+	audioOutput bool
 
 	// laneMu guards the per-lane frame counters used to answer "is this encoder actually
 	// working right now". A cumulative counter never goes back to zero, so the only honest
@@ -273,6 +284,19 @@ func New(opts Options) *Server {
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		panic(fmt.Sprintf("bridge: register AV1: %v", err))
 	}
+	// Desktop audio is a send-only Opus track. Browsers offer Opus/48000 and the
+	// bridge packetizes the engine's 20 ms Opus frames without re-encoding.
+	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeOpus,
+			ClockRate:   audioSampleRate,
+			Channels:    2,
+			SDPFmtpLine: audioFmtp,
+		},
+		PayloadType: 111,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		panic(fmt.Sprintf("bridge: register Opus: %v", err))
+	}
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" {
 		// Match desk-rtc's CLI precedence even for programmatic callers.
@@ -327,7 +351,8 @@ func (s *Server) Handler() http.Handler {
 		payload := map[string]any{
 			"framesSent": session.sentFrames.Load(), "bridgeFramesSent": session.sentFrames.Load(),
 			"hostFramesReceived": session.receivedFrames.Load(), "sampledAtMs": time.Now().UnixMilli(),
-			"elapsedMs": time.Since(session.createdAt).Milliseconds(), "codec": session.codec,
+			"bridgePayloadBytesSent": session.sentPayloadBytes.Load(),
+			"elapsedMs":              time.Since(session.createdAt).Milliseconds(), "codec": session.codec,
 			"bridgeWriteMsMax":          diag.bridgeWriteMsMax,
 			"hostFrameGapMsMax":         diag.hostFrameGapMsMax,
 			"captureFrameIntervalMsMax": diag.captureFrameIntervalMsMax,
@@ -412,6 +437,10 @@ func (s *Server) handleClaimInput(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if session == nil {
 		http.Error(w, "unknown session", http.StatusNotFound)
+		return
+	}
+	if session.readOnly {
+		http.Error(w, "view_only: this viewer cannot take control", http.StatusForbidden)
 		return
 	}
 	// Start the renewal loop before the first claim so the loop is ready to
@@ -549,7 +578,9 @@ func coturnCredentials(sharedSecret, usernamePrefix string, now time.Time) (stri
 }
 
 func (s *Server) iceServers() []webrtc.ICEServer {
-	servers := append([]webrtc.ICEServer(nil), s.opts.ICEServers...)
+	// RTCPeerConnection rejects an explicit iceServers: null. JSON needs [] when
+	// no STUN/TURN endpoints are configured.
+	servers := append([]webrtc.ICEServer{}, s.opts.ICEServers...)
 	if s.opts.TURNSharedSecret == "" || s.opts.TURNUsername == "" {
 		return servers
 	}
@@ -600,23 +631,26 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pc, err := s.api.NewPeerConnection(webrtc.Configuration{ICEServers: s.iceServers()})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 	requested := videoCodecFromQuery(r.URL.Query().Get("codec"))
 	available := s.advertisedCodecs()
 	codec, ok := bestCodec(requested, offer, available)
+	if r.URL.Query().Get("strictCodec") == "1" && codec != requested {
+		ok = false
+	}
 	// A browser that cannot decode any served lane must be told so explicitly: a 500 from
 	// AddTrack reads like a bridge fault and makes the viewer retry a hopeless offer.
 	if !ok {
 		w.Header().Set("X-Desk-RTC-Reason", "codec_unsupported")
-		http.Error(w, "codec_unsupported: offer has none of "+strings.Join(codecNames(available), ","), http.StatusUnsupportedMediaType)
+		http.Error(w, "codec_unsupported: no compatible requested codec (host: "+strings.Join(codecNames(available), ",")+")", http.StatusUnsupportedMediaType)
 		return
 	}
 	if codec != requested {
 		s.opts.Log.Debug("serving fallback lane", "requested", requested, "codec", codec)
+	}
+	pc, err := s.api.NewPeerConnection(webrtc.Configuration{ICEServers: s.iceServers()})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 	track, err := webrtc.NewTrackLocalStaticRTP(codec.capability(), "video", "desk")
 	if err != nil {
@@ -627,20 +661,45 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Audio is optional: a viewer that does not offer Opus (or a browser whose
+	// audio codec is disabled) still gets the picture and control channels.
+	// The engine must also report desktop audio output; advertising a track on a
+	// host with audio disabled would leave the viewer waiting on silence.
+	var audioTrack *webrtc.TrackLocalStaticRTP
+	if offerHasOpus(offer) && s.audioAvailable() {
+		audioTrack, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeOpus,
+			ClockRate:   audioSampleRate,
+			Channels:    2,
+			SDPFmtpLine: audioFmtp,
+		}, "audio", "desk")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if _, err := pc.AddTrack(audioTrack); err != nil {
+			s.opts.Log.Warn("viewer offered Opus but the audio track was rejected; continuing video-only", "err", err)
+			audioTrack = nil
+		}
+	}
 
 	session := &Session{
-		id:           newID(),
-		codec:        codec,
-		srv:          s,
-		lastActivity: time.Now(),
-		createdAt:    time.Now(),
-		viewerID:     r.Header.Get("X-Desk-Viewer-ID"),
-		clientIP:     clientAddress(r),
-		userAgent:    r.Header.Get("X-Desk-Client-User-Agent"),
-		pc:           pc,
-		video:        track,
-		sequencer:    rtp.NewRandomSequencer(),
-		ssrc:         randomSSRC(),
+		id:             newID(),
+		codec:          codec,
+		readOnly:       r.URL.Query().Get("view") == "watch" || r.URL.Query().Get("readonly") == "1" || r.URL.Query().Get("scope") == "watch",
+		srv:            s,
+		lastActivity:   time.Now(),
+		createdAt:      time.Now(),
+		viewerID:       r.Header.Get("X-Desk-Viewer-ID"),
+		clientIP:       clientAddress(r),
+		userAgent:      r.Header.Get("X-Desk-Client-User-Agent"),
+		pc:             pc,
+		video:          track,
+		audio:          audioTrack,
+		sequencer:      rtp.NewRandomSequencer(),
+		ssrc:           randomSSRC(),
+		audioSequencer: rtp.NewRandomSequencer(),
+		audioSSRC:      randomSSRC(),
 	}
 	session.ctx, session.cancel = context.WithCancel(context.Background())
 
@@ -692,6 +751,15 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.payloadType = payloadType
+	if session.audio != nil {
+		audioPayloadType, audioErr := negotiateAudioPayloadType(local.SDP)
+		if audioErr != nil {
+			http.Error(w, audioErr.Error(), http.StatusInternalServerError)
+			session.cancel()
+			return
+		}
+		session.audioPayloadType = audioPayloadType
+	}
 
 	s.mu.Lock()
 	s.sessions[session.id] = session
@@ -738,6 +806,9 @@ type advertisedLane struct {
 	Codec    videoCodec `json:"-"`
 	Name     string     `json:"codec"`
 	Hardware bool       `json:"hardware"`
+	Forced   bool       `json:"forced"`
+	Encoder  string     `json:"encoder,omitempty"`
+	State    string     `json:"state,omitempty"`
 	// Encoding reports whether this lane produced frames since the previous sample. It is false
 	// while the screen is static even if a viewer is connected.
 	Encoding bool `json:"encoding"`
@@ -767,14 +838,26 @@ func laneInUse(encoding bool, subscribers *uint64) bool {
 func (s *Server) advertisedLanes() []advertisedLane {
 	codecs := s.advertisedCodecs()
 	hardware := make(map[videoCodec]bool, len(codecs))
+	encoders := make(map[videoCodec]string, len(codecs))
+	states := make(map[videoCodec]string, len(codecs))
 	encoded := make(map[videoCodec]uint64, len(codecs))
 	subscribers := make(map[videoCodec]uint64, len(codecs))
 	var subscribersKnown bool
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if capabilities, err := engine.FetchCapabilities(ctx, s.opts.EnginePort, s.opts.token()); err == nil {
+		// Single-stream engines report the selected codec through their top-level encoder.
+		// Keep that mapping truthful for the desk-patched HEVC/AV1 encoders too.
+		if len(capabilities.Lanes) == 0 {
+			codec := videoCodec(capabilities.SingleCodec())
+			hardware[codec] = capabilities.HardwareEncoder
+			encoders[codec] = capabilities.Encoder
+			states[codec] = normalizeEncoderState(capabilities.HardwareEncoder, capabilities.EncoderState)
+		}
 		for _, lane := range capabilities.Lanes {
 			hardware[videoCodec(lane.Codec)] = lane.Hardware
+			encoders[videoCodec(lane.Codec)] = lane.Encoder
+			states[videoCodec(lane.Codec)] = normalizeEncoderState(lane.Hardware, lane.State)
 			encoded[videoCodec(lane.Codec)] = lane.Encoded
 			if lane.Subscribers != nil {
 				subscribersKnown = true
@@ -789,7 +872,10 @@ func (s *Server) advertisedLanes() []advertisedLane {
 		lane := advertisedLane{
 			Codec:    codec,
 			Name:     string(codec),
-			Hardware: hardware[codec] || s.forcesCodec(codec),
+			Hardware: hardware[codec],
+			Forced:   s.forcesCodec(codec),
+			Encoder:  encoders[codec],
+			State:    states[codec],
 			Encoding: writing[codec],
 		}
 		if subscribersKnown {
@@ -800,6 +886,13 @@ func (s *Server) advertisedLanes() []advertisedLane {
 		lanes = append(lanes, lane)
 	}
 	return lanes
+}
+
+func normalizeEncoderState(hardware bool, state string) string {
+	if !hardware && state == "hardware_active" {
+		return "software_active"
+	}
+	return state
 }
 
 // lanesWriting decides which lanes produced frames since the previous sample.
@@ -829,7 +922,7 @@ func (s *Server) streamCodec(codec videoCodec) string {
 	s.advertisedCodecs()
 	s.codecsMu.Lock()
 	defer s.codecsMu.Unlock()
-	if codec == codecH264 && !s.codecQuery {
+	if !s.codecQuery {
 		return ""
 	}
 	return string(codec)
@@ -857,23 +950,44 @@ func (s *Server) advertisedCodecs() []videoCodec {
 		return []videoCodec{codecH264}
 	}
 	forced := s.forcedSet()
-	codecs := make([]videoCodec, 0, len(capabilities.Lanes))
+	codecs := make([]videoCodec, 0, len(capabilities.Lanes)+1)
+	if len(capabilities.Lanes) == 0 {
+		codec := videoCodec(capabilities.SingleCodec())
+		if codec == codecH264 || capabilities.HardwareEncoder || s.opts.AllowSoftwareCodecs || forced[string(codec)] {
+			codecs = append(codecs, codec)
+		}
+	}
 	for _, lane := range capabilities.Lanes {
 		if lane.Hardware || s.opts.AllowSoftwareCodecs || forced[strings.ToLower(lane.Codec)] {
 			codecs = append(codecs, videoCodec(lane.Codec))
 		}
 	}
-	if len(codecs) == 0 {
+	if len(codecs) == 0 && len(capabilities.Lanes) == 0 && capabilities.Codec == "" && capabilities.Encoder == "" {
+		// Capabilities-free legacy engines are known to stream default H.264.
+		// A known single HEVC/AV1 engine that is disabled by policy has no lane;
+		// claiming H.264 here would relabel its actual payload and produce silence.
 		codecs = []videoCodec{codecH264}
 	}
 	if !s.codecsOnce || !sameCodecs(codecs, s.codecs) {
 		s.opts.Log.Info("advertised codecs", "codecs", codecNames(codecs))
 	}
+	// Single-codec engines are configured with --encoder and emit that codec on
+	// the default /stream endpoint. Only lane-aware engines route by query.
 	s.codecQuery = len(capabilities.Lanes) > 0
+	s.audioOutput = capabilities.AudioOutput()
 	s.codecs = codecs
 	s.codecsAt = time.Now()
 	s.codecsOnce = true
 	return codecs
+}
+
+// audioAvailable reports whether the engine advertised desktop audio output in
+// the same capability snapshot that drives codec selection.
+func (s *Server) audioAvailable() bool {
+	s.advertisedCodecs()
+	s.codecsMu.Lock()
+	defer s.codecsMu.Unlock()
+	return s.audioOutput
 }
 
 // forcedSet indexes the explicitly forced codecs.
@@ -911,9 +1025,8 @@ func codecNames(codecs []videoCodec) []string {
 	return names
 }
 
-// bestCodec picks the best codec both the host advertises and the viewer decodes.
-// The requested codec wins so a viewer can pin a lane; otherwise the preference order
-// follows encoding efficiency, with H.264 last as the universal fallback.
+// bestCodec intersects the host lanes with the browser offer. An explicit pin wins
+// when both sides support it; automatic mode prefers AV1, then HEVC, then H.264.
 func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (videoCodec, bool) {
 	has := func(codec videoCodec) bool {
 		for _, candidate := range available {
@@ -923,7 +1036,7 @@ func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (vide
 		}
 		return false
 	}
-	if has(requested) && offerSupportsCodec(offer, requested) {
+	if requested != codecAuto && has(requested) && offerSupportsCodec(offer, requested) {
 		return requested, true
 	}
 	for _, candidate := range []videoCodec{codecAV1, codecH265, codecH264} {
@@ -937,9 +1050,8 @@ func bestCodec(requested videoCodec, offer []byte, available []videoCodec) (vide
 // chooseSessionCodec picks the engine lane that suits the viewer's offer.
 //
 // The engine runs one lane per codec, so the bridge cannot relabel a payload: it has to
-// dial the lane the browser can actually decode. The requested codec wins when the offer
-// allows it; otherwise the other served codec is tried before giving up, which is what
-// lets an H.264-only browser share a host that also encodes HEVC.
+// dial the lane the browser can actually decode. An explicit request is honored when
+// possible, and automatic selection uses the same preference order as the offer handler.
 func chooseSessionCodec(requested videoCodec, offer []byte) (videoCodec, bool) {
 	return bestCodec(requested, offer, []videoCodec{codecH264, codecH265, codecAV1})
 }
@@ -949,6 +1061,12 @@ func chooseSessionCodec(requested videoCodec, offer []byte) (videoCodec, bool) {
 // fails with a pion error that reads like a bridge bug.
 func offerSupportsCodec(offer []byte, codec videoCodec) bool {
 	return codec.rtpMapPattern().Match(offer)
+}
+
+// offerHasOpus reports whether the viewer advertises an Opus audio section. Audio is
+// optional so a browser that disables Opus still gets video and control channels.
+func offerHasOpus(offer []byte) bool {
+	return audioRtpMap.Match(offer)
 }
 
 // negotiatePayloadType reads the PT the answer actually assigned to H.264.
@@ -965,25 +1083,43 @@ func negotiatePayloadType(sdp string, codec videoCodec) (uint8, error) {
 	return uint8(pt), nil
 }
 
-// videoCodec is the codec a session carries: the engine lane's codec, passed by
-// whoever forwards the offer. H.264 stays the default for older viewers.
+// negotiateAudioPayloadType reads the PT the answer assigned to Opus/48000.
+func negotiateAudioPayloadType(sdp string) (uint8, error) {
+	match := audioRtpMap.FindStringSubmatch(sdp)
+	if len(match) != 2 {
+		return 0, errors.New("bridge: answer contains no Opus payload type")
+	}
+	pt, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, fmt.Errorf("bridge: parse audio payload type: %w", err)
+	}
+	return uint8(pt), nil
+}
+
+// videoCodec is the codec a session carries. codecAuto is only a request preference
+// and must be resolved before constructing a media track or dialing an engine lane.
 type videoCodec string
 
 const (
+	codecAuto videoCodec = "auto"
 	codecH264 videoCodec = "h264"
 	codecH265 videoCodec = "hevc"
 	codecAV1  videoCodec = "av1"
 )
 
-// videoCodecFromQuery maps the codec query parameter onto a session codec.
+// videoCodecFromQuery maps the optional codec query parameter onto a request preference.
 func videoCodecFromQuery(raw string) videoCodec {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "hevc", "h265":
 		return codecH265
 	case "av1":
 		return codecAV1
-	default:
+	case "h264":
 		return codecH264
+	default:
+		// With no pin, intersect the full browser offer with the host's lanes
+		// using the shared AV1, HEVC, H.264 preference order.
+		return codecAuto
 	}
 }
 
@@ -1052,12 +1188,20 @@ type Session struct {
 	video     *webrtc.TrackLocalStaticRTP
 	sequencer rtp.Sequencer
 	ssrc      uint32
+	// audio is nil when the viewer did not offer Opus. A non-nil track is fed
+	// from NSL1 type 8 Opus frames.
+	audio            *webrtc.TrackLocalStaticRTP
+	audioPayloadType uint8
+	audioSequencer   rtp.Sequencer
+	audioSSRC        uint32
+	audioTimeline    audioRtpTimeline
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
 	payloadType uint8
 	codec       videoCodec
+	readOnly    bool
 	startOnce   sync.Once
 
 	mu sync.Mutex
@@ -1101,6 +1245,7 @@ type Session struct {
 	userAgent                 string
 	timeline                  rtpTimeline
 	sentFrames                atomic.Uint64
+	sentPayloadBytes          atomic.Uint64
 	receivedFrames            atomic.Uint64
 	diagMu                    sync.Mutex
 	lastFrameAt               time.Time
@@ -1225,6 +1370,28 @@ func (t *rtpTimeline) next(captureUS uint64, clockRate uint32) uint32 {
 	}
 	if captureUS > 0 && t.lastCaptureUS > 0 && captureUS > t.lastCaptureUS {
 		delta := (captureUS - t.lastCaptureUS) * uint64(clockRate) / 1_000_000
+		if delta > 0 {
+			step = uint32(delta)
+		}
+	}
+	t.lastTimestamp += step
+	t.lastCaptureUS = captureUS
+	return t.lastTimestamp
+}
+
+// audioRtpTimeline advances an Opus RTP timestamp (48 kHz) without jumping when
+// the engine stream reconnects and its capture clock restarts. Opus frames are
+// fixed at 20 ms, so a missing or resetting capture clock still advances by
+// audioFrameStep rather than stalling or running backwards.
+type audioRtpTimeline struct {
+	lastCaptureUS uint64
+	lastTimestamp uint32
+}
+
+func (t *audioRtpTimeline) next(captureUS uint64) uint32 {
+	step := uint32(audioFrameStep)
+	if captureUS > 0 && t.lastCaptureUS > 0 && captureUS > t.lastCaptureUS {
+		delta := (captureUS - t.lastCaptureUS) * uint64(audioSampleRate) / 1_000_000
 		if delta > 0 {
 			step = uint32(delta)
 		}
@@ -1990,7 +2157,15 @@ func (s *Session) handleClipboardMessage(raw []byte) {
 	if err := json.Unmarshal(raw, &request); err != nil || request.ID == "" {
 		return
 	}
+	if !s.canUseClipboard() {
+		s.sendClipboardJSON(clipboardResponse{Type: request.Type + "Result", ID: request.ID, Error: "viewer does not hold input control"})
+		return
+	}
 	go func() {
+		if !s.canUseClipboard() {
+			s.sendClipboardJSON(clipboardResponse{Type: request.Type + "Result", ID: request.ID, Error: "viewer does not hold input control"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		defer cancel()
 		opts := engine.Options{Port: s.srv.opts.EnginePort, Token: s.srv.opts.token()}
@@ -2014,6 +2189,12 @@ func (s *Session) handleClipboardMessage(raw []byte) {
 		}
 		s.sendClipboardJSON(response)
 	}()
+}
+
+func (s *Session) canUseClipboard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.readOnly && s.wantInput && s.remoteClaimed
 }
 
 func (s *Session) sendClipboardJSON(value clipboardResponse) {
@@ -2083,6 +2264,7 @@ func (s *Session) streamLoop() {
 			TakeInput: wantInput,
 			Clipboard: true,
 			Codec:     s.srv.streamCodec(s.codec),
+			Audio:     s.audio != nil,
 		}
 		if !wantInput {
 			// A spectator grant keeps the picture flowing while the WebSocket viewer still
@@ -2107,6 +2289,7 @@ func (s *Session) streamLoop() {
 				Token: s.srv.opts.token(),
 				View:  true,
 				Codec: opts.Codec,
+				Audio: opts.Audio,
 			})
 			if err == nil && time.Since(lastLogged) > 3*time.Second {
 				s.srv.opts.Log.Debug("streaming view-only over WebRTC", "session", s.id)
@@ -2156,10 +2339,10 @@ func (s *Session) streamLoop() {
 // pump forwards engine messages until the stream ends.
 func (s *Session) pump(conn engineStream) error {
 	payloader := s.codec.payloader()
-	var frames, events int
+	var frames, events, audioEvents int
 	s.srv.opts.Log.Info("rtc stream open", "session", s.id)
 	defer func() {
-		s.srv.opts.Log.Info("rtc stream closed", "session", s.id, "frames", frames, "events", events)
+		s.srv.opts.Log.Info("rtc stream closed", "session", s.id, "frames", frames, "events", events, "audio", audioEvents)
 	}()
 	for {
 		message, err := conn.Read(s.ctx)
@@ -2195,6 +2378,7 @@ func (s *Session) pump(conn engineStream) error {
 				if err := s.video.WriteRTP(packet); err != nil {
 					return fmt.Errorf("write rtp: %w", err)
 				}
+				s.sentPayloadBytes.Add(uint64(len(payload)))
 			}
 			s.recordFrameTiming(video.CaptureUS, receivedAt, time.Since(receivedAt))
 			frames++
@@ -2209,7 +2393,36 @@ func (s *Session) pump(conn engineStream) error {
 			if err != nil {
 				return err
 			}
-		case nsli.TypeCursor, nsli.TypeClipboard:
+		case nsli.TypeAudio:
+			audio, err := nsli.ParseAudio(message.Flags, message.Payload)
+			if err != nil || len(audio.Data) == 0 {
+				continue
+			}
+			// The bridge only negotiates Opus: PCM (flags bit 0) has no WebRTC
+			// payload mapping here and would need a transcoder.
+			if audio.PCM || s.audio == nil {
+				continue
+			}
+			s.touch()
+			timestamp := s.audioTimeline.next(audio.TimestampUS)
+			if err := s.audio.WriteRTP(&rtp.Packet{
+				Header: rtp.Header{
+					Version:        2,
+					PayloadType:    s.audioPayloadType,
+					SequenceNumber: s.audioSequencer.NextSequenceNumber(),
+					Timestamp:      timestamp,
+					SSRC:           s.audioSSRC,
+					Marker:         true,
+				},
+				Payload: audio.Data,
+			}); err != nil {
+				return fmt.Errorf("write audio rtp: %w", err)
+			}
+			if audioEvents == 0 || audioEvents%250 == 0 {
+				s.srv.opts.Log.Debug("rtc audio", "session", s.id, "count", audioEvents+1, "bytes", len(audio.Data), "pt", s.audioPayloadType)
+			}
+			audioEvents++
+		case nsli.TypeCursor, nsli.TypeClipboard, nsli.TypeAudioState:
 			events++
 			s.sendEvent(message)
 			if message.Type == nsli.TypeClipboard {

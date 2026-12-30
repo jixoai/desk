@@ -89,3 +89,23 @@ func TestParseCursorValidatesSize(t *testing.T) {
 		t.Fatalf("truncated cursor err = %v", err)
 	}
 }
+
+func TestParseAudio(t *testing.T) {
+	payload := make([]byte, 8+3)
+	binary.BigEndian.PutUint64(payload[0:8], 123456)
+	copy(payload[8:], []byte{0xaa, 0xbb, 0xcc})
+	audio, err := ParseAudio(0, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audio.TimestampUS != 123456 || audio.PCM || len(audio.Data) != 3 {
+		t.Fatalf("audio = %+v", audio)
+	}
+	pcm, err := ParseAudio(FlagPCM, payload)
+	if err != nil || !pcm.PCM {
+		t.Fatalf("pcm flags: audio=%+v err=%v", pcm, err)
+	}
+	if _, err := ParseAudio(0, payload[:7]); err != ErrShort {
+		t.Fatalf("short audio err = %v", err)
+	}
+}
