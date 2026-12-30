@@ -2,7 +2,7 @@
 
 ## Purpose
 
-RTC viewer 的基本控制、诊断、只读会话模式与 Opus 桌面音频行为。
+RTC viewer 的基本控制、连接诊断、只读会话模式、engine 查询降级与 Opus 桌面音频转发，以及服务安装环境持久化。
 
 ## Requirements
 
