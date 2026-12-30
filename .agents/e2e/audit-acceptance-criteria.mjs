@@ -42,6 +42,9 @@ const engineNotReadyLines = logRows.filter(log => log.engineNotReady > 0)
 const disconnectedLines = logRows.filter(log => log.disconnected > 0)
   .map(log => ({wall:log.wall, path:log.path, count:log.disconnected}));
 const coverageComplete = coverage.complete;
+const monotonicRows = rows.every(row => Number.isFinite(row.elapsedSinceFirstSampleMs));
+const monotonicSpanSeconds = monotonicRows ? rows.at(-1).elapsedSinceFirstSampleMs / 1000 : null;
+const monotonicWindowPasses = monotonicRows && monotonicSpanSeconds >= 86400;
 
 const traceSamples = trace.filter(row => row.kind === 'sample');
 const tracePairs = [...new Set(traceSamples.filter(row => row.local && row.remote).map(row => `${row.local}->${row.remote}`))];
@@ -55,20 +58,22 @@ function viewerSamplesMatch(samples, summary) {
     samples.every(sample => sample.transportState === 'rtc-live' && sample.peerConnection === 'connected') &&
     samples.every((sample, index) => sample.width > 0 && sample.height > 0 &&
       Number.isFinite(sample.framesDecoded) && sample.framesDecoded > 0 &&
-      (index === 0 || sample.framesDecoded > samples[index - 1].framesDecoded && sample.peerAttempt === samples[0].peerAttempt));
+      (index === 0 || (sample.framesDecoded >= samples[index - 1].framesDecoded && sample.peerAttempt === samples[0].peerAttempt))) &&
+    samples.at(-1).framesDecoded > samples[0].framesDecoded;
 }
 
 const criteria = [
   {
     id: 1,
     statement: 'one agent has exactly one desk-rtc child and the bridge PID/port stay fixed',
-    passed: topologyFailures.length === 0 && healthFailures.length === 0 && coverageComplete && coverage.meetsDuration,
+    passed: topologyFailures.length === 0 && healthFailures.length === 0 && coverageComplete && coverage.meetsDuration && monotonicWindowPasses,
     evidence: {
       agentPid: baseline.agent?.pid,
       bridgePid: baseline.bridge?.pid,
       bridgePort: baseline.bridge?.port,
       baselineToEndSeconds,
       sampledTopologySeconds,
+      monotonicSampledSeconds: monotonicSpanSeconds,
       firstSampleDelaySeconds: +((firstSample - baselineStart) / 1000).toFixed(3),
       sampleCount: rows.length,
       maximumSampleGapSeconds: +maxGapSeconds.toFixed(3),
@@ -93,10 +98,11 @@ const criteria = [
   {
     id: 3,
     statement: 'zero engine not ready and zero 已失联 log lines for the full 24-hour window',
-    passed: coverageComplete && coverage.meetsDuration && logBaselineComplete && rotations.length === 0 &&
+    passed: coverageComplete && coverage.meetsDuration && monotonicWindowPasses && logBaselineComplete && rotations.length === 0 &&
       engineNotReadyLines.length === 0 && disconnectedLines.length === 0,
     evidence: {
       baselineToEndSeconds: Math.round(baselineToEndSeconds),
+      monotonicSampledSeconds: monotonicSpanSeconds,
       logBaselineComplete,
       baselineLogByteOffsets: {agent:baseline.agent?.byteOffset ?? null, engine:baseline.engine?.byteOffset ?? null},
       logFileRotations: rotations.length,

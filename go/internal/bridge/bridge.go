@@ -205,11 +205,12 @@ type Server struct {
 	// codecsMu guards the advertised codec cache, which mirrors the engine's hardware
 	// lanes. It is refreshed lazily so an engine restart (or a new lane) is picked up
 	// without restarting the bridge.
-	codecsMu   sync.Mutex
-	codecs     []videoCodec
-	codecsAt   time.Time
-	codecsOnce bool
-	codecQuery bool
+	codecsMu    sync.Mutex
+	codecs      []videoCodec
+	codecsAt    time.Time
+	codecsOnce  bool
+	codecQuery  bool
+	audioOutput bool
 
 	// laneMu guards the per-lane frame counters used to answer "is this encoder actually
 	// working right now". A cumulative counter never goes back to zero, so the only honest
@@ -662,8 +663,10 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	// Audio is optional: a viewer that does not offer Opus (or a browser whose
 	// audio codec is disabled) still gets the picture and control channels.
+	// The engine must also report desktop audio output; advertising a track on a
+	// host with audio disabled would leave the viewer waiting on silence.
 	var audioTrack *webrtc.TrackLocalStaticRTP
-	if offerHasOpus(offer) {
+	if offerHasOpus(offer) && s.audioAvailable() {
 		audioTrack, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 			MimeType:    webrtc.MimeTypeOpus,
 			ClockRate:   audioSampleRate,
@@ -971,10 +974,20 @@ func (s *Server) advertisedCodecs() []videoCodec {
 	// Single-codec engines are configured with --encoder and emit that codec on
 	// the default /stream endpoint. Only lane-aware engines route by query.
 	s.codecQuery = len(capabilities.Lanes) > 0
+	s.audioOutput = capabilities.AudioOutput()
 	s.codecs = codecs
 	s.codecsAt = time.Now()
 	s.codecsOnce = true
 	return codecs
+}
+
+// audioAvailable reports whether the engine advertised desktop audio output in
+// the same capability snapshot that drives codec selection.
+func (s *Server) audioAvailable() bool {
+	s.advertisedCodecs()
+	s.codecsMu.Lock()
+	defer s.codecsMu.Unlock()
+	return s.audioOutput
 }
 
 // forcedSet indexes the explicitly forced codecs.

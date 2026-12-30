@@ -1,6 +1,6 @@
 {
   "checkedAt": "2026-12-20T04:17:33.591766+00:00",
-  "state": "running",
+  "state": "abandoned",
   "passed": false,
   "scope": "one installed desk agent, one bridge, engine process health, logs and reported hardware encoder continuity; 4K20 H264",
   "requestedDurationSeconds": 86400,
@@ -28,7 +28,8 @@
   "limitations": [
     "This file is a start snapshot, not the final 24-hour result.",
     "The first real production samples are H.264 at 20fps, not 4K60 or HEVC.",
-    "Topology and logs alone do not establish 24-hour public video delivery."
+    "Topology and logs alone do not establish 24-hour public video delivery.",
+    "State changed from running to abandoned on 2026-12-31 because the watcher did not produce a complete verified 24h window."
   ],
   "lastObserved": {
     "sampledSeconds": 184.121,
@@ -48,5 +49,6 @@
     "sampleCount": 495,
     "passed": false,
     "reason": "Stopped before 24 hours to replace the pre-PR package with an exact build of PR #39 commit b942e33. Windows are not combined."
-  }
+  },
+  "notes": "Historical start snapshot from 2026-12-20; the soak was not completed/verified. Kept for traceability only."
 }

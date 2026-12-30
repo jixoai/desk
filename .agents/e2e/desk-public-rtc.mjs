@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 
 const [viewerLinkPath, artifactPrefix] = process.argv.slice(2);
+const packageSha256 = process.env.DESK_PACKAGE_TARBALL
+  ? createHash('sha256').update(readFileSync(process.env.DESK_PACKAGE_TARBALL)).digest('hex')
+  : null;
 assert.ok(viewerLinkPath && artifactPrefix && process.env.CHROME_BIN,
   'CHROME_BIN=<chrome> node desk-public-rtc.mjs <viewer-link-file> <artifact-prefix>');
 const viewerLink = (await readFile(viewerLinkPath, 'utf8')).trim();
@@ -70,7 +75,7 @@ try {
   }
 
   const last = snapshots.at(-1);
-  result = { startedAt, endedAt: new Date().toISOString(), authRedirectPath,
+  result = { packageSha256, startedAt, endedAt: new Date().toISOString(), authRedirectPath,
     viewerOrigin: new URL(page.url()).origin, userAgent: await page.evaluate(() => navigator.userAgent),
     snapshots, samplingError, pageErrors, failedRequests };
   try {

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Standard WebDriver harness for Safari and Windows Chrome. The link file is private.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -16,7 +18,11 @@ if (browserName === 'chrome') {
   capabilities['goog:chromeOptions'] = { args: ['--disable-accelerated-video-decode'] };
 }
 let id;
-const result = { startedAt: new Date().toISOString(), browserName, requestedCapabilities: capabilities,
+
+const packageSha256 = process.env.DESK_PACKAGE_TARBALL
+  ? createHash('sha256').update(readFileSync(process.env.DESK_PACKAGE_TARBALL)).digest('hex')
+  : null;
+const result = { packageSha256, startedAt: new Date().toISOString(), browserName, requestedCapabilities: capabilities,
   connectivityPassed: false, mediaStabilityPassed: false, success: false };
 async function request(path, body) {
   const response = await fetch(origin + path, { method: body === undefined ? 'GET' : 'POST',

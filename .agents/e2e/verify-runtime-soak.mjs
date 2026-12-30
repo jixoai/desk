@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import { windowCoverage } from './runtime-window-utils.mjs';
+const coverageDurationSeconds = ms => ms / 1000;
 
 const [watchPath, baselinePath] = process.argv.slice(2);
 assert.ok(watchPath && baselinePath, 'usage: node verify-runtime-soak.mjs WATCH.jsonl BASELINE.json');
@@ -50,6 +51,17 @@ for (let i = 0; i < rows.length; i++) {
   }
 }
 const latest = rows.at(-1);
+// Wall clock can jump (NTP/manual clock, sleep). The watcher's monotonic
+// elapsedSinceFirstSampleMs is the only proof that the sample window really
+// spans 24 hours, so when it is present it must agree with wall coverage.
+const monotonic = rows.every(row => Number.isFinite(row.elapsedSinceFirstSampleMs));
+const monotonicSpanSeconds = monotonic ? rows.at(-1).elapsedSinceFirstSampleMs / 1000 : null;
+const monotonicMeetsWindow = monotonic && monotonicSpanSeconds >= coverageDurationSeconds(86400);
+if (!monotonic) problems.push('missing monotonic elapsedSinceFirstSampleMs samples');
+const hardwareContinuity = baseline.engine.hardware === true && rows.every(row =>
+  row.engine.capabilities?.hardware_encoder === true && row.engine.capabilities?.encoder === baseline.engine.encoder &&
+  row.engine.capabilities?.encoder_state === 'hardware_active');
+if (!hardwareContinuity) problems.push('hardware encoding continuity not satisfied');
 const result = {
   package: expected,
   baselineStartedAt: baseline.startedAt,
@@ -57,6 +69,7 @@ const result = {
   watchEndedAt: latest.wall,
   baselineToEndSeconds: coverage.baselineSeconds,
   contiguousSamplingSeconds: coverage.sampledSeconds,
+  monotonicSampledSeconds: monotonicSpanSeconds,
   sampleCount: rows.length,
   maximumSampleGapSeconds: Math.max(...gaps)/1000,
   agentPid: baseline.agent.pid,
@@ -70,16 +83,14 @@ const result = {
   topologyFailureCount: topologyFailures.length,
   topologyFailures: topologyFailures.slice(0,50),
   legacyAgentRtcRowsWithoutGlobalChildEnumeration: legacyAgentRtcRows,
-  hardwareEncodingContinuityPassed: baseline.engine.hardware === true && rows.every(row =>
-    row.engine.capabilities?.hardware_encoder === true && row.engine.capabilities?.encoder === baseline.engine.encoder &&
-    row.engine.capabilities?.encoder_state === 'hardware_active'),
+  hardwareEncodingContinuityPassed: hardwareContinuity,
   engineNotReadyLines: errorLines.engineNotReady,
   disconnectedLines: errorLines.disconnected,
   logRotations: rows.filter(row=>row.logs.some(log=>log.rotated||log.missing)).length,
-  meets24HourWindow: coverage.meetsDuration,
+  meets24HourWindow: coverage.meetsDuration && monotonicMeetsWindow,
   firstSampleDelaySeconds: firstSampleDelay/1000,
   sampleCoverageComplete: coverage.complete,
-  passed: problems.length===0 && errorLines.engineNotReady.length===0 && errorLines.disconnected.length===0 && coverage.meetsDuration && coverage.complete,
+  passed: problems.length===0 && errorLines.engineNotReady.length===0 && errorLines.disconnected.length===0 && coverage.meetsDuration && monotonicMeetsWindow && coverage.complete,
 };
 console.log(JSON.stringify(result,null,2));
 if(!result.passed)process.exitCode=1;

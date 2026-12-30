@@ -80,3 +80,59 @@ test('acceptance requires matching package evidence and uninterrupted decoded-fr
   assert.equal(run([sample, { kind: 'event', event: 'connection_lost' }, next]), false);
   assert.equal(run([sample, next], 'b'.repeat(64)), false);
 });
+
+test('soak verdict requires monotonic coverage and rejects a wall-clock jump', t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'desk-soak-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const paths = ['watch.jsonl', 'soak-baseline.json'].map(name => join(dir, name));
+  const first = Date.parse(baseline) + 1000;
+  const rows = [];
+  const total = 86_400_000;
+  for (let elapsed = 0; elapsed < total; elapsed += 25_000) {
+    rows.push({ wall: new Date(first + elapsed).toISOString(), elapsedSinceFirstSampleMs: elapsed,
+      parent: 1, health: true, agentRtcChildren: [{ pid: 2 }], children: [{ pid: 2, port: 1234 }],
+      engine: { pid: 3, port: 5678, state: 'ready', capabilities: { hardware_encoder: true, encoder: 'vt', encoder_state: 'hardware_active' } },
+      logs: [{ path: 'agent.log', engineNotReady: 0, disconnected: 0 }, { path: 'engine.log', engineNotReady: 0, disconnected: 0 }] });
+  }
+  rows.push({ wall: new Date(first + total).toISOString(), elapsedSinceFirstSampleMs: total,
+    parent: 1, health: true, agentRtcChildren: [{ pid: 2 }], children: [{ pid: 2, port: 1234 }],
+    engine: { pid: 3, port: 5678, state: 'ready', capabilities: { hardware_encoder: true, encoder: 'vt', encoder_state: 'hardware_active' } },
+    logs: [{ path: 'agent.log', engineNotReady: 0, disconnected: 0 }, { path: 'engine.log', engineNotReady: 0, disconnected: 0 }] });
+  const baselinePath = join(dir, 'soak-baseline.json');
+  fs.writeFileSync(baselinePath, JSON.stringify({ startedAt: baseline, package: { sha256: 'a'.repeat(64) },
+    agent: { pid: 1, path: 'agent.log' }, bridge: { pid: 2, port: 1234 },
+    engine: { pid: 3, port: 5678, state: 'ready', hardware: true, encoder: 'vt', path: 'engine.log' } }));
+  const run = rowsToWrite => {
+    fs.writeFileSync(paths[0], rowsToWrite.map(row => JSON.stringify(row)).join('\n'));
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../../.agents/e2e/verify-runtime-soak.mjs', import.meta.url)), paths[0], baselinePath], { encoding: 'utf8' });
+    return JSON.parse(result.stdout);
+  };
+  const ok = run(rows);
+  assert.equal(ok.passed, true, JSON.stringify(ok.issues));
+  assert.equal(ok.monotonicSampledSeconds, 86400);
+  // Wall clock jumped ahead, but monotonic elapsed did not: must fail.
+  const jumped = rows.map((row, index) => index === rows.length - 1 ? { ...row, elapsedSinceFirstSampleMs: 60_000 } : row);
+  const rejected = run(jumped);
+  assert.equal(rejected.passed, false);
+  assert.equal(rejected.meets24HourWindow, false);
+  // Static desktop (no decoded frame growth) is allowed in the viewer gate.
+  const traceSample = { kind: 'sample', transportState: 'rtc-live', peerConnection: 'connected', width: 3840, height: 2160,
+    local: 'host', remote: 'relay', framesDecoded: 42, peerAttempt: 1 };
+  const auditPaths = ['watch', 'baseline', 'summary', 'trace'].map(name => join(dir, name));
+  fs.writeFileSync(auditPaths[0], samples(10000).map(row => JSON.stringify({ ...row, parent: 1, health: true,
+    agentRtcChildren: [{ pid: 2 }], children: [{ pid: 2, port: 1234 }], engineBridges: [{ pid: 2, ppid: 1 }],
+    engine: { pid: 3, port: 5678, state: 'ready' }, logs: [{ path: 'agent.log' }, { path: 'engine.log' }],
+    elapsedSinceFirstSampleMs: 1000 })).join('\n'));
+  fs.writeFileSync(auditPaths[1], JSON.stringify({ startedAt: baseline, package: { sha256: 'a'.repeat(64) },
+    agent: { pid: 1, path: 'agent.log' }, bridge: { pid: 2, port: 1234 },
+    engine: { pid: 3, port: 5678, state: 'ready', path: 'engine.log' } }));
+  fs.writeFileSync(auditPaths[2], JSON.stringify({ packageSha256: 'a'.repeat(64), samples: 2, liveSamples: 2, connectedSamples: 2 }));
+  fs.writeFileSync(auditPaths[3], [{ kind: 'meta', summary: { pairs: ['host->relay'] } },
+    { ...traceSample, framesDecoded: 10 }, { ...traceSample, framesDecoded: 10 }].map(JSON.stringify).join('\n'));
+  const audit = spawnSync(process.execPath, [fileURLToPath(new URL('../../../.agents/e2e/audit-acceptance-criteria.mjs', import.meta.url)), ...auditPaths], { encoding: 'utf8' });
+  const auditResult = JSON.parse(audit.stdout);
+  // The run above has no growth (static desktop) so the viewer criterion still fails;
+  // it must not fail merely because framesDecoded is equal between samples.
+  assert.equal(auditResult.criteria.find(criterion => criterion.id === 2).passed, false);
+  assert.equal(audit.stderr.includes('framesDecoded'), false);
+});

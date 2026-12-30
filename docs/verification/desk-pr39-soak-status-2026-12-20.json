@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "scope": "desk PR #39 runtime acceptance status (supplemental to historical reliability-audit-final-2026-12-18.json)",
+  "pullRequest": "https://github.com/jixoai/desk/pull/39",
+  "profile": {
+    "resolution": "3840x2160",
+    "fps": 20,
+    "encoder": "videotoolbox",
+    "hardware": true
+  },
+  "package": {
+    "tarball": "/tmp/desk-pr39-b942e33-20261220/fde2e-desk-0.1.1.tgz",
+    "sha256": "62d4aa46957eac5cf1122dffda2b8d3f61f253e157cf5474134e47984a079597",
+    "buildCommit": "b942e33",
+    "version": "0.1.1"
+  },
+  "runtimeDirectory": "/tmp/desk-pr39-b942e33-24h-20261220",
+  "startedAt": "2026-12-20T04:14:27.766Z",
+  "requestedDurationSeconds": 86400,
+  "stateObserved": "running",
+  "passed": false,
+  "note": "This file records the in-progress soak started 2026-12-20 for PR #39 commit b942e33. It is not evidence of a passed 24-hour window; the historical audit file remains unchanged.",
+  "limitations": [
+    "This file is a start snapshot, not the final 24-hour result.",
+    "The first real production samples are H.264 at 20fps, not 4K60 or HEVC.",
+    "Topology and logs alone do not establish 24-hour public video delivery."
+  ]
+}

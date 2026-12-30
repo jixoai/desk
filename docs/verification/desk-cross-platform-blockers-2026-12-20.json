@@ -11,7 +11,7 @@
   },
   "windows": {
     "configuredRexHost": "BFS-windows",
-    "configuredEndpoint": "ssh://kingsword09@192.168.31.142",
+    "configuredEndpoint": "ssh://<redacted>@<private-host>",
     "connectionPassed": false,
     "error": "SSH authentication refused",
     "userReportsAlternativeRexConnection": true,

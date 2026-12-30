@@ -86,8 +86,9 @@ mv -f "$TMP" "$PREFIX/bin/desk"
 "$PREFIX/bin/desk" version
 
 if ! PATH="$NODE_BIN:$PATH" command -v screen-relay >/dev/null 2>&1; then
-  echo "==> 安装 screen-relay（串流 CLI，装进 $(dirname "$NODE_BIN")/bin）"
-  "$NODE_BIN/npm" install -g --prefix "$(dirname "$NODE_BIN")" screen-relay@latest >/dev/null 2>&1 || true
+  SR_PREFIX="$(dirname "$NODE_BIN")"
+  echo "==> 安装 screen-relay（串流 CLI，装进 $SR_PREFIX/bin）"
+  "$NODE_BIN/npm" install -g --prefix "$SR_PREFIX" screen-relay@latest >/dev/null 2>&1 || true
 fi
 
 if SR="$(PATH="$NODE_BIN:$PATH" command -v screen-relay 2>/dev/null)"; then
@@ -96,9 +97,10 @@ if SR="$(PATH="$NODE_BIN:$PATH" command -v screen-relay 2>/dev/null)"; then
   case "$SR_VERSION" in
     0.0.*|0.1.*)
       echo "警告：$SR_VERSION 可能没有 macOS VideoToolbox 硬件编码，请升级 screen-relay。" >&2
-      echo "      升级：\"$NODE_BIN/npm\" install -g --prefix \"$(dirname "$NODE_BIN")\" screen-relay@latest" >&2 ;;
+      echo "      升级：$NODE_BIN/npm install -g --prefix $(dirname "$NODE_BIN") screen-relay@latest" >&2 ;;
   esac
-  case "$(cd "$(dirname "$SR")" && pwd):" in
+  SR_DIR="$(cd "$(dirname "$SR")" && pwd)"
+  case "$SR_DIR:" in
     "$NODE_BIN":*) ;;
     *) echo "警告：screen-relay 不在 $NODE_BIN；GUI 启动时可能找不到它。" >&2
        echo "      请将 screen-relay 安装到该 Node prefix，或设置 SCREEN_RELAY_BIN。" >&2 ;;
@@ -106,7 +108,7 @@ if SR="$(PATH="$NODE_BIN:$PATH" command -v screen-relay 2>/dev/null)"; then
   echo "首次串流前需准备本机引擎：screen-relay install --backend macos"
 else
   echo "警告：未找到 screen-relay；desk 的屏幕串流依赖它。" >&2
-  echo "      安装：\"$NODE_BIN/npm\" install -g --prefix \"$(dirname "$NODE_BIN")\" screen-relay@latest" >&2
+  echo "      安装：$NODE_BIN/npm install -g --prefix $(dirname "$NODE_BIN") screen-relay@latest" >&2
   echo "      或设置 SCREEN_RELAY_BIN 指向已有 CLI。" >&2
 fi
 

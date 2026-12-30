@@ -41,7 +41,7 @@ func TestOfferHasOpusAndNegotiatesAudioPayloadType(t *testing.T) {
 // track; the answer must carry the Opus media section the browser decodes.
 func TestOfferWithOpusNegotiatesAudioTrack(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}]}`)
+		_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}],"audio":true,"audio_info":{"output":true}}`)
 	}))
 	defer upstream.Close()
 
@@ -111,7 +111,7 @@ func TestOfferWithOpusNegotiatesAudioTrack(t *testing.T) {
 // A browser that does not offer Opus still gets video and control channels.
 func TestOfferWithoutOpusStaysVideoOnly(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}]}`)
+		_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}],"audio":true,"audio_info":{"output":true}}`)
 	}))
 	defer upstream.Close()
 
@@ -334,7 +334,7 @@ func TestAudioFlowsFromEngineToViewerOverRTC(t *testing.T) {
 	fakeEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/capabilities":
-			_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}]}`)
+			_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}],"audio":true,"audio_info":{"output":true}}`)
 		case "/stream":
 			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"nsl1"}})
 			if err != nil {
@@ -470,5 +470,68 @@ func TestAudioFlowsFromEngineToViewerOverRTC(t *testing.T) {
 	}
 	if first.PayloadType != uint8(track.Codec().PayloadType) || len(first.Payload) != 3 || first.Payload[0] != 0xf8 {
 		t.Fatalf("first audio packet = %+v payload=%x", first, first.Payload)
+	}
+}
+
+// An engine that reports audio disabled must not advertise an audio track: the
+// viewer would show a live track that never produces packets.
+func TestOfferWithOpusStaysVideoOnlyWhenEngineHasNoAudio(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"lanes":[{"codec":"h264","hardware":true}],"audio":false,"audio_info":{"output":false}}`)
+	}))
+	defer upstream.Close()
+
+	server := New(Options{
+		EnginePort: enginePortFromURL(t, upstream.URL),
+		StateDir:   t.TempDir(),
+		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	handler := server.Handler()
+
+	viewer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if _, err := viewer.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := viewer.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := viewer.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(viewer)
+	if err := viewer.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gathered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("viewer ICE gathering did not finish")
+	}
+	request := httptest.NewRequest(http.MethodPost, "/offer?codec=h264&view=watch", strings.NewReader(viewer.LocalDescription().SDP))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("offer = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	// Pion mirrors the offered audio m-section, but without AddTrack there is
+	// no msid/ssrc and no bindable audio track: the viewer never sees a track.
+	if strings.Contains(recorder.Body.String(), "a=msid:desk audio") {
+		t.Fatalf("engine without audio still advertised an audio track:\n%s", recorder.Body.String())
+	}
+	sessionID := recorder.Header().Get("X-Desk-RTC-Session")
+	server.mu.Lock()
+	session := server.sessions[sessionID]
+	server.mu.Unlock()
+	if session == nil || session.audio != nil {
+		t.Fatal("session attached audio even though the engine reported no audio output")
 	}
 }
