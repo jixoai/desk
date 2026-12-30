@@ -233,8 +233,11 @@ codesign -d -r- "/Applications/fde2e desk.app" 2>&1 | tail -1
 - **已覆盖**：本机 nsh 0.10.0 在临时副本（去掉 Rust 依赖 + stub native）上跑通
   `nsh check` / `nsh test` 3/3 / `nsh build`；CI macOS `native` job 用 0.10.1 跑
   `nsh check/test/build` 与 `install-app.sh --package-only`。
-- **未覆盖**：macOS 实机的标题栏/透明材质、TCC 提示、托盘、coach 浮窗与前后截图；
-  合并前需在 macOS 实机上补跑并记录证据。
+- **2026-12-31 实机走查通过**：Apple M1 / macOS 27.2.1 / nsh 0.10.1；主窗口服务页、
+  授权页、coach 浮窗（浮于系统设置之上、不抢焦点）与托盘状态项均实机通过；
+  Developer ID（kai liao `5ZB5F9Q2M9`）`--timestamp` 重签、公证 `Accepted`、staple 与
+  `spctl`（accepted / Notarized Developer ID）全部通过。前后截图与证据见
+  `docs/verification/desk-native-ui-solid-glass-2026-12-31/`。
 
 ### 必须保留的能力声明
 

@@ -50,9 +50,9 @@
       "result": "Timestamp=Dec 31, 2026 at 03:56:02; DR = identifier + Developer ID OU; satisfies Designated Requirement"
     },
     {
-      "command": "xcrun notarytool submit /tmp/pr32-notary.zip --wait --key AuthKey_6PGBJLNUDS.p8 --key-id 6PGBJLNUDS --issuer 5ece9db8-8276-4928-a908-9894ab4e2488",
+      "command": "xcrun notarytool submit /tmp/pr32-notary.zip --wait --keychain-profile <notary-profile>",
       "exit": 0,
-      "result": "status Accepted (submission e6c9b79f-e81c-4f66-97e8-652d9bdf3ebf)"
+      "result": "status Accepted (submission id recorded in Apple notary history)"
     },
     {
       "command": "xcrun stapler staple/validate \"fde2e desk.app\"",
