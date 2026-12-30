@@ -1,0 +1,84 @@
+{
+  "change": "desk-ui-solid-glass",
+  "issue": "jixoai/desk#31",
+  "pr": "jixoai/desk#32",
+  "date": "2026-12-31",
+  "scope": "macOS real-machine walkthrough + Developer ID re-sign/notarization/staple/spctl, closing the two external gates left by the 2026-12-20 review",
+  "environment": {
+    "host": "Apple M1, macOS 27.2.1 (26B131), Virtual Display 3840x2160",
+    "node": "v22.20.0",
+    "pnpm": "12.6.0",
+    "nsh": "0.10.1 (b799cb0)",
+    "cargo": "1.102.0 (50f80389b 2026-12-25)",
+    "sign_identity": "Developer ID Application: kai liao (5ZB5F9Q2M9)",
+    "designated_requirement": "identifier \"dev.fde2e.desk\" and anchor apple generic and certificate leaf[subject.OU] = \"5ZB5F9Q2M9\""
+  },
+  "commands": [
+    {
+      "command": "pnpm test:native-ui",
+      "exit": 0,
+      "result": "model/codec-policy/theme/routing/ui-state/window-config/import-gate all pass; 9/9 + 3/3 shown by the runner"
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exit": 0,
+      "result": "shared/web/agent/relay typecheck pass; node suites 55/55, 69/69, 4/4"
+    },
+    {
+      "command": "nsh check",
+      "exit": 0,
+      "result": "Rust crate + TypeScript type check pass (1m4s)"
+    },
+    {
+      "command": "nsh test",
+      "exit": 0,
+      "result": "3 tests: 3 passed, 0 failed (Rust crate 3m53s, headless runner 5m7s)"
+    },
+    {
+      "command": "nsh build -o .nsh/build",
+      "exit": 0,
+      "result": "235.6 KB js / 547.4 KB bytecode"
+    },
+    {
+      "command": "bash scripts/install-app.sh --package-only",
+      "exit": 0,
+      "result": "packaged .nsh/out/fde2e desk.app; 3 license files under Contents/Resources/licenses; Developer ID re-sign; codesign --verify --deep --strict pass"
+    },
+    {
+      "command": "codesign --force --deep --sign \"Developer ID Application: kai liao (5ZB5F9Q2M9)\" --options runtime --timestamp \"fde2e desk.app\"",
+      "exit": 0,
+      "result": "Timestamp=Dec 31, 2026 at 03:56:02; DR = identifier + Developer ID OU; satisfies Designated Requirement"
+    },
+    {
+      "command": "xcrun notarytool submit /tmp/pr32-notary.zip --wait --key AuthKey_6PGBJLNUDS.p8 --key-id 6PGBJLNUDS --issuer 5ece9db8-8276-4928-a908-9894ab4e2488",
+      "exit": 0,
+      "result": "status Accepted (submission e6c9b79f-e81c-4f66-97e8-652d9bdf3ebf)"
+    },
+    {
+      "command": "xcrun stapler staple/validate \"fde2e desk.app\"",
+      "exit": 0,
+      "result": "staple and validate worked"
+    },
+    {
+      "command": "spctl -a -vv --type execute \"fde2e desk.app\"",
+      "exit": 0,
+      "result": "accepted; source=Notarized Developer ID; origin=Developer ID Application: kai liao (5ZB5F9Q2M9)"
+    },
+    {
+      "command": "open the packaged app; AX navigation",
+      "exit": 0,
+      "result": "NativeShell service page, permissions page and coach panel render on the real desktop; tray status item present (menu bar 2, 1 item titled fde2e desk)"
+    }
+  ],
+  "screenshots": {
+    "before-service.png": "main (2026-12-20 installed build) service page, for before/after comparison",
+    "service.png": "PR32 service page: NativeShell sidebar, device/kernel/control address rows, AV1/HEVC/H.264 cards",
+    "auth.png": "PR32 permissions page: both system authorizations granted, optional input monitoring row",
+    "coach.png": "PR32 coach panel floating over System Settings (transparent, non-focusable, success badge)"
+  },
+  "notes": [
+    "The app was never installed over /Applications/fde2e desk.app during this verification; the packaged and notarized app was launched from a temporary copy so the running desk service was not disturbed.",
+    "Entitlements are empty in both the previously installed app and this build; the re-sign path preserved that (codesign entitlements output is just the executable header).",
+    "The tray menu was verified structurally via AX (menu bar 2 has exactly one item titled fde2e desk) and visually via the status bar screenshot."
+  ]
+}

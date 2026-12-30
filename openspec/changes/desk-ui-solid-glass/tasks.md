@@ -34,5 +34,6 @@
 - [x] 5.1 Node 测试：`model.test.mjs` 7/7、`codec-policy.test.mjs` 22/22、theme 4/4、routing 6/6、UI 映射 9/9、window config 3/3、import gate self-test PASS；本地 nsh 0.10.0 临时副本（去掉 Rust 依赖 + stub native）`nsh check`/`nsh test` 3/3/`nsh build` 通过，并借此修复 `shell.ts` lane predicate 的 `subscribers` 类型错误
 - [x] 5.2 `openspec validate desk-ui-solid-glass --strict` 通过
 - [x] 5.3 README 更新：SG 消费/pin/gate/主题/工具链限制/打包许可/macOS 实机待办
-- [ ] 5.4 合并前 macOS 实机走查：主窗口/托盘/TCC/coach 浮窗/页面路由/前后截图（CI `native` job 已覆盖 0.10.1 的 `nsh check`/`nsh test`/`nsh build`/`--package-only`，但 headless runner 无法覆盖真实桌面与 TCC 提示）；另需在签名机复核 Developer ID 重签/entitlements/DR/公证/staple/`spctl`（CI 仅 ad-hoc，不覆盖）
+- [x] 5.4 合并前 macOS 实机走查（2026-12-31，Apple M1 / macOS 27.2.1 / nsh 0.10.1）：主窗口服务页、授权页、coach 浮窗（浮于系统设置之上、不抢焦点）与托盘状态项均实机通过，前后截图见 `docs/verification/desk-native-ui-solid-glass-2026-12-31/`；Developer ID（kai liao 5ZB5F9Q2M9）带 `--timestamp` 重签、公证 `Accepted`（e6c9b79f-e81c-4f66-97e8-652d9bdf3ebf）、staple 与 `spctl`（accepted / Notarized Developer ID）全部通过
+- [x] 5.6 PR 复核结论与证据回写：历史 P1（macOS 实机截图）与 P2（签名机 Developer ID/公证/staple/spctl）已由上一条实机证据关闭；P3（复合赋值/自引用赋值的静态门禁边界）已在 `design.md` 的「精确边界」中如实收窄，不新增行为承诺
 - [x] 5.5 PR `jixoai/desk#32` 已打开（不合并）；branch `feat/desk-native-ui-solid-glass-wheat7`，worktree 干净
