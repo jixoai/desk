@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -25,13 +26,47 @@ type LaneCapabilities struct {
 	Subscribers *uint64 `json:"subscribers"`
 }
 
+// AudioCapabilities is the engine's desktop-audio advertisement.
+type AudioCapabilities struct {
+	Output bool `json:"output"`
+}
+
 // Capabilities is the subset of /capabilities the bridge needs to decide which
-// codecs it may offer.
+// codecs and media tracks it may offer.
 type Capabilities struct {
+	Codec           string             `json:"codec"`
 	Encoder         string             `json:"encoder"`
 	HardwareEncoder bool               `json:"hardware_encoder"`
 	EncoderState    string             `json:"encoder_state"`
 	Lanes           []LaneCapabilities `json:"lanes"`
+	Audio           bool               `json:"audio"`
+	AudioInfo       AudioCapabilities  `json:"audio_info"`
+}
+
+// AudioOutput reports whether the engine can deliver desktop audio output. It
+// accepts both the legacy boolean and the newer audio_info object.
+func (c Capabilities) AudioOutput() bool {
+	return c.Audio || c.AudioInfo.Output
+}
+
+// SingleCodec reports the actual stream codec for engines that expose one top-level
+// encoder instead of a lanes array. screen-relay 0.2.0 lets an explicit libav encoder
+// produce HEVC or AV1 while keeping the same NSL1 stream endpoint.
+func (c Capabilities) SingleCodec() string {
+	codec := strings.ToLower(strings.TrimSpace(c.Codec))
+	if codec == "h264" || codec == "hevc" || codec == "av1" {
+		return codec
+	}
+	encoder := strings.ToLower(strings.TrimSpace(c.Encoder))
+	switch {
+	case strings.HasPrefix(encoder, "hevc_"), strings.HasPrefix(encoder, "h265_"), encoder == "libx265":
+		return "hevc"
+	case strings.HasPrefix(encoder, "av1_"), strings.HasPrefix(encoder, "libsvtav1"),
+		strings.HasPrefix(encoder, "libaom-av1"), strings.HasPrefix(encoder, "librav1e"):
+		return "av1"
+	default:
+		return "h264"
+	}
 }
 
 // Metrics is the live flow-control telemetry exposed by the engine's /metrics endpoint.

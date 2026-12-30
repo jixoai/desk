@@ -15,6 +15,23 @@ import (
 	"github.com/jixoai/desk/go/internal/nsli"
 )
 
+func TestSingleCodecFromTopLevelEncoder(t *testing.T) {
+	for _, tc := range []struct{ codec, encoder, want string }{
+		{codec: "hevc", encoder: "videotoolbox", want: "hevc"},
+		{encoder: "hevc_videotoolbox", want: "hevc"},
+		{encoder: "h265_nvenc", want: "hevc"},
+		{encoder: "av1_nvenc", want: "av1"},
+		{encoder: "libsvtav1", want: "av1"},
+		{encoder: "x264", want: "h264"},
+		{encoder: "videotoolbox", want: "h264"},
+		{encoder: "", want: "h264"},
+	} {
+		if got := (Capabilities{Codec: tc.codec, Encoder: tc.encoder}).SingleCodec(); got != tc.want {
+			t.Errorf("SingleCodec(codec=%q, encoder=%q) = %q, want %q", tc.codec, tc.encoder, got, tc.want)
+		}
+	}
+}
+
 // The engine rejects any /stream target whose flags are not strictly ascending, so the
 // exact order of this string is part of the protocol, not a formatting preference.
 func TestStreamQueryKeepsEngineFlagOrder(t *testing.T) {
@@ -27,6 +44,8 @@ func TestStreamQueryKeepsEngineFlagOrder(t *testing.T) {
 		{"owner without codec", Options{TakeInput: true, Clipboard: true}, "take=1&clipboard=1"},
 		{"owner with codec", Options{TakeInput: true, Clipboard: true, Codec: "h264"}, "take=1&clipboard=1&codec=h264"},
 		{"spectator without clipboard", Options{View: true}, "view=1"},
+		{"audio sits between clipboard and codec", Options{TakeInput: true, Clipboard: true, Audio: true, Codec: "hevc"}, "take=1&clipboard=1&audio=1&codec=hevc"},
+		{"spectator audio keeps audio before codec", Options{View: true, Audio: true, Codec: "h264"}, "view=1&audio=1&codec=h264"},
 		{"nothing", Options{}, ""},
 	}
 	for _, test := range cases {

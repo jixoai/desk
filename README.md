@@ -65,7 +65,7 @@ SERVER=fde2e-cloud ./deploy/deploy.sh
 
 ### 3. 注册设备
 
-设备需要 Node.js ≥ 22，以及 screen-relay（engine）。
+设备需要 Node.js ≥ 22，以及 screen-relay（engine CLI）；Desk 不捆绑 screen-relay，可用 `SCREEN_RELAY_BIN` 指定。
 
 ```bash
 # engine：全局安装，或用 SCREEN_RELAY_BIN 指向已有可执行文件
@@ -116,7 +116,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `SCREEN_RELAY_BIN` | 空 | 显式指定 screen-relay 可执行文件；否则依次找本包依赖、`PATH` |
+| `SCREEN_RELAY_BIN` | 空 | 显式指定单独安装的 screen-relay CLI；否则依次通过 Node 依赖解析和 `PATH` 查找 |
 | `SCREEN_RELAY_AUDIO_OUTPUT` | `auto` | `auto` 保留桌面音频；`off` 禁用音频。Windows 无播放设备时 Desk 自动降级；设为 `auto` 可强制保留 |
 | `DEVICES_DEBUG` | 空 | 设为任意值时输出 debug 日志 |
 | `DESK_STUN_SERVERS` | `stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302` | 逗号分隔的 ICE/STUN 地址；设为空可禁用默认 STUN |

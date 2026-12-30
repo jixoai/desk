@@ -189,11 +189,35 @@ viewer 从 `/version` 读取被控端平台，用于跨平台主修饰键转换�
 ## 回退
 
 桥未启动、协商失败或 8 秒内没有解出首帧时，viewer 提供重试与「改用标准串流画面」，
-链接到 /（引擎自带 viewer）。当前 RTC viewer 只传视频与控制数据，暂不传系统音频；需要音频时可使用该标准 viewer。
+链接到 /（引擎自带 viewer）。
+
+## 只读模式边界
+
+viewer URL 的 `view=watch`/`readonly=1`/`#scope=watch` 会让该 PeerConnection 以只读模式建立，
+bridge 对它的 claim 返回 403，viewer 也会禁用快捷键与剪贴板。但这个参数由 viewer 页面自行携带，
+relay 签发的 ticket/cookie 只绑定设备、不绑定 scope；因此它是页面的会话模式，不是权限边界，
+持有 device cookie 的浏览器仍可去掉参数获取控制。需要强制只读链接时应在 relay ticket/cookie
+中绑定 scope（当前未实现）。
+
+## 桌面音频
+
+- 桥向 engine 拨号时在 `clipboard=1` 之后、`codec=` 之前追加 `audio=1`；engine 不支持该参数
+  （HTTP 400）时自动去掉 `audio=1` 重试，视频与控制不受影响。
+- viewer 在 offer 里增加一个 recvonly 的 audio m-section，Chrome 会提供 Opus/48000；桥只在
+  offer 含 Opus 时加 sendonly 音频轨，不从 PCM 转码。
+- 引擎 NSL1 type 8 的 payload = 8 字节 steady-clock µs + 一个 20 ms Opus 包；桥按 48 kHz
+  RTP 时钟直接转发，时间戳用会话内非线性 timeline，stream 重连后不会回跳；PCM（flags bit 0）
+  在桥端跳过。
+- type 10（audio state）通过 events DataChannel 原样转发，viewer 用它判断远端是否提供音频输出。
+- viewer 的 `<audio>` 默认静音（自动播放策略），工具栏「声音」按钮显式取消静音；连接面板显示
+  音频接收包数与码率。`window.__desk.audio` 暴露 track/state/stats/muted 供验收脚本读取。
 
 ## 现状与下一步
 
-- 已实现：媒体、PLI 关键帧、输入、光标/剪贴板转发、跨平台 Cmd/Ctrl、ICE 配置透传、回退。
-- 已知待补：音频（NSL1 type 8–11）、多显示器切换、fps 统计
+- 已实现：媒体、PLI 关键帧、输入、光标/剪贴板转发、跨平台 Cmd/Ctrl、ICE 配置透传、回退、
+  Opus 桌面音频（仅浏览器侧；麦克风回传 NSL1 type 9 尚未接）。
+- 已知待补：麦克风回传（type 9 / track mask 11）、多显示器切换、fps 统计
   （当前读 inbound-rtp.framePerSecond，空闲时会显示 0）。
+- 桌面音频验收证据：`docs/verification/desk-rtc-audio-2026-12-31/`（fake engine + 真实
+  desk-rtc + Chrome 解码 Opus；含断开重连后音频轨仍恢复）。
 - 测试夹具：go run ./cmd/fake-engine --file sample.h264 回放 NSL1，无需屏幕录制权限。
