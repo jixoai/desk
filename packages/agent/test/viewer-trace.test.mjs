@@ -132,7 +132,7 @@ test('codec fallback requests H.264 only and preserves the watch session', () =>
 test('codec fallback only engages when host codecs explicitly advertise H.264', () => {
   assert.match(html, /function hostAdvertisesH264\(\)/);
   assert.match(html, /Array\.isArray\(hostCodecInfo\?\.codecs\) && hostCodecInfo\.codecs\.includes\('h264'\)/);
-  assert.match(html, /codecFailure && !codecFallbackReason && \['hevc', 'h265', 'av1'\]\.includes\(negotiatedCodec\) &&\n    hostAdvertisesH264\(\)/);
+  assert.match(html, /codecFailure && !codecFallbackReason && \['hevc', 'h265', 'av1'\]\.includes\(negotiatedCodec\) &&\s+hostAdvertisesH264\(\)/);
 });
 
 test('415 on a fallback offer clears the fallback flag and retries original codec', () => {
