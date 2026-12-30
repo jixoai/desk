@@ -86,7 +86,11 @@ try {
   if (!traceText.text) throw new Error(traceText.error || 'trace missing');
   const rows = traceText.text.trim().split('\n').map(JSON.parse);
   result.traceSummary = rows[0].summary;
-  result.connectedSamples = rows.filter(row => row.kind === 'sample' && row.peerConnection === 'connected').length;
+  const sampleRows = rows.filter(row => row.kind === 'sample');
+  result.samples = sampleRows.length || rows[0].summary?.sampleCount || 0;
+  result.liveSamples = sampleRows.filter(row => row.transportState === 'rtc-live').length;
+  result.connectedSamples = sampleRows.filter(row => row.peerConnection === 'connected').length;
+  result.resolution = [...new Set(sampleRows.filter(row => row.width && row.height).map(row => `${row.width}x${row.height}`))];
   result.trace = outputPrefix + '-trace.jsonl';
   await writeFile(result.trace, traceText.text);
   const last = result.snapshots.at(-1), summary = result.traceSummary;

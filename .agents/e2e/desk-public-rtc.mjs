@@ -88,7 +88,11 @@ try {
     const rows = (await readFile(tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     result.traceSource = 'viewer-export';
     result.traceSummary = rows[0].summary;
-    result.connectedSamples = rows.filter(row => row.kind === 'sample' && row.peerConnection === 'connected').length;
+    const sampleRows = rows.filter(row => row.kind === 'sample');
+    result.samples = sampleRows.length || rows[0].summary?.sampleCount || 0;
+    result.liveSamples = sampleRows.filter(row => row.transportState === 'rtc-live').length;
+    result.connectedSamples = sampleRows.filter(row => row.peerConnection === 'connected').length;
+    result.resolution = [...new Set(sampleRows.filter(row => row.width && row.height).map(row => `${row.width}x${row.height}`))];
   } catch (error) { result.traceExportError = error.message; }
   result.connectivityPassed = last?.state === 'connected' && result.connectedSamples >= 5 &&
     result.traceSummary?.pairs?.length > 0;

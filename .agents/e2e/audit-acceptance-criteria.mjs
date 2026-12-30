@@ -50,8 +50,14 @@ const traceSamples = trace.filter(row => row.kind === 'sample');
 const tracePairs = [...new Set(traceSamples.filter(row => row.local && row.remote).map(row => `${row.local}->${row.remote}`))];
 const browserEvidenceMatchesPackage = /^[a-f0-9]{64}$/i.test(baseline.package?.sha256 ?? '') && viewer.packageSha256 === baseline.package.sha256;
 const browserInterruptions = trace.filter(row => row.kind === 'event' && row.event === 'connection_lost').length;
-const browserTracePasses = browserEvidenceMatchesPackage && viewerSamplesMatch(traceSamples, viewer) &&
-  browserInterruptions === 0 && tracePairs.length > 0 && viewer.liveSamples === viewer.samples && viewer.connectedSamples === viewer.samples &&
+// Derive missing top-level summary fields from the trace so summaries written by
+// desk-public-rtc/desk-webdriver-rtc (traceSummary/connectedSamples) work too.
+const summarySamples = viewer.samples ?? viewer.traceSummary?.sampleCount;
+const summaryLive = viewer.liveSamples ?? traceSamples.filter(sample => sample.transportState === 'rtc-live').length;
+const summaryConnected = viewer.connectedSamples ?? traceSamples.filter(sample => sample.peerConnection === 'connected').length;
+const viewerSummary = { ...viewer, samples: summarySamples, liveSamples: summaryLive, connectedSamples: summaryConnected };
+const browserTracePasses = browserEvidenceMatchesPackage && viewerSamplesMatch(traceSamples, viewerSummary) &&
+  browserInterruptions === 0 && tracePairs.length > 0 && viewerSummary.liveSamples === viewerSummary.samples && viewerSummary.connectedSamples === viewerSummary.samples &&
   traceSamples.every(sample => sample.videoState !== 'stalled' && sample.stale !== true);
 function viewerSamplesMatch(samples, summary) {
   return samples.length >= 2 && samples.length === summary.samples &&

@@ -136,3 +136,36 @@ test('soak verdict requires monotonic coverage and rejects a wall-clock jump', t
   assert.equal(auditResult.criteria.find(criterion => criterion.id === 2).passed, false);
   assert.equal(audit.stderr.includes('framesDecoded'), false);
 });
+
+test('audit accepts viewer summary emitted by desk-public-rtc (traceSummary shape)', t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'desk-acceptance-rtc-shape-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const paths = ['watch', 'baseline', 'summary', 'trace'].map(name => join(dir, name));
+  const sha256 = 'a'.repeat(64);
+  const first = Date.parse(baseline) + 1000;
+  const rows = [];
+  for (let elapsed = 0; elapsed < 86_400_000; elapsed += 25_000) {
+    rows.push({ wall: new Date(first + elapsed).toISOString(), elapsedSinceFirstSampleMs: elapsed,
+      parent: 1, health: true, agentRtcChildren: [{ pid: 2 }], children: [{ pid: 2, port: 1234 }],
+      engineBridges: [{ pid: 2, ppid: 1 }], engine: { pid: 3, port: 5678, state: 'ready' },
+      logs: [{ path: 'agent.log' }, { path: 'engine.log' }] });
+  }
+  rows.push({ wall: new Date(first + 86_400_000).toISOString(), elapsedSinceFirstSampleMs: 86_400_000,
+    parent: 1, health: true, agentRtcChildren: [{ pid: 2 }], children: [{ pid: 2, port: 1234 }],
+    engineBridges: [{ pid: 2, ppid: 1 }], engine: { pid: 3, port: 5678, state: 'ready' },
+    logs: [{ path: 'agent.log' }, { path: 'engine.log' }] });
+  fs.writeFileSync(paths[0], rows.map(row => JSON.stringify(row)).join('\n'));
+  fs.writeFileSync(paths[1], JSON.stringify({ startedAt: baseline, package: { sha256 },
+    agent: { pid: 1, path: 'agent.log' }, bridge: { pid: 2, port: 1234 }, engine: { pid: 3, port: 5678, state: 'ready', path: 'engine.log' } }));
+  const sample = { kind: 'sample', transportState: 'rtc-live', peerConnection: 'connected', width: 3840, height: 2160,
+    local: 'host', remote: 'relay', framesDecoded: 10, peerAttempt: 1 };
+  fs.writeFileSync(paths[3], [{ kind: 'meta', summary: { pairs: ['host->relay'], sampleCount: 2 } },
+    { ...sample, framesDecoded: 10 }, { ...sample, framesDecoded: 20 }].map(JSON.stringify).join('\n'));
+  // desk-public-rtc-shaped summary: no samples/liveSamples fields, only traceSummary + connectedSamples.
+  fs.writeFileSync(paths[2], JSON.stringify({ packageSha256: sha256, traceSummary: { pairs: ['host->relay'], sampleCount: 2 },
+    connectedSamples: 2 }));
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../../.agents/e2e/audit-acceptance-criteria.mjs', import.meta.url)), ...paths], { encoding: 'utf8' });
+  const audit = JSON.parse(result.stdout);
+  assert.equal(audit.criteria.find(criterion => criterion.id === 2).passed, true, JSON.stringify(audit.criteria));
+  assert.equal(result.status, 0);
+});
