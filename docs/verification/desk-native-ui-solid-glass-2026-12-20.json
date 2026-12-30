@@ -1,0 +1,64 @@
+{
+  "change": "desk-ui-solid-glass",
+  "issue": "jixoai/desk#31",
+  "pr": "jixoai/desk#32",
+  "branch": "feat/desk-native-ui-solid-glass-wheat7",
+  "date": "2026-12-20",
+  "environment": {
+    "host": "Windows 10.0.26300 x64",
+    "node": "v26.15.1",
+    "pnpm": "12.6.0",
+    "nsh_cli": "0.10.0 local — partial diagnostic only; target is 0.10.1",
+    "macos_desktop": "not available"
+  },
+  "nsh_runtime": {
+    "repo_pin": null,
+    "pin_note": "No repo-wide runtime pin; the only nsh version pin is the CI native job's native-shell/setup-nsh v0.10.1. Packaging/install scripts carry no version.",
+    "target_baseline": "nsh 0.10.1 (b799cb0), matching nsh-solid-glass sg-v1.6.0",
+    "ci_native_job": "native-shell/setup-nsh v1.0.0 pins v0.10.1, prefers preinstalled runner cargo, timeout 90m, runs nsh check/test/build + install-app.sh --package-only (ad-hoc)"
+  },
+  "vendor": {
+    "submodule": "third_party/nsh-solid-glass",
+    "tag": "sg-v1.6.0",
+    "commit": "f709e9f0a784516682a049c3d891736751aef043",
+    "theme": "apps/fde2e-desk/theme.solid-glass.json",
+    "theme_byte_equal_to_stock": true
+  },
+  "upstream_gap": "jixoai/nsh-solid-glass#79 — Badge/Dot tone and Button variant are captured at mount; dynamic tones use If branches in apps/fde2e-desk/src/ui/status.tsx",
+  "partial_diagnostic": {
+    "why": "The local host has nsh 0.10.0 and no cargo/macOS desktop; the app's Rust nshm cannot be checked here. A temp copy removed the Rust dependency, stubbed fde2e-desk-native, and ran the UI sources through nsh 0.10.0. This is not 0.10.1 evidence.",
+    "fix_found": "nsh check reported src/shell.ts:365 subscribers missing from the lane type predicate; added subscribers?: unknown to the predicate.",
+    "results": [
+      "nsh check: exit 0 (temp copy, stubbed native module, no Rust)",
+      "nsh test: 3/3 passed (native-ui.test.ts)",
+      "nsh build: exit 0 (235.9 KB js / 547.7 KB bytecode)"
+    ]
+  },
+  "commands": [
+    { "command": "openspec validate desk-ui-solid-glass --strict", "exit": 0, "result": "Change 'desk-ui-solid-glass' is valid" },
+    { "command": "node scripts/solid-glass-imports.mjs --self-test", "exit": 0, "result": "PASS — strict Node/CJS loader policy: require/createRequire identifiers, literals and constant-evaluated names (concat/template), import = require (ExternalModuleReference only; TS namespace alias clean), node:module/module imports/exports, cross-file alias/export, parameter passing, get.call/bind, new require, global/globalThis require, module['createRequire']/module['require'], destructuring/object/return aliases, inline-only dynamic import enforcement (identifier, const, cross-file const, +=, &&=, destructuring, for-of, unknown conditional/assignment/call and multiple static rejected), vendor/nsh-base reach/escapes/hidden dirs, concat/template/conditional styles, barrel drift rejected; clean twin (inline local import, template/Conditional import, import T = N.T, text-[13px] concat, globalThis reference) passes" },
+    { "command": "node scripts/solid-glass-imports.mjs --app apps/fde2e-desk", "exit": 0, "result": "clean — exactly one barrel export, no nsh/base, no legacy local styles" },
+    { "command": "node apps/fde2e-desk/test/model.test.mjs", "exit": 0, "result": "7/7 passed" },
+    { "command": "node apps/fde2e-desk/test/codec-policy.test.mjs", "exit": 0, "result": "22/22 passed" },
+    { "command": "node apps/fde2e-desk/test/theme-stock-equivalence.test.mjs", "exit": 0, "result": "4/4 passed" },
+    { "command": "node apps/fde2e-desk/test/ui-routing.test.mjs", "exit": 0, "result": "6/6 passed" },
+    { "command": "node apps/fde2e-desk/test/ui-state.test.mjs", "exit": 0, "result": "9/9 passed" },
+    { "command": "node apps/fde2e-desk/test/window-config.test.mjs", "exit": 0, "result": "3/3 passed — main 860×700/min 760×560; coach fixed 460×480, transparent/non-focusable" },
+    { "command": "pnpm test:native-ui", "exit": 0, "result": "all native gates and tests passed" },
+    { "command": "pnpm typecheck", "exit": 0, "result": "packages shared/web/agent/relay passed" },
+    { "command": "pnpm test", "exit": 0, "result": "build + package tests passed; Node suites 68/68 and 4/4" },
+    { "command": "bash -n apps/fde2e-desk/scripts/install-app.sh", "exit": 0, "result": "shell syntax ok; packages notices, re-signs, verifies, supports --package-only; unknown arg and --package-only with trailing arg exit 2" },
+    { "command": "fake nsh/codesign install-app.sh --package-only (temp fixture outside repo, not committed)", "exit": 0, "result": "mock smoke only: three license files written; script invoked mock codesign with --options runtime and --entitlements <tmp> and then --verify, and EXIT trap removed temp on simulated failure. The mock cannot prove real entitlements/runtime preservation or real signing; those remain unchecked (see not_covered)" },
+    { "command": "nsh 0.10.0 check (temp copy, stubbed native, no Rust)", "exit": 0, "result": "type check passed after fixing the shell.ts lane predicate" },
+    { "command": "nsh 0.10.0 test (temp copy, stubbed native, no Rust)", "exit": 0, "result": "3/3 native-ui.test.ts passed" },
+    { "command": "nsh 0.10.0 build (temp copy, stubbed native, no Rust)", "exit": 0, "result": "Built App.tsx (235.9 KB js / 547.7 KB bytecode)" },
+    { "command": "TypeScript transpile syntax check (App.tsx, CoachCard.tsx, CodecChips.tsx, coach-window.tsx, ui/status.tsx, ui-routing.ts, ui-state.ts, barrel)", "exit": 0, "result": "no syntax diagnostics" }
+  ],
+  "not_covered": [
+    "nsh 0.10.1 check/test/build on the unmodified macOS app — covered by the new CI native job, not by this Windows host",
+    "macOS native shell titlebar/transparent material, TCC prompts, tray, coach floating window on a real desktop",
+    "before/after screenshots — require a macOS NSH host",
+    "Developer ID signing, entitlements retention under Developer ID, notarization, stapling and spctl acceptance — CI only exercises the ad-hoc path; verify on the signing machine (commands in apps/fde2e-desk/README.md)"
+  ],
+  "follow_up": "Before merge, confirm the CI native job (nsh 0.10.1) is green and capture before/after screenshots on a real macOS desktop. The headless runner cannot cover TCC prompts, tray, or the coach panel. On the signing machine, verify Developer ID re-signing (including --timestamp before notarization), notarization/staple and spctl (see README). If the shell titlebar or transparent window behaves differently, adjust only the nsh.json window block and re-run the theme/import gates."
+}
