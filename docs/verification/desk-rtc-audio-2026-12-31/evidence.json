@@ -1,0 +1,109 @@
+{
+  "startedAt": "2026-12-30T20:41:12.092Z",
+  "videoUnits": 225,
+  "opusPackets": 151,
+  "result": {
+    "ok": true,
+    "videoUnits": 225,
+    "opusPackets": 151,
+    "streamAccepted": true,
+    "audioQueryCount": 25,
+    "sentFrames": 1044,
+    "sentAudio": 3265,
+    "ackCount": 1044,
+    "inputRecords": 12,
+    "beforeToggle": {
+      "muted": true,
+      "button": "声音",
+      "pressed": "false"
+    },
+    "afterToggle": {
+      "muted": false,
+      "button": "静音",
+      "pressed": "true"
+    },
+    "rms": {
+      "rms": 0.06242486033146222,
+      "peak": 0.08893093466758728,
+      "srcObjectTracks": [
+        "audio"
+      ]
+    },
+    "audioStats": {
+      "inbound": [
+        {
+          "kind": "audio",
+          "packetsReceived": 1636,
+          "bytesReceived": 486255,
+          "jitter": 0
+        },
+        {
+          "kind": "video",
+          "packetsReceived": 1169,
+          "bytesReceived": 1054216,
+          "framesDecoded": 11,
+          "jitter": 0
+        }
+      ],
+      "audioTrack": {
+        "track": true,
+        "state": {
+          "output": true,
+          "microphone": false,
+          "revision": 1,
+          "flags": 1
+        },
+        "stats": {
+          "packetsReceived": 1606,
+          "bytesReceived": 477107,
+          "codec": "audio/opus",
+          "at": 38299
+        },
+        "muted": false
+      }
+    },
+    "audioInbound": {
+      "kind": "audio",
+      "packetsReceived": 1636,
+      "bytesReceived": 486255,
+      "jitter": 0
+    },
+    "audioPanel": "已协商 · 1564 · 0.11 Mbps",
+    "afterReconnect": {
+      "state": "connected",
+      "frames": 11,
+      "audio": {
+        "track": true,
+        "state": {
+          "output": true,
+          "microphone": false,
+          "revision": 1,
+          "flags": 1
+        },
+        "stats": {
+          "packetsReceived": 1564,
+          "bytesReceived": 463847,
+          "codec": "audio/opus",
+          "at": 76807.09999996424
+        },
+        "muted": true
+      },
+      "audioPackets": 1589
+    },
+    "browserErrors": [],
+    "bridgeLogTail": [
+      "time=2026-12-31T04:42:21.006+08:00 level=DEBUG msg=\"rtc audio\" session=8c9b9f49eb1e7faa count=1 bytes=451 pt=111",
+      "time=2026-12-31T04:42:24.190+08:00 level=INFO msg=\"rtc stream closed\" session=8c9b9f49eb1e7faa frames=47 events=4 audio=148",
+      "time=2026-12-31T04:42:24.190+08:00 level=DEBUG msg=\"engine stream ended\" session=8c9b9f49eb1e7faa err=\"failed to get reader: use of closed network connection\"",
+      "time=2026-12-31T04:42:24.492+08:00 level=INFO msg=\"rtc stream open\" session=8c9b9f49eb1e7faa",
+      "time=2026-12-31T04:42:24.492+08:00 level=INFO msg=\"rtc frame\" session=8c9b9f49eb1e7faa count=1 bytes=5015 parts=6 pt=108",
+      "time=2026-12-31T04:42:24.492+08:00 level=DEBUG msg=\"rtc audio\" session=8c9b9f49eb1e7faa count=1 bytes=451 pt=111",
+      "time=2026-12-31T04:42:27.674+08:00 level=INFO msg=\"rtc stream closed\" session=8c9b9f49eb1e7faa frames=47 events=4 audio=148",
+      "time=2026-12-31T04:42:27.674+08:00 level=DEBUG msg=\"engine stream ended\" session=8c9b9f49eb1e7faa err=\"failed to get reader: use of closed network connection\"",
+      "time=2026-12-31T04:42:27.977+08:00 level=INFO msg=\"rtc stream open\" session=8c9b9f49eb1e7faa",
+      "time=2026-12-31T04:42:27.978+08:00 level=INFO msg=\"rtc frame\" session=8c9b9f49eb1e7faa count=1 bytes=5015 parts=6 pt=108",
+      "time=2026-12-31T04:42:27.978+08:00 level=DEBUG msg=\"rtc audio\" session=8c9b9f49eb1e7faa count=1 bytes=451 pt=111",
+      ""
+    ]
+  }
+}
