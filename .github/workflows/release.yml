@@ -22,6 +22,9 @@ permissions:
 
 jobs:
   publish:
+    # workflow_dispatch 只跑 mac-app 验构建（与 CU 的 dispatch＝只验构建同口径）；
+    # npm publish / 镜像只在 tag push 时发生。
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: npm-publish
     steps:
@@ -51,6 +54,7 @@ jobs:
         run: npm publish ./release --access public --provenance
 
   image:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
