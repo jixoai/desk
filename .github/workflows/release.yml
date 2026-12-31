@@ -92,13 +92,11 @@ jobs:
         run: |
           command -v cargo >/dev/null 2>&1 || { echo "::error::cargo missing on runner"; exit 1; }
           cargo --version
+      # CI 的 native job 已跑 nsh check/test/build；release 这里直接产出可安装 .app
+      # （nsh package 会构建宿主程序，ad-hoc 签名，供下一段 Developer ID 重签）。
       - name: Build native app bundle (ad-hoc; Developer ID re-sign happens below)
         working-directory: apps/fde2e-desk
-        run: |
-          nsh check
-          nsh test
-          nsh build -o .nsh/build
-          NSH_SIGN_IDENTITY=adhoc bash scripts/install-app.sh --package-only
+        run: NSH_SIGN_IDENTITY=adhoc bash scripts/install-app.sh --package-only
       - name: Preflight signing secrets
         id: preflight
         env:
