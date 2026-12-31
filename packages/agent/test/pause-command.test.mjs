@@ -53,13 +53,13 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   writeFileSync(join(configDir, 'config.json'), JSON.stringify({
     serverUrl: 'http://127.0.0.1:1', token: 'isolated-test', slug: 'isolated', name: 'isolated', viewerHost: 'http://isolated.localhost',
   }));
-  const fakeCli = join(isolated, 'screen-relay');
-  writeFileSync(fakeCli, '#!/bin/sh\ncase "$1" in status) echo \'{"state":"stopped"}\' ;; up) sleep 1; echo isolated startup failure >&2; exit 1 ;; down) exit 0 ;; esac\n');
-  chmodSync(fakeCli, 0o755);
+  const fakeEngine = join(isolated, 'relay-engine');
+  writeFileSync(fakeEngine, '#!/bin/sh\necho isolated startup failure >&2\nkill -TERM $$\n');
+  chmodSync(fakeEngine, 0o755);
   const cliUrl = new URL('../dist/cli.js', import.meta.url);
   const children = Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [fileURLToPath(cliUrl), 'up', '-d', '--port', '19080'], {
-      env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), SCREEN_RELAY_BIN: fakeCli },
+      env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), DESK_ENGINE_DIRECT: '1', DESK_ENGINE_BIN: fakeEngine },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = '';
@@ -77,7 +77,7 @@ test('concurrent desk up -d publishes the child PID before releasing the reserva
   for (let attempt = 0; attempt < 100 && !existsSync(pidFile); attempt++) await wait(50);
   assert.equal(existsSync(pidFile), true, 'daemon PID should stay published while engine retries');
   await runFile(process.execPath, [fileURLToPath(cliUrl), 'down'], {
-    env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), SCREEN_RELAY_BIN: fakeCli },
+    env: { ...process.env, XDG_CONFIG_HOME: join(isolated, 'config'), XDG_STATE_HOME: join(isolated, 'state'), DESK_ENGINE_DIRECT: '1', DESK_ENGINE_BIN: fakeEngine },
   });
   for (let attempt = 0; attempt < 200 && existsSync(pidFile); attempt++) await wait(50);
   assert.equal(existsSync(pidFile), false);

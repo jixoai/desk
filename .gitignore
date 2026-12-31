@@ -9,3 +9,8 @@ tmp-*
 go/bin/
 .agents/deploy/.runtime/
 .agents/e2e/*.png
+engine/build/
+engine/relay-engine
+engine/dist/
+apps/desk-engine/.nsh/
+apps/fde2e-desk/.nsh/

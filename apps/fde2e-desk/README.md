@@ -3,13 +3,13 @@
 > 原始需求（2026-12-07）：授权流程要打磨；现在看不到 `fde2e desk.app`；应用要提供系列流程引导；参考 `fde2e-cu-v0` 的既有实现；用 nsh 做规范 GUI。
 
 本目录是用 **nsh**（TSX + 可选 Rust 模块）实现的原生 macOS 应用外壳，负责**首次授权引导**与**本机服务托管**。
-屏幕采集与输入注入仍由上游 C++ 引擎（screen-relay / `relay-engine`）负责，本应用不重复造。
+屏幕采集与输入注入由 desk 自有 C++ 内核（`engine/`，移植自 screen-relay fork）负责；本应用负责首次授权引导与本机服务托管，权限归 `desk-engine.app`（`dev.fde2e.engine`）。
 
 ## 它解决什么问题
 
 macOS 的隐私授权（TCC）归属于**责任进程**：谁拉起引擎，权限就记在谁身上。
 从终端跑 `desk` 会让用户去给「终端」授权——错了对象。
-所以本应用要成为引擎的**父进程**，让权限记在 `fde2e desk.app` 名下。
+所以权限记在 `desk-engine.app`（`dev.fde2e.engine`）名下：它是稳定 launcher，授权后随时可重启，而应用层 `fde2e desk.app` 不需要重启。本应用的探针读 desk-engine 上报的 `engine-permissions.json`。
 
 ## 授权模型
 

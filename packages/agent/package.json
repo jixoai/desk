@@ -1,7 +1,7 @@
 {
   "name": "@fde2e/desk-agent",
   "version": "0.1.1",
-  "description": "Register a device with your Desk relay and control it from the browser. Also exposes screen-relay on the LAN.",
+  "description": "Register a device with your Desk relay and control it from the browser. Also exposes the desk engine on the LAN.",
   "private": true,
   "license": "MIT",
   "repository": {

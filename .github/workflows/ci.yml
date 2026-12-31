@@ -52,6 +52,63 @@ jobs:
         if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
         run: pnpm exec pkg-pr-new publish ./release --compact --commentWithSha
 
+  engine:
+    name: engine (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install engine build dependencies
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install pkgconf x264 libwebsockets ffmpeg opus
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+              libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev \
+              libx264-dev libwebsockets-dev libavcodec-dev libavutil-dev libswscale-dev libopus-dev libpulse-dev libswresample-dev \
+              libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev
+          fi
+      - name: Build engine kernel
+        working-directory: engine
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            make -j"$(sysctl -n hw.ncpu)" relay-engine
+          else
+            make -j"$(nproc)" BACKENDS="x11 wayland" relay-engine
+          fi
+      - name: Engine unit tests (macOS)
+        if: runner.os == 'macOS'
+        working-directory: engine
+        run: make test
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Build desk-engine.app (macOS)
+        if: runner.os == 'macOS'
+        run: PATH="$PWD/node_modules/.bin:$PATH" bash apps/desk-engine/scripts/build.sh
+      - name: desk-engine launcher smoke (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          APP="apps/desk-engine/.nsh/out/desk-engine.app"
+          rm -rf /tmp/desk-engine-smoke && mkdir -p /tmp/desk-engine-smoke
+          open -g -n -a "$APP" --args --socket /tmp/desk-engine-smoke/desk-engine.sock --log /tmp/desk-engine-smoke/engine.log --idle
+          for i in $(seq 1 40); do
+            [ -f /tmp/desk-engine-smoke/engine-status.json ] && break
+            sleep 0.5
+          done
+          test -f /tmp/desk-engine-smoke/engine-status.json
+          node -e "const s=require('/tmp/desk-engine-smoke/engine-status.json'); if(!s.ok) process.exit(1); console.log('desk-engine status ok:', s.state)"
+          pkill -f "desk-engine.app/Contents/MacOS/desk-engine" || true
+
   go:
     name: go (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

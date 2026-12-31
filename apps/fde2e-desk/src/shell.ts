@@ -9,6 +9,7 @@ import { DEFAULT_POLICY, cycleAdmission, migratePolicy, toEnv } from "./codec-po
 import type { Admission, CodecId, LaneOffer, Policy } from "./codec-policy";
 import * as fs from "fs/promises";
 import * as os from "os";
+import { readFileSync } from "fs";
 import { Permissions } from "fde2e-desk-native";
 import type { Probe } from "./model";
 
@@ -19,7 +20,39 @@ export type DeviceConfig = {
   serverUrl?: string;
 };
 
+const ENGINE_PERMISSIONS_FILE = "/engine-permissions.json";
+
+/**
+ * 权限的归属是 desk-engine.app（dev.fde2e.engine），不是本应用。
+ *
+ * desk-engine.app 把 TCC 探针每秒写到 ${dataDir}/engine-permissions.json；本应用
+ * 读这份快照，而不是问自己的 AXIsProcessTrusted（后者只会得到 false，因为权限
+ * 从来不属于 fde2e desk.app）。
+ */
+export function readEngineProbe(): Probe | null {
+  // desk-engine.app 与 agent 共用的状态目录（XDG_STATE_HOME 默认 ~/.local/state/fde2e-desk）；
+  // nsh.json 的 fs.read 已放行这条路径。
+  const raw = readTextFile(os.homedir() + "/.local/state/fde2e-desk" + ENGINE_PERMISSIONS_FILE);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      accessibility: parsed.accessibility === true,
+      screenRecording: parsed.screenRecording === true,
+      inputMonitoring: typeof parsed.inputMonitoring === "number" ? parsed.inputMonitoring : 2,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readTextFile(path: string): string | null {
+  try { return readFileSync(path, "utf8"); } catch { return null; }
+}
+
 export function readProbe(): Probe {
+  const engineProbe = readEngineProbe();
+  if (engineProbe !== null) return engineProbe;
   return {
     accessibility: Permissions.accessibility(),
     screenRecording: Permissions.screenRecording(),
@@ -154,6 +187,13 @@ export function openPane(id: string): void {
   Permissions.openSettings(id);
 }
 
+/** desk-engine.app 所在路径（授权列表里显示的是 desk-engine，不是 fde2e desk）。 */
+export function engineBundlePath(): string {
+  // 安装位置固定为 /Applications（install-engine-app.sh 的默认落点）；
+  // 不做文件探测，避免 nsh 的 fs.read 能力门拦截应用目录之外的读取。
+  return "/Applications/desk-engine.app";
+}
+
 /**
  * 请求某项授权：先让系统弹出授权对话框（并把本应用登记进隐私列表），
  * 再深链到对应面板，最后记下「已提交」让流程继续。
@@ -162,15 +202,11 @@ export function openPane(id: string): void {
  * 用户在里面找不到本应用，也就无从勾选——这是先前的真实故障。
  */
 export function requestPermission(id: string): void {
-  try {
-    if (id === "accessibility") {
-      Permissions.requestAccessibility();
-    } else if (id === "screen_recording") {
-      Permissions.requestScreenRecording();
-    }
-  } catch (error) {
-    console.log("[onboarding] 系统授权请求失败：" + String(error));
-  }
+  // 让 desk-engine.app 主动请求（系统才会把 dev.fde2e.engine 列进隐私面板）；
+  // 本应用自己的 TCC 请求没有意义，权限不归它。
+  const kind = id === "accessibility" ? "accessibility" : "screen";
+  void process.run("/usr/bin/open", ["-g", "-n", "-a", engineBundlePath() || "/Applications/desk-engine.app", "--args", "--request-permission", kind])
+    .catch((error) => { console.log("[onboarding] 系统授权请求失败：" + String(error)); });
   openPane(id);
   markSubmitted(id);
   coachStep.set(id);
@@ -212,7 +248,16 @@ export async function recheckAfterRestart(): Promise<void> {
 export async function resetPermissions(): Promise<void> {
   let ok = false;
   try {
-    ok = Permissions.resetPermissions();
+    // 权限记在 dev.fde2e.engine 名下：只重置它，不动本应用的记录。
+    const output = await process.run("/bin/sh", ["-c", [
+      "ok=0",
+      "for svc in ScreenCapture Accessibility ListenEvent; do",
+      "  /usr/bin/tccutil reset $svc dev.fde2e.engine >/dev/null 2>&1 || ok=1",
+      "done",
+      "pkill -f 'desk-engine.app/Contents/MacOS/desk-engine' >/dev/null 2>&1 || true",
+      "exit $ok",
+    ].join("\n")]);
+    ok = String(output.stdout ?? "") !== "1";
   } catch (error) {
     console.log("[onboarding] 重置授权记录失败：" + String(error));
   }
@@ -231,7 +276,7 @@ export async function resetPermissions(): Promise<void> {
  * 没有出现时这就是最直观的补救路径。
  */
 export async function revealApp(): Promise<void> {
-  const bundle = Permissions.appBundlePath();
+  const bundle = engineBundlePath();
   if (bundle === "") return;
   try {
     await process.run("/usr/bin/open", ["-R", bundle]);

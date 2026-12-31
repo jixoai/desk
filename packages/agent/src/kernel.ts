@@ -1,5 +1,5 @@
 import { packageVersion } from './version.js';
-import { runScreenRelay } from './screen-relay.js';
+import { engineControlStatus, engineVersionFromBinary, resolveEngineApp } from './engine-control.js';
 import type { Logger } from './log.js';
 import type { KernelInfo } from '@fde2e/desk-shared';
 
@@ -9,12 +9,20 @@ let engineVersion: string | null | undefined;
 async function resolveEngineVersion(log: Logger): Promise<string | null> {
   if (engineVersion !== undefined) return engineVersion;
   try {
-    const result = await runScreenRelay(['--version'], { timeoutMs: 15_000 });
-    const line = result.stdout.split('\n').map((part) => part.trim()).find((part) => part.length > 0);
-    engineVersion = result.code === 0 && line ? line : null;
+    const control = await engineControlStatus(2_000);
+    if (control && typeof control.engineVersion === 'string' && control.engineVersion.length > 0) {
+      engineVersion = control.engineVersion;
+      return engineVersion;
+    }
+    // 非 macOS 或无 app 时直接问发布包里的内核二进制。
+    const { DESK_ENGINE_DIRECT } = process.env;
+    if (DESK_ENGINE_DIRECT === '1' || !resolveEngineApp()) {
+      const { resolveEngineBinary } = await import('./engine-control.js');
+      const binary = resolveEngineBinary();
+      if (binary) engineVersion = engineVersionFromBinary(binary);
+    }
   } catch (error) {
     log.debug('读取引擎版本失败: ' + String(error));
-    engineVersion = null;
   }
   return engineVersion ?? null;
 }

@@ -42,10 +42,17 @@ jobs:
       # Trusted Publishing 需要 npm >= 11.5
       - run: npm install -g npm@latest
       - run: pnpm install --frozen-lockfile
+      - name: Install engine build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev \
+            libx264-dev libwebsockets-dev libavcodec-dev libavutil-dev libswscale-dev libopus-dev libpulse-dev libswresample-dev \
+            libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
-      # 打成一个包：两个 bin + 内置 web 控制台
+      # 打成一个包：两个 bin + 内置 web 控制台 + 宿主平台 relay-engine 内核
       - run: pnpm bundle
       # 必须在发布前验证「装成包之后还能跑」
       - run: bash scripts/test-package.sh
@@ -94,6 +101,16 @@ jobs:
         run: |
           command -v cargo >/dev/null 2>&1 || { echo "::error::cargo missing on runner"; exit 1; }
           cargo --version
+      - name: Install engine build dependencies
+        run: brew install pkgconf x264 libwebsockets ffmpeg opus
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build desk-engine.app (stable launcher + versioned kernel)
+        run: PATH="$PWD/node_modules/.bin:$PATH" bash apps/desk-engine/scripts/build.sh
       # CI 的 native job 已跑 nsh check/test/build；release 这里直接产出可安装 .app
       # （nsh package 会构建宿主程序，ad-hoc 签名，供下一段 Developer ID 重签）。
       - name: Build native app bundle (ad-hoc; Developer ID re-sign happens below)

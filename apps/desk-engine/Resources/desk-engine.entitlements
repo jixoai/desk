@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Homebrew 的 ffmpeg/libwebsockets/opus/x264 是独立签名（非本 Team）。
+       hardened runtime 默认做 library validation，会把它们拦在 dyld 阶段；
+       显式关闭后才能加载这些本地依赖。 -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>

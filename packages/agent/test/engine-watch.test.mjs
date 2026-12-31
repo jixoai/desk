@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkEngine } from '../dist/engine.js';
+import { checkEngine, isEngineHealthy } from '../dist/engine.js';
 
 const engine = { port: 8001, token: null, status: { state: 'ready', port: 8001, bind: '127.0.0.1' } };
 
@@ -60,7 +60,7 @@ test('retry a timed out same-port startup once, retaining the bridge and reading
 });
 
 test('after a second explicit startup timeout retries once with a 30 fps ceiling', async () => {
-  assert.deepEqual(await recovery([failure], local, true, ['screen-relay 未能就绪: engine not ready after 30s']), [true, [{ fps: null, resolution: null }, { fps: 30, resolution: null }], 'new']);
+  assert.deepEqual(await recovery([failure], local, true, ['engine not ready after 30s']), [true, [{ fps: null, resolution: null }, { fps: 30, resolution: null }], 'new']);
 });
 
 test('a transient macOS 0x0 capture size retries the same engine port once at 30 fps', async () => {
@@ -127,8 +127,8 @@ test('a reported desktop dimension change retries at its concrete new resolution
 
 test('a 30 fps recovery that detects a new display size retries with the new dimensions', async () => {
   assert.deepEqual(await recovery([failure], local, true, [
-    'screen-relay 未能就绪: engine not ready after 30s',
-    'screen-relay 未能就绪: capture failed: The display changed from 3840x2160 to 1920x1080 or moved',
+    'engine not ready after 30s',
+    'capture failed: The display changed from 3840x2160 to 1920x1080 or moved',
   ]), [true, [
     { fps: null, resolution: null },
     { fps: 30, resolution: null },

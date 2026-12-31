@@ -29,7 +29,12 @@ function run(command: string, args: string[], allowFailure = false): string {
  * DESK_CODEC 放在 `desk service install` 的父进程环境里，装完就丢了，策略等于没生效。
  */
 const SERVICE_ENV_KEYS = [
-  'SCREEN_RELAY_BIN',
+  'DESK_ENGINE_APP',
+  'DESK_ENGINE_SOCKET',
+  'DESK_ENGINE_TOKEN_FILE',
+  'DESK_ENGINE_DIRECT',
+  'DESK_ENGINE_BIN',
+  'DESK_ENGINE_VIEWER_DIR',
   'SCREEN_RELAY_AUDIO_OUTPUT',
   'SCREEN_RELAY_FPS',
   'SCREEN_RELAY_ENCODER',

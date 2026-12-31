@@ -6,7 +6,7 @@
 
 `npm i -g @fde2e/desk` → 得到 `desk`（设备端）与 `desk-relay`（服务端）两个命令。
 
-把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。画面采集与编码由 [screen-relay](https://screen-relay.dev) 提供；控制入口使用仓库内的 WebRTC bridge 做 P2P 视频传输，原始 screen-relay viewer 保留为标准串流回退。本仓库同时负责设备注册、反向 WSS 隧道与每设备独立 HTTPS 源站鉴权。
+把 NAT 后的个人设备注册到自建 relay，在浏览器里远程控制桌面。画面采集与编码由仓库自带的 C++ 引擎内核（`engine/`，移植自 screen-relay 的 HEVC/AV1 多 lane fork）提供；控制入口使用仓库内的 WebRTC bridge 做 P2P 视频传输，内嵌 viewer 保留为标准串流回退。本仓库同时负责设备注册、反向 WSS 隧道与每设备独立 HTTPS 源站鉴权。macOS 的系统权限（屏幕录制/辅助功能）归 `desk-engine.app`（`dev.fde2e.engine`）所有。
 
 ## 自建（通用，不绑定任何域名）
 
@@ -33,7 +33,7 @@ browser ── HTTPS 信令/控制 ──► edge nginx ──► relay（Node�
                                                                        │                  ▲
 browser ◄════════════ ICE / DTLS / SRTP 媒体（P2P 或 TURN）════════════╝
                                                                        │ NSL1 / WebSocket
-                                                                       └──────────────► screen-relay engine 127.0.0.1:8080
+                                                                       └──────────────► desk engine 127.0.0.1:8080
 ```
 
 - relay 将 HTTPS 信令与标准 viewer 请求经 WSS 隧道转给设备；协商后视频媒体走 ICE 建立的 WebRTC 路径，不经过 relay 的 TCP 隧道。
@@ -42,9 +42,9 @@ browser ◄════════════ ICE / DTLS / SRTP 媒体（P2P �
 
 ## 为什么这样设计
 
-1. **每设备独立 origin**。screen-relay engine 校验 `Host` / `Origin`，且 viewer 页面禁止 iframe。生产部署给每个设备一个 `<slug>.desk.fde2e.com` 后，Host 与 Origin 天然匹配、浏览器同源；授权后的控制入口进入 `/__rtc/viewer`，而 `/` 保留为 screen-relay 标准串流 viewer。
+1. **每设备独立 origin**。desk engine 校验 `Host` / `Origin`，且 viewer 页面禁止 iframe。生产部署给每个设备一个 `<slug>.desk.fde2e.com` 后，Host 与 Origin 天然匹配、浏览器同源；授权后的控制入口进入 `/__rtc/viewer`，而 `/` 保留为内嵌标准串流 viewer。
 2. **鉴权集中在 relay，凭据分级**。管理员只有一个密码（scrypt 比对 + HMAC 签名 cookie）；设备用一次性注册码换长期 token（relay 只存 sha256，token 不离开设备）；浏览器用 60 秒一次性 ticket 换 12 小时 viewer cookie。engine 不暴露公网，relay 是唯一校验点。
-3. **媒体 P2P，控制面经 relay**。agent 把 engine 与 desk-rtc 都限制在回环；信令经 relay 隧道，视频通过 ICE 尝试直连，必要时可配置 TURN 中继。screen-relay engine 仍只接受带 token 的本地请求。
+3. **媒体 P2P，控制面经 relay**。agent 把 engine 与 desk-rtc 都限制在回环；信令经 relay 隧道，视频通过 ICE 尝试直连，必要时可配置 TURN 中继。desk engine 仍只接受带 token 的本地请求。
 
 ## 快速开始
 
@@ -65,11 +65,11 @@ SERVER=fde2e-cloud ./deploy/deploy.sh
 
 ### 3. 注册设备
 
-设备需要 Node.js ≥ 22，以及 screen-relay（engine CLI）；Desk 不捆绑 screen-relay，可用 `SCREEN_RELAY_BIN` 指定。
+设备需要 Node.js ≥ 22；引擎内核随发布包内置（macOS 由 `desk-engine.app` 承担权限与内核托管），无需另装 screen-relay。
 
 ```bash
-# engine：全局安装，或用 SCREEN_RELAY_BIN 指向已有可执行文件
-npm i -g screen-relay
+# macOS：安装 desk-engine.app（权限归 dev.fde2e.engine，引擎随附）
+apps/desk-engine/scripts/build.sh && apps/desk-engine/scripts/install-engine-app.sh
 
 # 设备端 CLI（一个包 @fde2e/desk，内含 desk 与 desk-relay 两个命令）
 npm i -g @fde2e/desk
@@ -102,7 +102,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 | --- | --- |
 | `desk enroll <serverUrl> --code <CODE> [--name NAME]` | 用一次性注册码注册本机，写入 `~/.config/fde2e-desk/config.json`（0600） |
 | `desk up [-d] [--port 8080]` | 确保 engine 在回环就绪并连接 relay；默认前台，`-d` 后台 |
-| `desk down` | 停止后台 agent 与 screen-relay 会话 |
+| `desk down` | 停止后台 agent 与 desk 引擎 |
 | `desk status [--json]` | 查看注册 / 在线 / engine 会话 / relay 可达性 |
 | `desk lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]` | 局域网直连：engine 仍只绑回环，另起局域网代理 |
 | `desk doctor [--json] [--open]` | 自检依赖、macOS 权限、engine 会话、relay 连通性 |
@@ -116,7 +116,7 @@ desk status             # 注册信息、后台进程、engine 会话、relay �
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `SCREEN_RELAY_BIN` | 空 | 显式指定单独安装的 screen-relay CLI；否则依次通过 Node 依赖解析和 `PATH` 查找 |
+| `DESK_ENGINE_APP` | 空 | 显式指定 `desk-engine.app` 路径；否则依次查 `/Applications`、`~/Applications`、源码树产物 |
 | `SCREEN_RELAY_AUDIO_OUTPUT` | `auto` | `auto` 保留桌面音频；`off` 禁用音频。Windows 无播放设备时 Desk 自动降级；设为 `auto` 可强制保留 |
 | `DEVICES_DEBUG` | 空 | 设为任意值时输出 debug 日志 |
 | `DESK_STUN_SERVERS` | `stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302` | 逗号分隔的 ICE/STUN 地址；设为空可禁用默认 STUN |
@@ -163,7 +163,7 @@ desk lan --json                           # 输出 urls / key / engine token，�
 | 方案 | 前提 | 访问方式 | 鉴权 | 说明 |
 | --- | --- | --- | --- | --- |
 | `desk lan` | 同网段、代理端口可达 | `http://<lan-ip>:8081/?key=...` | 24 小时 cookie | 明文 HTTP，无需证书；只应在可信网段使用 |
-| SSH 隧道 | 能 SSH 到设备 | `ssh -N -L 8080:127.0.0.1:8080 user@host`，浏览器开 `http://127.0.0.1:8080` | engine 自身 token（`screen-relay status --json` 的 `tokenFile`） | 不额外起进程，但需自行携带 token；适合临时调试 |
+| SSH 隧道 | 能 SSH 到设备 | `ssh -N -L 8080:127.0.0.1:8080 user@host`，浏览器开 `http://127.0.0.1:8080` | engine 自身 token（`~/.local/state/fde2e-desk/engine.token`） | 不额外起进程，但需自行携带 token；适合临时调试 |
 
 ## macOS 权限
 
@@ -171,7 +171,7 @@ engine 需要「屏幕与系统音频录制」与「辅助功能」权限。未�
 
 1. 打开「系统设置 > 隐私与安全性」，给**启动 devices 的那个 App**（Terminal / iTerm / DeepSeek Harness 等）勾选：屏幕与系统音频录制、辅助功能。
 2. 完全退出并重新打开该 App（只关窗口不生效），再运行 `desk up` / `desk lan`。
-3. `desk doctor` 会执行 `screen-relay doctor` 并给出结论；`desk doctor --open` 直接打开对应设置面板。
+3. `desk doctor` 会检查 `desk-engine.app` 与权限快照；`desk doctor --open` 让 desk-engine 主动请求权限并打开对应设置面板。
 
 `desk service install` 由 launchd 启动、不经终端：先在前台跑一次 `desk up` 触发授权，再回到上述面板确认条目已勾选。
 

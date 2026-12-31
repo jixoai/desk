@@ -4,7 +4,7 @@ export interface KernelInfo {
   agent: string;
   /** WebRTC 桥（Go desk-rtc）的构建版本，含提交号。 */
   bridge: string;
-  /** 采集编码引擎 screen-relay 的版本；拿不到时为 null。 */
+  /** 采集编码内核（desk engine）的版本；拿不到时为 null。 */
   engine: string | null;
 }
 
