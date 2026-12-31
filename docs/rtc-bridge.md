@@ -221,3 +221,7 @@ relay 签发的 ticket/cookie 只绑定设备、不绑定 scope；因此它是�
 - 桌面音频验收证据：`docs/verification/desk-rtc-audio-2026-12-31/`（fake engine + 真实
   desk-rtc + Chrome 解码 Opus；含断开重连后音频轨仍恢复）。
 - 测试夹具：go run ./cmd/fake-engine --file sample.h264 回放 NSL1，无需屏幕录制权限。
+- 严格验收脚本：`.agents/e2e/start-runtime-soak.mjs <输出目录> <发布 tarball>` 启动冻结长测；
+  浏览器证据脚本 `desk-public-rtc.mjs` / `desk-webdriver-rtc.mjs` 通过环境变量
+  `DESK_PACKAGE_TARBALL=<发布 tarball>` 产出 `packageSha256`，供 `audit-acceptance-criteria.mjs`
+  与基线包哈希对表（未设置时 `packageSha256` 为 null，审计会失败）。
