@@ -49,10 +49,36 @@ mkdir -p "$APP/Contents/Resources/licenses"
 cp "$REPO_ROOT/engine/LICENSE" "$APP/Contents/Resources/licenses/engine-LICENSE.txt"
 cp "$REPO_ROOT/engine/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/licenses/engine-THIRD_PARTY_NOTICES.md"
 
-echo "==> 签名（ad-hoc；Developer ID 深签在 sign-notarize 阶段）"
+echo "==> 签名"
 ENT="$APP_DIR/Resources/desk-engine.entitlements"
-codesign --force --options runtime --sign - --entitlements "$ENT" "$APP/Contents/MacOS/relay-engine-${VERSION}" 2>/dev/null || true
-codesign --force --options runtime --sign - --entitlements "$ENT" "$APP" 2>/dev/null || codesign --force --sign - --entitlements "$ENT" "$APP"
+# 优先用本机 Developer ID（TCC 的 designated requirement 才能跨重打包稳定）；
+# 没有可用证书时才退回 ad-hoc（此时每次重打包都需要重新授权）。
+SIGN_ID="${NSH_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ] || [ "$SIGN_ID" = "adhoc" ]; then
+  DEFAULT_ID="Developer ID Application: kai liao (5ZB5F9Q2M9)"
+  if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$DEFAULT_ID"; then
+    SIGN_ID="$DEFAULT_ID"
+  else
+    FOUND_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+    if [ -n "$FOUND_ID" ]; then SIGN_ID="$FOUND_ID"; else SIGN_ID="-"; fi
+  fi
+fi
+if [ "$SIGN_ID" = "-" ]; then
+  echo "    身份：ad-hoc（每次重打包都会让 TCC 授权失效）"
+  codesign --force --options runtime --sign - --entitlements "$ENT" "$APP/Contents/MacOS/relay-engine-${VERSION}" 2>/dev/null || true
+  codesign --force --options runtime --sign - --entitlements "$ENT" "$APP" 2>/dev/null || codesign --force --sign - --entitlements "$ENT" "$APP"
+else
+  echo "    身份：$SIGN_ID"
+  KC_ARGS=()
+  if [ -n "${CODESIGN_KEYCHAIN:-}" ]; then KC_ARGS=(--keychain "$CODESIGN_KEYCHAIN"); fi
+  if [ "${#KC_ARGS[@]}" -gt 0 ]; then
+    codesign --force --options runtime --timestamp "${KC_ARGS[@]}" --sign "$SIGN_ID" --entitlements "$ENT" "$APP/Contents/MacOS/relay-engine-${VERSION}"
+    codesign --force --options runtime --timestamp "${KC_ARGS[@]}" --sign "$SIGN_ID" --entitlements "$ENT" "$APP"
+  else
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" --entitlements "$ENT" "$APP/Contents/MacOS/relay-engine-${VERSION}"
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" --entitlements "$ENT" "$APP"
+  fi
+fi
 codesign --verify --deep --strict "$APP"
 
 echo "==> 产物：$APP"

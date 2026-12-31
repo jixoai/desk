@@ -97,14 +97,15 @@ try {
 
   // 发布包携带宿主平台的 relay-engine 内核（若已构建）。
   const engineName = process.platform === 'win32' ? 'relay-engine.exe' : 'relay-engine';
-  const engineBinary = join(packageRoot, 'bin', platform, engineName);
+  const hostPlatform = `${process.platform}-${process.arch}`;
+  const engineBinary = join(packageRoot, 'bin', hostPlatform, engineName);
   if (existsSync(engineBinary)) {
     const out = run(engineBinary, ['--version']);
     assert.match(out, /^\d+\.\d+\.\d+/, `unexpected relay-engine version: ${out}`);
-    assert.ok(existsSync(join(packageRoot, 'bin', platform, 'viewer', 'index.html')), 'engine viewer missing');
+    assert.ok(existsSync(join(packageRoot, 'bin', hostPlatform, 'viewer', 'index.html')), 'engine viewer missing');
     console.log(`relay-engine ${out}: package engine ok`);
   } else {
-    console.log(`relay-engine not built for ${platform}; skipping engine smoke`);
+    console.log(`relay-engine not built for ${hostPlatform}; skipping engine smoke`);
   }
 
   const cli = join(packageRoot, 'dist', 'desk.js');
