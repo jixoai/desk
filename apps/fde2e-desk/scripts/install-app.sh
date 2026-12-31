@@ -84,30 +84,48 @@ resign_app() {
   if printf '%s' "$flags" | grep -q 'flags=.*runtime'; then
     runtime=1
   fi
-  if [ "$has_entitlements" -eq 1 ] && [ "$runtime" -eq 1 ]; then
-    codesign --force --deep --sign "$sign_id" --options runtime --entitlements "$entitlements" "$app"
-  elif [ "$has_entitlements" -eq 1 ]; then
-    codesign --force --deep --sign "$sign_id" --entitlements "$entitlements" "$app"
-  elif [ "$runtime" -eq 1 ]; then
-    codesign --force --deep --sign "$sign_id" --options runtime "$app"
-  else
-    codesign --force --deep --sign "$sign_id" "$app"
+  local args=(--force --deep --sign "$sign_id")
+  # Developer ID 需要安全时间戳（ad-hoc 不支持 --timestamp）
+  if [ "$sign_id" != "-" ]; then
+    args+=(--timestamp)
+    if [ -n "$KEYCHAIN" ]; then
+      args+=(--keychain "$KEYCHAIN")
+    fi
   fi
+  if [ "$has_entitlements" -eq 1 ]; then
+    args+=(--entitlements "$entitlements")
+  fi
+  # Developer ID 必须带 hardened runtime：nsh package --sign - 产出的是 ad-hoc
+  # 签名（flags 只有 0x2(adhoc)），不能靠检测原 flags 推断 runtime。
+  if [ "$sign_id" != "-" ] || [ "$runtime" -eq 1 ]; then
+    args+=(--options runtime)
+  fi
+  codesign "${args[@]}" "$app"
   rm -f "$entitlements"
   TMP_ENTITLEMENTS=""
   codesign --verify --deep --strict "$app"
 }
 
 SIGN="${NSH_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
+KEYCHAIN="${CODESIGN_KEYCHAIN:-}"
 HAS_SIGN=0
-if [ "$SIGN" != "adhoc" ] && security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN"; then
-  HAS_SIGN=1
+if [ "$SIGN" != "adhoc" ]; then
+  if [ -n "$KEYCHAIN" ]; then
+    if security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -qF "$SIGN"; then
+      HAS_SIGN=1
+    fi
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN"; then
+    HAS_SIGN=1
+  fi
 fi
 
 package() {
   if [ "$HAS_SIGN" -eq 1 ]; then
-    echo "==> 打包（macos，签名：${SIGN}）"
-    nsh package --target macos -o "$OUT_DIR" --sign "$SIGN"
+    echo "==> 打包（macos，最终签名：${SIGN}）"
+    # nsh 的 --sign 不带 --keychain/--timestamp；先以 ad-hoc 产出 .app，随后由
+    # resign_app 以 Developer ID + --timestamp 做最终深签（与 README 的
+    #「打包 → 写许可 → 重签 → 校验」顺序一致，也避免 nsh 在临时钥匙串下找不到身份）。
+    nsh package --target macos -o "$OUT_DIR" --sign -
   else
     if [ "$SIGN" = "adhoc" ]; then
       echo "==> 打包（macos，ad-hoc 签名）"

@@ -9,6 +9,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      upload_release:
+        description: "mac-app SIGNED 产物是否上传为 workflow artifact（staging 验构建）"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -17,6 +22,9 @@ permissions:
 
 jobs:
   publish:
+    # workflow_dispatch 只跑 mac-app 验构建（与 CU 的 dispatch＝只验构建同口径）；
+    # npm publish / 镜像只在 tag push 时发生。
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: npm-publish
     steps:
@@ -46,6 +54,7 @@ jobs:
         run: npm publish ./release --access public --provenance
 
   image:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,3 +73,82 @@ jobs:
           tags: |
             ghcr.io/jixoai/desk-relay:latest
             ghcr.io/jixoai/desk-relay:${{ github.ref_name }}
+
+  mac-app:
+    name: mac-app (macOS arm64 sign + notarize)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.10.1
+      - name: Verify macOS arm64 runner
+        run: |
+          [ "$(uname -m)" = "arm64" ] || { echo "::error::macOS arm64 packaging requires arm64"; exit 1; }
+      - name: Require preinstalled cargo
+        run: |
+          command -v cargo >/dev/null 2>&1 || { echo "::error::cargo missing on runner"; exit 1; }
+          cargo --version
+      # CI 的 native job 已跑 nsh check/test/build；release 这里直接产出可安装 .app
+      # （nsh package 会构建宿主程序，ad-hoc 签名，供下一段 Developer ID 重签）。
+      - name: Build native app bundle (ad-hoc; Developer ID re-sign happens below)
+        working-directory: apps/fde2e-desk
+        run: NSH_SIGN_IDENTITY=adhoc bash scripts/install-app.sh --package-only
+      - name: Preflight signing secrets
+        id: preflight
+        env:
+          APPLE_NOTARY_ZIP_B64: ${{ secrets.APPLE_NOTARY_ZIP_B64 }}
+          APPLE_NOTARY_ZIP_PASS: ${{ secrets.APPLE_NOTARY_ZIP_PASS }}
+          APPLE_P12_PASS: ${{ secrets.APPLE_P12_PASS }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_NOTARY_ZIP_B64:-}" ] && [ -n "${APPLE_NOTARY_ZIP_PASS:-}" ] && [ -n "${APPLE_P12_PASS:-}" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "SIGNED=true: three Apple secrets present; will sign+notarize"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::signing secrets absent (APPLE_NOTARY_ZIP_B64/APPLE_NOTARY_ZIP_PASS/APPLE_P12_PASS) - mac-app artifact is ad-hoc UNSIGNED, not distributable"
+            {
+              echo "## :warning: UNSIGNED mac-app artifact"
+              echo ""
+              echo "APPLE_NOTARY_ZIP_B64 / APPLE_NOTARY_ZIP_PASS / APPLE_P12_PASS secrets are missing or incomplete; this run only validates the ad-hoc bundle."
+              echo "Set the three secrets (values from main repo .env.team) and re-run for the Developer ID + notarized chain."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Sign + notarize + staple + spctl assert
+        if: steps.preflight.outputs.signed == 'true'
+        env:
+          APPLE_NOTARY_ZIP_B64: ${{ secrets.APPLE_NOTARY_ZIP_B64 }}
+          APPLE_NOTARY_ZIP_PASS: ${{ secrets.APPLE_NOTARY_ZIP_PASS }}
+          APPLE_P12_PASS: ${{ secrets.APPLE_P12_PASS }}
+        run: |
+          bash apps/fde2e-desk/scripts/sign-notarize-app.sh --out-dir "$RUNNER_TEMP/mac-artifacts"
+      - name: Package ad-hoc artifact (UNSIGNED validation lane)
+        if: steps.preflight.outputs.signed != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-artifacts"
+          ditto -c -k --keepParent --sequesterRsrc "apps/fde2e-desk/.nsh/out/fde2e desk.app" "$RUNNER_TEMP/mac-artifacts/FDE2E-Desk-macos-arm64-UNSIGNED.zip"
+          spctl -a -t exec -vv "apps/fde2e-desk/.nsh/out/fde2e desk.app" 2>&1 || true
+      - name: Upload mac artifacts
+        if: github.event_name != 'workflow_dispatch' || inputs.upload_release != false
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fde2e-desk-macos-app
+          path: ${{ runner.temp }}/mac-artifacts/*
+          if-no-files-found: error
+      - name: Secret hygiene sweep
+        if: always()
+        run: |
+          set -uo pipefail
+          KC="$HOME/Library/Keychains/fde2e-desk-ci.keychain-db"
+          if [ -f "$KC" ]; then
+            security delete-keychain "$KC" 2>/dev/null || rm -f "$KC"
+            echo "  deleted leftover temp keychain"
+          fi
+          rm -rf "${TMPDIR:-/tmp}"/fde2e-desk-notary-* 2>/dev/null || true
+          echo "hygiene sweep done"
