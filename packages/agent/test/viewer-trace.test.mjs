@@ -129,6 +129,30 @@ test('codec fallback requests H.264 only and preserves the watch session', () =>
   assert.equal(new URL(endpoint('ice')).searchParams.has('strictCodec'), false);
 });
 
+test('codec fallback only engages when host codecs explicitly advertise H.264', () => {
+  const source = html.slice(html.indexOf('function hostAdvertisesH264('), html.indexOf('function fail(')) +
+    '\n;({ hostAdvertisesH264, shouldFallbackToH264 })';
+  const decide = runInNewContext(source, {});
+  assert.equal(decide.hostAdvertisesH264(null), false);
+  assert.equal(decide.hostAdvertisesH264({ codecs: ['hevc'] }), false);
+  assert.equal(decide.hostAdvertisesH264({ codecs: ['hevc', 'h264'] }), true);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'set_remote_description_failed', null, null), false);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'set_remote_description_failed', null, { codecs: ['hevc'] }), false);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'set_remote_description_failed', null, { codecs: ['h264', 'hevc'] }), true);
+  assert.equal(decide.shouldFallbackToH264('hevc', 'no_decoded_frame', 'no_decoded_frame', { codecs: ['h264', 'hevc'] }), false);
+  assert.equal(decide.shouldFallbackToH264('h264', 'no_decoded_frame', null, { codecs: ['h264', 'hevc'] }), false);
+  assert.equal(decide.shouldFallbackToH264('hevc', null, null, { codecs: ['h264', 'hevc'] }), false);
+});
+
+test('boot probes /codecs before the offer so failed answers still know H.264 availability', () => {
+  assert.match(html, /fetch\(endpoint\('codecs'\), \{ cache: 'no-store'[\s\S]*?r\.ok \? r\.json\(\) : null\)/);
+});
+
+test('415 on a fallback offer clears the fallback flag and retries original codec', () => {
+  assert.match(html, /response\.status === 415 && codecFallbackReason/);
+  assert.match(html, /codecFallbackReason = null;/);
+});
+
 test('viewer keeps the connection panel and trace export controls available', () => {
   assert.match(html, /id="toolbar-toggle"/);
   assert.match(html, /data-action="connection"/);

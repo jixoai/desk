@@ -4,9 +4,9 @@
 # 为什么不能只靠 npm 的软链：npm 生成的 bin 用 `#!/usr/bin/env node`，
 # 谁在 PATH 前面就用谁。GUI 应用（launchd 只给 /usr/bin:/bin:/usr/sbin:/sbin）
 # 和非交互 shell 的 PATH 上往往只有系统自带的旧 node（本机 /usr/local/bin/node 是 v16），
-# 而 desk 与它拉起的 screen-relay 都要求 Node >= 20。
+# 而 desk 与它拉起的 screen-relay 都要求 Node >= 22。
 #
-# 所以这里：挑一个 >= 20 的 node -> 把包装进 prefix -> 写一个把该 node 与它的 bin
+# 所以这里：挑一个 >= 22 的 node -> 把包装进 prefix -> 写一个把该 node 与它的 bin
 # 目录固定下来的启动壳。screen-relay 不随 desk 打包，需要能在 PATH 上找到，
 # 因此壳里把 node 的 bin 目录放在最前。
 #
@@ -28,7 +28,7 @@ major_of() {
   "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0
 }
 
-# 1. 挑一个 Node >= 20：先 shell 里的，再常见安装位。
+# 1. 挑一个 Node >= 22：先 shell 里的，再常见安装位。
 NODE=""
 for candidate in \
   "$(command -v node 2>/dev/null || true)" \
@@ -37,10 +37,10 @@ for candidate in \
   "$HOME/.vite-plus/bin/node" \
   "$HOME/.local/bin/node"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
-  if [ "$(major_of "$candidate")" -ge 20 ]; then NODE="$candidate"; break; fi
+  if [ "$(major_of "$candidate")" -ge 22 ]; then NODE="$candidate"; break; fi
 done
 if [ -z "$NODE" ]; then
-  echo "需要 Node >= 20：请先安装新版 Node（brew install node）" >&2
+  echo "需要 Node >= 22：请先安装新版 Node（brew install node）" >&2
   exit 1
 fi
 NODE_BIN="$(cd "$(dirname "$NODE")" && pwd)"
