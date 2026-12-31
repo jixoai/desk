@@ -98,7 +98,7 @@ jobs:
       - name: desk-engine launcher smoke (macOS)
         if: runner.os == 'macOS'
         run: |
-          APP="apps/desk-engine/.nsh/out/desk-engine.app"
+          APP="$PWD/apps/desk-engine/.nsh/out/desk-engine.app"
           rm -rf /tmp/desk-engine-smoke && mkdir -p /tmp/desk-engine-smoke
           open -g -n -a "$APP" --args --socket /tmp/desk-engine-smoke/desk-engine.sock --log /tmp/desk-engine-smoke/engine.log --idle
           for i in $(seq 1 40); do

@@ -195,7 +195,7 @@ function PermissionsPage() {
           <CardFooter justify="start">
             <Button variant="primary" label="打开系统设置" onPress={() => { grant(current() as PermissionId); }} />
             <Button variant="outline" label="在访达中显示" onPress={() => { void revealApp(); }} />
-            <Button variant="secondary" label="重新检测" onPress={() => { refreshProbe(); }} />
+            <Button variant="secondary" label="重新检测" onPress={() => { void refreshProbe(); }} />
           </CardFooter>
         </Card>
       ) : null}
@@ -324,7 +324,7 @@ function ServicePage(props: { onOpenPermissions: () => void }) {
             if (url !== "") openUrl(url);
           }}
         />
-        <Button variant="secondary" label="重新检测权限" onPress={() => { refreshProbe(); }} />
+        <Button variant="secondary" label="重新检测权限" onPress={() => { void refreshProbe(); }} />
       </View>
 
       {lines().length > 0 ? (
@@ -443,7 +443,7 @@ mount(() => (
     id="main"
     defaultSize={{ width: 860, height: 700 }}
     defaultPosition="center"
-    onFocusChange={(event) => { if (event.focused) refreshProbe(); }}
+    onFocusChange={(event) => { if (event.focused) void refreshProbe(); }}
   >
     <App />
   </Window>
