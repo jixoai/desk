@@ -120,6 +120,27 @@ scripts/install-app.sh                 # 打包 → 安装到 /Applications
 写入并校验许可后用同一身份重签，再替换 `/Applications/fde2e desk.app` 并注册到
 LaunchServices。
 
+### 签名与公证（本地 / CI）
+
+凭据包与 CU 项目同源：主仓根 `apple-notary-credentials-20261022.zip`（`.env.team` 的
+`APPLE_NOTARY_ZIP_PASS` / `APPLE_P12_PASS`），CI 用三个仓级 secrets
+`APPLE_NOTARY_ZIP_B64` / `APPLE_NOTARY_ZIP_PASS` / `APPLE_P12_PASS`（key-id 由 p8 文件名推导、
+issuer 由 zip 内 README 解析，均不入库）。`release.yml` 的 `mac-app` job 在凭据齐全时走
+签名+公证全链，缺失时降级 ad-hoc 验证构建（不红跑，产物标注不可分发）。
+
+本地 / CI 统一入口（先产出 `.app` 与许可，再深签）：
+
+```bash
+NSH_SIGN_IDENTITY=adhoc bash apps/fde2e-desk/scripts/install-app.sh --package-only
+# 本机已解压凭据目录（或给三件 APPLE_NOTARY_* env）
+APPLE_CREDENTIALS_DIR=/path/to/creds APPLE_P12_PASS=... \
+  bash apps/fde2e-desk/scripts/sign-notarize-app.sh --out-dir dist-macos
+```
+
+脚本按 `ditto zip → notarytool submit --wait → stapler staple/validate → spctl 断言
+accepted/Notarized Developer ID → 重建 dmg → 重新公证 staple dmg` 顺序执行，并在退出时
+删除临时钥匙串与凭据目录。`APPLE_SKIP_NOTARY=1` 可跳过公证只验签名。
+
 ### 许可写入、重签与公证顺序（签名机复核）
 
 写入 `Contents/Resources/licenses/` 会改变 bundle 资源，所以顺序必须是：
