@@ -17,8 +17,8 @@
 #      本机手动验证最省事；只读取该目录，不修改。
 #      两种路径都必须提供 APPLE_P12_PASS（p12 导入密码）。
 # 可选：
-#   APPLE_SIGN_IDENTITY  身份名，默认 "Developer ID Application: kai liao (5ZB5F9Q2M9)"；
-#                        钥匙串里找到的身份名优先
+#   身份名取临时钥匙串里找到的 Developer ID Application 身份（默认证书即
+#   "Developer ID Application: kai liao (5ZB5F9Q2M9)"）
 #   APPLE_KEY_ID         覆盖从 p8 文件名推导的 key-id
 #   APPLE_ISSUER         覆盖从 README 解析的 issuer
 #   APPLE_SKIP_NOTARY=1  只做签名+校验（本地快速验证，不提交公证）
@@ -64,8 +64,21 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 TMP_CREDS=""
 OLD_KEYCHAINS=""
 KC=""
+ORIG_ENT=""
+STAGE=""
+MNT=""
 
 cleanup() {
+  if [ -n "$MNT" ] && [ -d "$MNT" ]; then
+    hdiutil detach "$MNT" > /dev/null 2>&1 || true
+    rmdir "$MNT" 2>/dev/null || true
+  fi
+  if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
+    rm -rf "$STAGE"
+  fi
+  if [ -n "$ORIG_ENT" ] && [ -f "$ORIG_ENT" ]; then
+    rm -f "$ORIG_ENT"
+  fi
   if [ -n "$KC" ] && [ -f "$KC" ]; then
     security delete-keychain "$KC" 2>/dev/null || rm -f "$KC"
   fi
@@ -114,7 +127,7 @@ case "$KEY_ID" in
   ""|*[!A-Za-z0-9]*) echo "key-id 推导失败：'$KEY_ID'" >&2; exit 1 ;;
 esac
 [ -n "$ISSUER" ] || { echo "无法解析 issuer（README 里没有 Issuer ID 行）；可用 APPLE_ISSUER 显式传入" >&2; exit 1; }
-echo "==> 凭据就绪：key-id=${KEY_ID}（issuer 已解析，不打印）"
+echo "==> 凭据就绪（key-id 与 issuer 已解析，不打印）"
 
 # ---- 2. 临时钥匙串导入 p12 ----
 OLD_KEYCHAINS="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
@@ -153,7 +166,7 @@ while IFS= read -r -d '' file; do
   if file -b "$file" | grep -q "Mach-O"; then
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" "$file"
   fi
-done < <(find "$APP" -type f \( -perm -111 -o -name "*.dylib" -o -name "*.so" \) -print0 2>/dev/null)
+done < <(find "$APP" -type f \( -perm -100 -o -name "*.dylib" -o -name "*.so" \) -print0 2>/dev/null)
 
 if [ ${#ENT_ARGS[@]} -gt 0 ]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" --entitlements "$ORIG_ENT" "$APP"
@@ -167,8 +180,10 @@ codesign -dv --verbose=4 "$APP" 2>&1 | grep -E 'Authority|TeamIdentifier|Timesta
 # ---- 4. 打包 zip（notarytool 不接受裸 .app） ----
 APP_BASENAME="$(basename "$APP" .app)"
 ARCH="$(uname -m)"
-ZIP="$OUT_DIR/FDE2E-Desk-macos-${ARCH}.zip"
-DMG="$OUT_DIR/FDE2E-Desk-macos-${ARCH}.dmg"
+SUFFIX=""
+if [ "${APPLE_SKIP_NOTARY:-0}" = "1" ]; then SUFFIX="-UNNOTARIZED"; fi
+ZIP="$OUT_DIR/FDE2E-Desk-macos-${ARCH}${SUFFIX}.zip"
+DMG="$OUT_DIR/FDE2E-Desk-macos-${ARCH}${SUFFIX}.dmg"
 rm -f "$ZIP" "$DMG" "$OUT_DIR/SHA256SUMS.txt"
 ditto -c -k --keepParent --sequesterRsrc "$APP" "$ZIP"
 

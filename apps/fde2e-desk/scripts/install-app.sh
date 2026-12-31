@@ -95,7 +95,9 @@ resign_app() {
   if [ "$has_entitlements" -eq 1 ]; then
     args+=(--entitlements "$entitlements")
   fi
-  if [ "$runtime" -eq 1 ]; then
+  # Developer ID 必须带 hardened runtime：nsh package --sign - 产出的是 ad-hoc
+  # 签名（flags 只有 0x2(adhoc)），不能靠检测原 flags 推断 runtime。
+  if [ "$sign_id" != "-" ] || [ "$runtime" -eq 1 ]; then
     args+=(--options runtime)
   fi
   codesign "${args[@]}" "$app"

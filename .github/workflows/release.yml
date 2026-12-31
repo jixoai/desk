@@ -78,6 +78,8 @@ jobs:
     name: mac-app (macOS arm64 sign + notarize)
     runs-on: macos-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,4 +150,5 @@ jobs:
             security delete-keychain "$KC" 2>/dev/null || rm -f "$KC"
             echo "  deleted leftover temp keychain"
           fi
+          rm -rf "${TMPDIR:-/tmp}"/fde2e-desk-notary-* 2>/dev/null || true
           echo "hygiene sweep done"

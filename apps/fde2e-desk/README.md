@@ -115,10 +115,10 @@ scripts/install-app.sh --package-only  # 打包 + 许可 + 重签验证，不装
 scripts/install-app.sh                 # 打包 → 安装到 /Applications
 ```
 
-安装脚本用 `nsh package --target macos --sign <Developer ID>` 打包（本机默认身份
-`Developer ID Application: kai liao (5ZB5F9Q2M9)`，可用 `NSH_SIGN_IDENTITY` 覆盖），
-写入并校验许可后用同一身份重签，再替换 `/Applications/fde2e desk.app` 并注册到
-LaunchServices。
+安装脚本先以 `nsh package --target macos --sign -` 产出 ad-hoc `.app`，写入并校验
+许可后，用 Developer ID（默认 `Developer ID Application: kai liao (5ZB5F9Q2M9)`，可用
+`NSH_SIGN_IDENTITY` 覆盖）带 `--timestamp` 与 hardened runtime 重签（`CODESIGN_KEYCHAIN`
+可指定临时钥匙串），再替换 `/Applications/fde2e desk.app` 并注册到 LaunchServices。
 
 ### 签名与公证（本地 / CI）
 
@@ -153,10 +153,9 @@ accepted/Notarized Developer ID → 重建 dmg → 重新公证 staple dmg` 顺�
 
 重签必须发生在公证/staple 之前；公证后再改资源或重签都会让封条/公证失效。
 
-脚本重签**不带 `--timestamp`**：本机自用可以；对外分发前应在签名机按原身份、
-entitlements、runtime 补一次带 `--timestamp` 的最终签名（Developer ID 需要访问
-Apple 时间戳服务；ad-hoc 不支持 `--timestamp`，CI 的 ad-hoc 路径不受影响），然后再
-公证/staple。示例：`codesign --force --deep --sign "$ID" --options runtime --entitlements <plist> --timestamp "fde2e desk.app"`。
+`install-app.sh` 的 Developer ID 重签已带 `--timestamp` 与 `--options runtime`（ad-hoc
+不支持 `--timestamp`，CI 的 ad-hoc 路径不受影响）；对外分发请直接用
+`sign-notarize-app.sh` 或 `release.yml` 的 `mac-app` job 完成签名+公证+staple 全链。示例：`codesign --force --deep --sign "$ID" --options runtime --entitlements <plist> --timestamp "fde2e desk.app"`。
 
 Developer ID 签名机核对命令（CI `native` job 只跑
 `NSH_SIGN_IDENTITY=adhoc ... --package-only`，**不覆盖** Developer ID 签名、

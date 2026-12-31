@@ -9,7 +9,7 @@
 #### Scenario: 三件 secrets 齐全时 CI 走签名公证全链
 
 - **WHEN** `mac-app` job 检测到 `APPLE_NOTARY_ZIP_B64`、`APPLE_NOTARY_ZIP_PASS`、`APPLE_P12_PASS` 均存在
-- **THEN** 它 SHALL 以 Developer ID 打包并签名、公证、staple，`spctl` 验收通过，产出带 `packageSha` 的 zip 与 dmg 附件
+- **THEN** 它 SHALL 以 Developer ID 打包并签名、公证、staple，`spctl` 验收通过，产出 zip、dmg 与 `SHA256SUMS.txt` 附件
 
 #### Scenario: 凭据缺失时降级为 ad-hoc 验证构建
 
