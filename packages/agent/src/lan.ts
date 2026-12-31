@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomToken } from '@fde2e/desk-shared';
 import type { Logger } from './log.js';
 import { ensureEngine } from './engine.js';
-import { screenRelayToken } from './screen-relay.js';
+import { engineTokenFromFile } from './engine-control.js';
 import { startLocalProxy } from './local-proxy.js';
 import { startRtcBridge } from './rtc.js';
 import { isMac, stateDir } from './paths.js';
@@ -80,7 +80,7 @@ export async function runLan(options: LanOptions, log: Logger): Promise<void> {
     // 每次都重读 token 文件，而不是复用启动时的快照：引擎一旦重启就会轮换 token，
     // 代理若继续注入旧值，每个请求都会被引擎拒绝——现象是画面停在 ws-connecting，
     // 连 WebSocket 流都拿不到，看起来像服务坏了。
-    getEngineToken: () => screenRelayToken(engine.status) ?? engine.token,
+    getEngineToken: () => engineTokenFromFile(engine.status.tokenFile) ?? engine.token,
     key,
     getPaused: () => readPauseState().paused,
     log,

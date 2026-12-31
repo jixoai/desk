@@ -27,12 +27,12 @@ export const STEP_META: Record<PermissionId, StepMeta> = {
   accessibility: {
     title: "辅助功能",
     what: "把键鼠事件送进这台 Mac",
-    why: "远程操作靠模拟真实输入事件。没有它，看得到画面但点不动。",
+    why: "远程操作靠 desk-engine 模拟真实输入事件。没有它，看得到画面但点不动。",
   },
   screen_recording: {
     title: "屏幕录制",
     what: "读取屏幕画面并编码成视频流",
-    why: "引擎通过系统录屏接口取画面，这是整条链路的画面来源。",
+    why: "引擎壳 desk-engine（dev.fde2e.engine）通过系统录屏接口取画面，这是整条链路的画面来源。",
   },
 };
 

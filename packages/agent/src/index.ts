@@ -1,6 +1,7 @@
 export { loadConfig, saveConfig, requireConfig, normalizeServerUrl } from './config.js';
 export { enrollDevice, type EnrollOptions } from './enroll.js';
-export { ensureEngine, type EngineHandle, type EngineMode } from './engine.js';
+export { ensureEngine, stopEngine, enginePermissions, type EngineHandle, type EngineMode } from './engine.js';
+export { engineControl, engineControlStatus, resolveEngineApp, type EnginePermissions } from './engine-control.js';
 export { TunnelClient, type TunnelOptions } from './tunnel.js';
 export { runLan, type LanOptions } from './lan.js';
 export { runDoctor } from './doctor.js';

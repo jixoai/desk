@@ -558,7 +558,7 @@ test('engine startup failure does not stop desk-cu or close its stdin', async ()
     sleep: async () => {},
     ensure: async () => {
       attempts += 1;
-      throw new Error('screen-relay exited with code 1');
+      throw new Error('relay-engine exited with code 1');
     },
   });
   assert.equal(engine, null);

@@ -3,7 +3,7 @@ import { closeSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSyn
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { logPath, pidPath, stateDir } from './paths.js';
-import { screenRelayDown } from './screen-relay.js';
+import { stopEngine } from './engine.js';
 import type { Logger } from './log.js';
 
 export interface DaemonStatus {
@@ -130,14 +130,14 @@ export async function startDaemon(log: Logger, port = 8080): Promise<DaemonStatu
   throw new Error('后台 agent 启动确认超时');
 }
 
-export async function stopDaemon(log: Logger, downEngine = screenRelayDown): Promise<void> {
+export async function stopDaemon(log: Logger, downEngine = async () => { await stopEngine(log); }): Promise<void> {
   const releaseLock = acquireAgentLock();
   try {
     const { running, pid } = daemonStatus();
     if (!running || !pid) {
       const stale = readPid();
       if (stale && !isAlive(stale) && readPid() === stale) removePidFile();
-      log.info('后台 agent 未在运行，未停止 screen-relay');
+      log.info('后台 agent 未在运行，未停止 desk 引擎');
       return;
     }
     try { process.kill(pid, 'SIGTERM'); } catch { /* ignore */ }
@@ -149,11 +149,11 @@ export async function stopDaemon(log: Logger, downEngine = screenRelayDown): Pro
       try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
       log.warn(`强制结束了 agent 进程 (pid ${pid})`);
     }
-    if (isAlive(pid)) throw new Error(`agent 进程 ${pid} 仍在运行，保留 screen-relay 状态`);
+    if (isAlive(pid)) throw new Error(`agent 进程 ${pid} 仍在运行，保留 desk 引擎状态`);
     if (readPid() === pid) removePidFile();
     await downEngine();
     log.info('后台 agent 已停止');
-    log.info('screen-relay 会话已停止');
+    log.info('desk 引擎已停止');
   } finally {
     releaseLock();
   }

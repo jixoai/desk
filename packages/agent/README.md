@@ -2,20 +2,21 @@
 
 # @fde2e/desk-agent
 
-Desk 的设备端 CLI（bin：`desk`）。负责三件事：用一次性注册码把本机注册到 relay、维持到 relay 的反向 WSS 隧道、把 screen-relay engine 以「带 token 的回环客户端」方式接上。
+Desk 的设备端 CLI（bin：`desk`）。负责三件事：用一次性注册码把本机注册到 relay、维持到 relay 的反向 WSS 隧道、管理 desk 自有引擎内核（macOS 经 `desk-engine.app` 控制口，其它平台直接 spawn 内置 `relay-engine`）。
 
 > 当前随仓库分发，未发布到公共 npm registry。完整产品说明见[仓库根 README](../../README.md)。
 
 ## 安装
 
-需要 Node.js ≥ 22，以及 screen-relay（提供 engine）。
+需要 Node.js ≥ 22；引擎内核随发布包内置。
 
 ```bash
 pnpm install
 pnpm --filter @fde2e/desk-agent build
 npm link ./packages/agent        # 之后可直接用 devices；或 node packages/agent/dist/cli.js
 
-npm i -g screen-relay            # engine；也可用 SCREEN_RELAY_BIN 指向已有可执行文件
+# macOS 还需安装 desk-engine.app（权限归 dev.fde2e.engine）
+apps/desk-engine/scripts/install-engine-app.sh
 ```
 
 ## 最小示例
@@ -35,7 +36,7 @@ desk doctor
 | --- | --- |
 | `enroll <serverUrl> --code <CODE> [--name NAME]` | 注册本机，写入 `~/.config/fde2e-desk/config.json`（0600） |
 | `up [-d] [--port 8080]` | 确保 engine 在 `127.0.0.1:<port>` 就绪、拉起并守护 `desk-cu`，然后连接 relay；默认前台 |
-| `down` | 停止后台 agent、`desk-cu` 与 screen-relay 会话 |
+| `down` | 停止后台 agent、`desk-cu` 与 desk 引擎 |
 | `status [--json]` | 注册信息、后台进程、engine 会话、relay 可达性 |
 | `lan [--port 8080] [--proxy-port 8081] [--bind 0.0.0.0] [--json]` | 局域网直连（engine 仍只绑回环，另起局域网代理） |
 | `doctor [--json] [--open]` | 自检依赖、macOS 权限、engine 会话、relay 连通性 |
@@ -82,7 +83,7 @@ desk doctor
 
 | 变量 | 说明 |
 | --- | --- |
-| `SCREEN_RELAY_BIN` | 显式指定 screen-relay 可执行文件；否则依次尝试本包依赖、`PATH` |
+| `DESK_ENGINE_APP` | 显式指定 `desk-engine.app`；否则查 `/Applications`、`~/Applications`、源码树 |
 | `DESK_CU_BIN` | 显式指定 `desk-cu` 可执行文件；设置后不再回退，路径无效则 CU 不可用（fail-closed）。未设置时依次尝试发布包 `bin/<platform>-<arch>/`、仓库 `go/bin/`、`PATH` |
 | `DESK_CU_PORT` | 固定 CU 回环端口（默认 `0` 由系统分配，仅调试/受限环境使用） |
 | `DESK_CU_STATE_DIR` / `DESK_CU_CONFIG_DIR` | 覆盖 CU 的状态 / 配置根目录（agent 与 `desk-cu` 共用） |

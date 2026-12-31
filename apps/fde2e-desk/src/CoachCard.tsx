@@ -65,13 +65,13 @@ export function CoachCard() {
             <View style={{ gap: 8 }}>
               <Alert
                 tone="info"
-                title="列表里已经有 fde2e desk"
+                title="列表里已经有 desk-engine"
                 description="打开它右边的开关。"
               />
               <Alert
                 tone="warning"
                 title="列表里没有它"
-                description="点列表下方的「＋」，选择「应用程序」里的 fde2e desk；或者点下面的「在访达中显示」，把访达里的 fde2e desk 直接拖进列表。"
+                description="点列表下方的「＋」，选择「应用程序」里的 desk-engine；或者点下面的「在访达中显示」，把访达里的 desk-engine 直接拖进列表。"
               />
             </View>
           )}

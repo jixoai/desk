@@ -32,11 +32,13 @@ set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP=""
+ENGINE_APP=""
 OUT_DIR="$PWD/dist-macos"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --app) APP="${2:-}"; shift 2 ;;
+    --engine-app) ENGINE_APP="${2:-}"; shift 2 ;;
     --out-dir) OUT_DIR="${2:-}"; shift 2 ;;
     -h|--help)
       sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
@@ -57,6 +59,17 @@ fi
   echo "许可文件缺失：先跑 install-app.sh --package-only（写入 licenses 后再签名）" >&2
   exit 1
 }
+if [ -z "$ENGINE_APP" ]; then
+  CANDIDATE="$(cd "$APP_DIR/../.." && pwd)/apps/desk-engine/.nsh/out/desk-engine.app"
+  if [ -d "$CANDIDATE" ]; then ENGINE_APP="$CANDIDATE"; fi
+fi
+if [ -n "$ENGINE_APP" ]; then
+  [ -d "$ENGINE_APP" ] || { echo "desk-engine.app 不存在：$ENGINE_APP" >&2; exit 1; }
+  [ -f "$ENGINE_APP/Contents/Resources/licenses/engine-LICENSE.txt" ] || {
+    echo "desk-engine.app 缺少许可文件：先跑 apps/desk-engine/scripts/build.sh" >&2
+    exit 1
+  }
+fi
 
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
@@ -149,33 +162,38 @@ IDENTITY_IN_KC="$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/D
 SIGN_IDENTITY="$IDENTITY_IN_KC"
 echo "==> 签名身份：$SIGN_IDENTITY"
 
+deep_sign_app() {
+  local target="$1"
+  local orig_ent
+  orig_ent="$(mktemp "${TMPDIR:-/tmp}/fde2e-desk-entitlements.XXXXXX")"
+  local ent_args=()
+  if codesign -d --entitlements :- "$target" > "$orig_ent" 2>/dev/null && [ -s "$orig_ent" ]; then
+    ent_args=(--entitlements "$orig_ent")
+  fi
+  local target_exec
+  target_exec="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$target/Contents/Info.plist" 2>/dev/null || basename "${target%.app}")"
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      "$target/Contents/MacOS/$target_exec") continue ;;
+    esac
+    if file -b "$file" | grep -q "Mach-O"; then
+      codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" "${ent_args[@]}" "$file"
+    fi
+  done < <(find "$target" -type f \( -perm -100 -o -name "*.dylib" -o -name "*.so" \) -print0 2>/dev/null)
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" "${ent_args[@]}" "$target"
+  rm -f "$orig_ent"
+  codesign --verify --deep --strict --verbose=2 "$target"
+  codesign -dv --verbose=4 "$target" 2>&1 | grep -E 'Authority|TeamIdentifier|Timestamp|Identifier=' | sed 's/^/    /'
+}
+
+if [ -n "$ENGINE_APP" ]; then
+  echo "==> 深签 desk-engine.app（权限归因到 dev.fde2e.engine）"
+  deep_sign_app "$ENGINE_APP"
+fi
+
 # ---- 3. 深签 .app（内嵌 Mach-O 先、外壳后） ----
 echo "==> 深签：$APP"
-ORIG_ENT="$(mktemp "${TMPDIR:-/tmp}/fde2e-desk-entitlements.XXXXXX")"
-if codesign -d --entitlements :- "$APP" > "$ORIG_ENT" 2>/dev/null && [ -s "$ORIG_ENT" ]; then
-  ENT_ARGS=(--entitlements "$ORIG_ENT")
-else
-  ENT_ARGS=()
-fi
-APP_EXEC="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null || basename "${APP%.app}")"
-# 先签 bundle 内所有非外壳的 Mach-O（框架/插件/辅助二进制），再签外壳
-while IFS= read -r -d '' file; do
-  case "$file" in
-    "$APP/Contents/MacOS/$APP_EXEC") continue ;;
-  esac
-  if file -b "$file" | grep -q "Mach-O"; then
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" "$file"
-  fi
-done < <(find "$APP" -type f \( -perm -100 -o -name "*.dylib" -o -name "*.so" \) -print0 2>/dev/null)
-
-if [ ${#ENT_ARGS[@]} -gt 0 ]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" --entitlements "$ORIG_ENT" "$APP"
-else
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --keychain "$KC" "$APP"
-fi
-rm -f "$ORIG_ENT"
-codesign --verify --deep --strict --verbose=2 "$APP"
-codesign -dv --verbose=4 "$APP" 2>&1 | grep -E 'Authority|TeamIdentifier|Timestamp|Identifier=' | sed 's/^/    /'
+deep_sign_app "$APP"
 
 # ---- 4. 打包 zip（notarytool 不接受裸 .app） ----
 APP_BASENAME="$(basename "$APP" .app)"
@@ -185,7 +203,11 @@ if [ "${APPLE_SKIP_NOTARY:-0}" = "1" ]; then SUFFIX="-UNNOTARIZED"; fi
 ZIP="$OUT_DIR/FDE2E-Desk-macos-${ARCH}${SUFFIX}.zip"
 DMG="$OUT_DIR/FDE2E-Desk-macos-${ARCH}${SUFFIX}.dmg"
 rm -f "$ZIP" "$DMG" "$OUT_DIR/SHA256SUMS.txt"
-ditto -c -k --keepParent --sequesterRsrc "$APP" "$ZIP"
+STAGE_ZIP="$(mktemp -d "${TMPDIR:-/tmp}/fde2e-desk-zip-XXXXXX")"
+cp -R "$APP" "$STAGE_ZIP/"
+if [ -n "$ENGINE_APP" ]; then cp -R "$ENGINE_APP" "$STAGE_ZIP/"; fi
+ditto -c -k --keepParent --sequesterRsrc "$STAGE_ZIP" "$ZIP"
+rm -rf "$STAGE_ZIP"
 
 # ---- 5. 公证 zip ----
 if [ "${APPLE_SKIP_NOTARY:-0}" = "1" ]; then
@@ -196,11 +218,16 @@ else
   echo "==> staple .app（离线票写进 bundle，再打 dmg）"
   xcrun stapler staple "$APP"
   xcrun stapler validate "$APP"
+  if [ -n "$ENGINE_APP" ]; then
+    xcrun stapler staple "$ENGINE_APP"
+    xcrun stapler validate "$ENGINE_APP"
+  fi
 fi
 
 # ---- 6. 用已 staple 的 app 重建 dmg，再公证 dmg ----
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/fde2e-desk-dmg-XXXXXX")"
 cp -R "$APP" "$STAGE/"
+if [ -n "$ENGINE_APP" ]; then cp -R "$ENGINE_APP" "$STAGE/"; fi
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "fde2e desk" -srcfolder "$STAGE" -ov -format UDZO "$DMG" > /dev/null
 rm -rf "$STAGE"
@@ -216,6 +243,7 @@ if [ "${APPLE_SKIP_NOTARY:-0}" != "1" ]; then
   MNT="$(mktemp -d "${TMPDIR:-/tmp}/fde2e-desk-mnt-XXXXXX")"
   hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" > /dev/null
   xcrun stapler validate "$MNT/$APP_BASENAME.app"
+  if [ -n "$ENGINE_APP" ]; then xcrun stapler validate "$MNT/desk-engine.app"; fi
   hdiutil detach "$MNT" > /dev/null
   rmdir "$MNT" 2>/dev/null || true
   spctl_out="$(spctl -a -t exec -vv "$APP" 2>&1 || true)"

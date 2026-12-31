@@ -180,13 +180,13 @@ function PermissionsPage() {
                 所以必须把"列表里有 / 没有"两条路径都写清楚，不能假设它已自动出现。 */}
             <Alert
               tone="info"
-              title="列表里已经有 fde2e desk"
+              title="列表里已经有 desk-engine"
               description="打开它右边的开关。"
             />
             <Alert
               tone="warning"
               title="列表里没有它（最常见）"
-              description="点列表下方的「＋」，选择「应用程序」里的 fde2e desk；或者点「在访达中显示」，把访达里的 fde2e desk 直接拖进列表。"
+              description="点列表下方的「＋」，选择「应用程序」里的 desk-engine；或者点「在访达中显示」，把访达里的 desk-engine 直接拖进列表。"
             />
             <Text style={{ fontSize: 12, lineHeight: 18, color: text.muted() }}>
               点「打开系统设置」后会浮出一张引导卡，停在系统设置上方、不抢焦点；勾上后它会自己变绿。
@@ -195,7 +195,7 @@ function PermissionsPage() {
           <CardFooter justify="start">
             <Button variant="primary" label="打开系统设置" onPress={() => { grant(current() as PermissionId); }} />
             <Button variant="outline" label="在访达中显示" onPress={() => { void revealApp(); }} />
-            <Button variant="secondary" label="重新检测" onPress={() => { refreshProbe(); }} />
+            <Button variant="secondary" label="重新检测" onPress={() => { void refreshProbe(); }} />
           </CardFooter>
         </Card>
       ) : null}
@@ -210,8 +210,8 @@ function PermissionsPage() {
           </CardHeader>
           <CardContent>
             <Text style={{ fontSize: 12, lineHeight: 18, color: text.muted() }}>
-              若重启后仍未生效，多半是系统里那条记录绑的还是旧版本应用的签名：开关看着是开的，
-              探针却读不到。点下面的「重置授权记录」清掉它，再重新勾一次即可。
+              权限归 desk-engine（dev.fde2e.engine）所有：勾选后重启 desk-engine 即可生效，
+              不需要重启 fde2e desk。若仍读不到，点「重置授权记录」清掉旧签名记录再重新勾选。
             </Text>
           </CardContent>
           <CardFooter justify="start">
@@ -324,7 +324,7 @@ function ServicePage(props: { onOpenPermissions: () => void }) {
             if (url !== "") openUrl(url);
           }}
         />
-        <Button variant="secondary" label="重新检测权限" onPress={() => { refreshProbe(); }} />
+        <Button variant="secondary" label="重新检测权限" onPress={() => { void refreshProbe(); }} />
       </View>
 
       {lines().length > 0 ? (
@@ -443,7 +443,7 @@ mount(() => (
     id="main"
     defaultSize={{ width: 860, height: 700 }}
     defaultPosition="center"
-    onFocusChange={(event) => { if (event.focused) refreshProbe(); }}
+    onFocusChange={(event) => { if (event.focused) void refreshProbe(); }}
   >
     <App />
   </Window>

@@ -49,11 +49,17 @@
 - 会话与 relay 票据绑定：一个 viewer 页面一个 PeerConnection，页面关闭即回收。
 
 ### ADR-3 引擎：pin 版本 + CI 预编译，agent 直接 spawn
-- 不再依赖 `screen-relay` npm CLI 与它的 supervisor/session.json。
-- agent 直接以子进程拉起 `relay-engine`，自己传 `--port`、`--token-file`、后端、fps、码率等参数。
-- 引擎保持上游原样（WS-only），无 fork 行为改动；上游升级＝换二进制 + 跑一遍回归。
+- 不再依赖 `screen-relay` npm CLI 与它的 supervisor/session.json（已落地：`screen-relay.ts` 删除）。
+- macOS 由 `desk-engine.app` 拉起内置内核；其它平台 agent 直接 spawn 发布包内置的 `relay-engine`，
+  自己传 `--port`、`--token-file`、后端、fps、码率等参数。
+- 内核源码 vendor 在 `engine/`（screen-relay fork `hevc-lanes`，含 HEVC/AV1 多 lane），随仓库维护与 CI 预编译。
 
 ### ADR-4 macOS 权限：CLI 现场生成 app，一次性授权
+
+> 2026-12-31 实施更新：权限责任进程落地为独立的 **`desk-engine.app`**（bundle id `dev.fde2e.engine`，`LSUIElement`），
+> 应用层 `fde2e desk.app` 只负责引导/服务托管并读取引擎壳上报的权限快照。引擎壳是稳定 launcher，
+> spawn `Contents/MacOS/relay-engine-<ver>`，通过 0600 Unix socket 的 `status/permissions/request/ensure/stop`
+> 控制口与 agent/应用对话。授权后重启引擎壳即可，不需要重启 `fde2e desk.app`。
 - `desk app install` 在本地生成 `/Applications/fde2e desk.app`，ad-hoc 签名 `codesign -s -`。
 - **不公证**：本地生成的文件没有 `com.apple.quarantine`，Gatekeeper 不拦（已验证）。
 - **TCC 归因已实测**：通过 LaunchServices 启动后，屏幕录制权限归因到 `dev.fde2e.desk`，不是 Terminal。

@@ -7,13 +7,13 @@ import { loadConfig, requireConfig } from './config.js';
 import { startCuService, type CuService } from './cu.js';
 import { claimAgentPid, daemonStatus, readPid, removePidFile, startDaemon, stopDaemon } from './daemon.js';
 import { runDoctor } from './doctor.js';
-import { checkEngine, ensureEngineWithRetry, recoverEngine, type EngineHandle } from './engine.js';
+import { checkEngine, engineLogTail, ensureEngineWithRetry, recoverEngine, stopEngine, type EngineHandle } from './engine.js';
 import { enrollDevice } from './enroll.js';
 import { runLan } from './lan.js';
 import { bold, createLogger, dim, green, red, yellow } from './log.js';
 import { logPath } from './paths.js';
 import { startRtcBridge, type RtcBridge } from './rtc.js';
-import { screenRelayStatus, screenRelayToken } from './screen-relay.js';
+import { engineControlStatus, engineTokenFromFile } from './engine-control.js';
 import { serviceInstall, serviceStatus, serviceUninstall } from './service.js';
 import { readPauseState, writePauseState } from './pause.js';
 import { TunnelClient } from './tunnel.js';
@@ -22,15 +22,15 @@ import { kernelInfo } from './kernel.js';
 
 const log = createLogger('desk');
 
-const HELP = `${bold(BRAND)} — 注册设备并通过浏览器远程控制 (基于 screen-relay)
+const HELP = `${bold(BRAND)} — 注册设备并通过浏览器远程控制（desk 自有引擎内核）
 
 ${bold('用法')}
   desk <命令> [参数]
 
 ${bold('命令')}
   enroll <serverUrl> --code <CODE> [--name 名称]   把本机注册到 relay
-  up [-d] [--port 8080]                            启动 screen-relay 并连接 relay（默认前台）
-  down                                             停止后台 agent 与 screen-relay
+  up [-d] [--port 8080]                            启动 desk 引擎并连接 relay（默认前台）
+  down                                             停止后台 agent 与 desk 引擎
   status [--json]                                  查看注册/在线/会话状态
   lan [--port 8080] [--proxy-port 8081] [--json]   局域网直连（无需 relay、无需证书）
   doctor [--json] [--open]                         自检：依赖、权限、连通性
@@ -149,6 +149,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   function shutdown(code: number): void {
     if (stopping) return;
     stopping = true;
+    void stopEngine(log);
     if (engineWatch) clearInterval(engineWatch);
     if (bridgeRestartTimer) clearTimeout(bridgeRestartTimer);
     cuAbort.abort();
@@ -182,14 +183,14 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
   while (!stopping && !engine) {
     engine = await ensureEngineWithRetry({ mode: { port }, log, isStopping: () => stopping });
     if (!engine && !stopping) {
-      log.error('screen-relay 多轮启动失败；agent 与 CU 服务保持运行，60s 后继续重试');
+      log.error('desk 引擎多轮启动失败；agent 与 CU 服务保持运行，60s 后继续重试');
       await waitWhileRunning(60_000);
     }
   }
   if (!engine || stopping) return 0;
   const engineHandle = engine;
 
-  log.info(`screen-relay 就绪: 127.0.0.1:${engineHandle.port}${engineHandle.token ? '（已生成 token）' : ''}`);
+  log.info(`desk 引擎就绪: 127.0.0.1:${engineHandle.port}${engineHandle.token ? '（已生成 token）' : ''}`);
 
   async function startBridge(): Promise<boolean> {
     if (stopping) return false;
@@ -246,13 +247,13 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     try {
       if (await recoverEngineOnce(handle)) return;
       while (!stopping) {
-        log.error('screen-relay 不可用，后台恢复中（CU 服务保持可用）');
+        log.error('desk 引擎不可用，后台恢复中（CU 服务保持可用）');
         const next = await ensureEngineWithRetry({
           mode: { port: handle.port }, log, isStopping: () => stopping, maxAttempts: 8,
         });
         if (!next) {
           if (stopping) return;
-          log.error('screen-relay 本轮恢复失败；agent 与 CU 保持运行，60s 后继续重试');
+          log.error('desk 引擎本轮恢复失败；agent 与 CU 保持运行，60s 后继续重试');
           await waitWhileRunning(60_000);
           continue;
         }
@@ -260,19 +261,19 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
         handle.token = next.token;
         handle.status = next.status;
         tunnel?.setEnginePort(next.port);
-        log.info('screen-relay 已恢复，隧道继续使用原端口');
+        log.info('desk 引擎已恢复，隧道继续使用原端口');
         if (!rtc) scheduleBridgeRestart();
         return;
       }
     } catch (error) {
-      log.error('screen-relay 恢复异常（agent 与 CU 保持运行）: ' + (error as Error).message);
+      log.error('desk 引擎恢复异常（agent 与 CU 保持运行）: ' + (error as Error).message);
     }
   }
 
   async function recoverEngineOnce(handle: EngineHandle): Promise<boolean> {
     if (await recoverEngine(handle, log)) {
       tunnel?.setEnginePort(handle.port);
-      log.info('screen-relay 已恢复，隧道继续使用原端口');
+      log.info('desk 引擎已恢复，隧道继续使用原端口');
       if (!rtc) scheduleBridgeRestart();
       return true;
     }
@@ -308,7 +309,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
     rtcPort: (rtc as RtcBridge | null)?.port,
     // Re-read the file instead of the startup snapshot: a restarted engine rotates the token
     // and would otherwise reject every later connection from this agent.
-    getEngineToken: () => screenRelayToken(engineHandle.status) ?? engineHandle.token,
+    getEngineToken: () => engineTokenFromFile(engineHandle.status.tokenFile) ?? engineHandle.token,
     hello,
     log,
     paused: pauseState.paused,
@@ -354,7 +355,7 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
       try {
         if (await checkEngine(engineHandle) || stopping) return;
         if (engineRecovery) return;
-        log.error(`screen-relay 已停止响应 127.0.0.1:${engineHandle.port}，后台恢复（CU 服务保持可用）`);
+        log.error(`desk 引擎已停止响应 127.0.0.1:${engineHandle.port}，后台恢复（CU 服务保持可用）`);
         engineRecovery = recoverEngineLoop(engineHandle).finally(() => { engineRecovery = null; });
       } catch (error) {
         log.error('引擎检查异常（agent 与 CU 保持运行）: ' + (error as Error).message);
@@ -377,7 +378,10 @@ async function cmdUp(flags: Parsed['flags']): Promise<number> {
 async function cmdStatus(flags: Parsed['flags']): Promise<number> {
   const config = loadConfig();
   const daemon = daemonStatus();
-  const session = await screenRelayStatus();
+  const control = await engineControlStatus();
+  const session = control && control.ok === true
+    ? { state: String(control.state ?? (control.ready ? 'ready' : 'stopped')), port: typeof control.port === 'number' ? control.port : undefined }
+    : null;
   let relayOk: boolean | null = null;
   if (config) {
     try {
@@ -390,7 +394,7 @@ async function cmdStatus(flags: Parsed['flags']): Promise<number> {
     enrolled: Boolean(config),
     device: config ? { name: config.name, slug: config.slug, serverUrl: config.serverUrl, viewerHost: config.viewerHost } : null,
     daemon,
-    session: session ? { state: session.state, port: session.port, url: session.url } : null,
+    session: session ? { state: session.state, port: session.port } : null,
     relayReachable: relayOk,
   };
   if (flags.json === true) {
@@ -408,7 +412,7 @@ async function cmdStatus(flags: Parsed['flags']): Promise<number> {
     console.log(`  设备          ${yellow('未注册 — desk enroll <serverUrl> --code <CODE>')}`);
   }
   console.log(`  后台 agent    ${daemon.running ? green(`运行中 (pid ${daemon.pid})`) : dim('未运行')}`);
-  console.log(`  screen-relay  ${session ? `${session.state} :${session.port ?? '?'}` : dim('未启动')}`);
+  console.log(`  desk 引擎     ${session ? `${session.state} :${session.port ?? '?'}` : dim('未启动')}`);
   console.log('');
   return 0;
 }

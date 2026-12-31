@@ -19,7 +19,35 @@ export type DeviceConfig = {
   serverUrl?: string;
 };
 
+const ENGINE_PERMISSIONS_FILE = "/engine-permissions.json";
+
+/**
+ * 权限的归属是 desk-engine.app（dev.fde2e.engine），不是本应用。
+ *
+ * desk-engine.app 把 TCC 探针每秒写到 ${dataDir}/engine-permissions.json；本应用
+ * 读这份快照，而不是问自己的 AXIsProcessTrusted（后者只会得到 false，因为权限
+ * 从来不属于 fde2e desk.app）。
+ */
+export function parseEngineProbe(raw: string | null): Probe | null {
+  if (raw === null || raw.trim() === "") return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      accessibility: parsed.accessibility === true,
+      screenRecording: parsed.screenRecording === true,
+      inputMonitoring: typeof parsed.inputMonitoring === "number" ? parsed.inputMonitoring : 2,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// desk-engine.app 与 agent 共用的状态目录（XDG_STATE_HOME 默认 ~/.local/state/fde2e-desk）；
+// nsh 运行时没有 node:fs，探测文件内容由异步刷新路径（refreshProbe）用 process.run 读取。
+let cachedEngineProbe: Probe | null = null;
+
 export function readProbe(): Probe {
+  if (cachedEngineProbe !== null) return cachedEngineProbe;
   return {
     accessibility: Permissions.accessibility(),
     screenRecording: Permissions.screenRecording(),
@@ -52,9 +80,26 @@ export const runningKernel = signal<KernelVersion | null>(null);
 export const codecPolicy = signal<Policy>({ ...DEFAULT_POLICY });
 export const restoring = signal(true);
 
-/** 重新读探针；窗口重新获得焦点、或用户点"重新检测"时调用。 */
-export function refreshProbe(): void {
-  probe.set(readProbe());
+/**
+ * 从 desk-engine.app 的权限快照刷新探针（异步，只用 process.run）。
+ * 权限归 dev.fde2e.engine，本应用自己的 TCC 探针只作兜底。
+ */
+export async function refreshProbe(): Promise<void> {
+  try {
+    const file = os.homedir() + "/.local/state/fde2e-desk" + ENGINE_PERMISSIONS_FILE;
+    const output = await process.run("/bin/cat", [file]);
+    const parsed = parseEngineProbe(String(output.stdout ?? ""));
+    if (parsed !== null) {
+      cachedEngineProbe = parsed;
+      probe.set(parsed);
+      return;
+    }
+  } catch { /* fall back to local probe */ }
+  probe.set({
+    accessibility: Permissions.accessibility(),
+    screenRecording: Permissions.screenRecording(),
+    inputMonitoring: Permissions.inputMonitoring(),
+  });
 }
 
 const CODEC_POLICY_FILE = "/codecs.json";
@@ -154,6 +199,12 @@ export function openPane(id: string): void {
   Permissions.openSettings(id);
 }
 
+/** desk-engine.app 所在路径（授权列表里显示的是 desk-engine，不是 fde2e desk）。 */
+export function engineBundlePath(): string {
+  // 安装位置固定为 /Applications（install-engine-app.sh 的默认落点）。
+  return "/Applications/desk-engine.app";
+}
+
 /**
  * 请求某项授权：先让系统弹出授权对话框（并把本应用登记进隐私列表），
  * 再深链到对应面板，最后记下「已提交」让流程继续。
@@ -162,15 +213,11 @@ export function openPane(id: string): void {
  * 用户在里面找不到本应用，也就无从勾选——这是先前的真实故障。
  */
 export function requestPermission(id: string): void {
-  try {
-    if (id === "accessibility") {
-      Permissions.requestAccessibility();
-    } else if (id === "screen_recording") {
-      Permissions.requestScreenRecording();
-    }
-  } catch (error) {
-    console.log("[onboarding] 系统授权请求失败：" + String(error));
-  }
+  // 让 desk-engine.app 主动请求（系统才会把 dev.fde2e.engine 列进隐私面板）；
+  // 本应用自己的 TCC 请求没有意义，权限不归它。
+  const kind = id === "accessibility" ? "accessibility" : "screen";
+  void process.run("/usr/bin/open", ["-g", "-n", "-a", engineBundlePath() || "/Applications/desk-engine.app", "--args", "--request-permission", kind])
+    .catch((error) => { console.log("[onboarding] 系统授权请求失败：" + String(error)); });
   openPane(id);
   markSubmitted(id);
   coachStep.set(id);
@@ -212,13 +259,22 @@ export async function recheckAfterRestart(): Promise<void> {
 export async function resetPermissions(): Promise<void> {
   let ok = false;
   try {
-    ok = Permissions.resetPermissions();
+    // 权限记在 dev.fde2e.engine 名下：只重置它，不动本应用的记录。
+    const output = await process.run("/bin/sh", ["-c", [
+      "ok=0",
+      "for svc in ScreenCapture Accessibility ListenEvent; do",
+      "  /usr/bin/tccutil reset $svc dev.fde2e.engine >/dev/null 2>&1 || ok=1",
+      "done",
+      "pkill -f 'desk-engine.app/Contents/MacOS/desk-engine' >/dev/null 2>&1 || true",
+      "exit $ok",
+    ].join("\n")]);
+    ok = String(output.stdout ?? "") !== "1";
   } catch (error) {
     console.log("[onboarding] 重置授权记录失败：" + String(error));
   }
   submitted.set([]);
   await persistState();
-  probe.set(readProbe());
+  await refreshProbe();
   console.log(
     "[onboarding] 重置授权记录：" + (ok ? "完成" : "部分失败，请在系统设置里确认列表已清空"),
   );
@@ -231,7 +287,7 @@ export async function resetPermissions(): Promise<void> {
  * 没有出现时这就是最直观的补救路径。
  */
 export async function revealApp(): Promise<void> {
-  const bundle = Permissions.appBundlePath();
+  const bundle = engineBundlePath();
   if (bundle === "") return;
   try {
     await process.run("/usr/bin/open", ["-R", bundle]);
@@ -245,20 +301,14 @@ function startProbePolling(): void {
   const scope = globalThis as unknown as { setInterval?: (callback: () => void, ms: number) => unknown };
   if (typeof scope.setInterval !== "function") return;
   scope.setInterval(() => {
-    const snapshot = readProbe();
-    const current = probe();
-    if (
-      snapshot.accessibility !== current.accessibility ||
-      snapshot.screenRecording !== current.screenRecording ||
-      snapshot.inputMonitoring !== current.inputMonitoring
-    ) {
-      probe.set(snapshot);
+    void refreshProbe().then(() => {
+      const current = probe();
       const step = coachStep();
       if (step !== null) {
-        const done = step === "accessibility" ? snapshot.accessibility : snapshot.screenRecording;
+        const done = step === "accessibility" ? current.accessibility : current.screenRecording;
         if (done) coachStep.set(null);
       }
-    }
+    });
   }, 1500);
 }
 
@@ -458,6 +508,7 @@ export async function restartApp(): Promise<void> {
 
 /** 启动时恢复上次的"已提交"集合，并读取设备注册信息。 */
 export async function bootstrap(): Promise<void> {
+  await refreshProbe();
   const snapshot = readProbe();
   // 自检旁证：日志系统不落盘时，用文件记录"JS 跑到这了 + 探针真值"
   try {

@@ -1,48 +1,69 @@
-import { spawn } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { BRAND } from '@fde2e/desk-shared';
 import { loadConfig } from './config.js';
 import { isMac } from './paths.js';
 import { packageVersion } from './version.js';
-import { resolveScreenRelayCli, runScreenRelay, screenRelayStatus } from './screen-relay.js';
+import { engineControlStatus, engineLogPath, engineTokenPath, ensureEngineAppRunning, normalizePermissions, readEnginePermissions, requestEnginePermission, resetEnginePermissions, resolveEngineApp, resolveEngineBinary } from './engine-control.js';
 import type { Logger } from './log.js';
 
 const PANES = {
-  screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
-  accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  screen: 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture',
+  accessibility: 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility',
 };
 
 function openPane(kind: keyof typeof PANES): void {
   if (!isMac) return;
-  spawn('open', [PANES[kind]], { detached: true, stdio: 'ignore' }).unref();
+  spawnSync('open', [PANES[kind]], { stdio: 'ignore' });
 }
 
 export async function runDoctor(options: { json: boolean; open: boolean; port: number }, log: Logger): Promise<number> {
   const report: Record<string, unknown> = { version: packageVersion(), platform: process.platform };
   let ok = true;
 
-  try {
-    report.screenRelayCli = resolveScreenRelayCli();
-  } catch (error) {
-    report.screenRelayCli = null;
-    report.screenRelayError = (error as Error).message;
-    ok = false;
-  }
-
-  if (report.screenRelayCli) {
-    const doctor = await runScreenRelay(['doctor'], { timeoutMs: 60_000 });
-    const text = (doctor.stdout + doctor.stderr).trim();
-    report.screenRelayDoctor = text;
-    const permissionsFailed = /permissions:\s*fail|permission is missing/i.test(text);
-    const engineMissing = /relay-engine not found|backend.*not built/i.test(text);
-    if (permissionsFailed) {
+  const app = resolveEngineApp();
+  report.engineApp = app;
+  if (isMac) {
+    if (!app) {
+      report.engineAppError = '未找到 desk-engine.app（装到 /Applications 或 ~/Applications，或用 DESK_ENGINE_APP 指定）';
       ok = false;
-      if (options.open) { openPane('screen'); openPane('accessibility'); }
+    } else {
+      const running = await ensureEngineAppRunning();
+      report.engineAppRunning = running;
+      if (!running) {
+        report.engineAppError = 'desk-engine.app 无法响应控制口';
+        ok = false;
+      }
     }
-    if (engineMissing) ok = false;
+    const status = await engineControlStatus();
+    report.engine = status ? {
+      state: status.state, port: status.port, ready: status.ready,
+      engineVersion: status.engineVersion, error: status.error,
+    } : null;
+    const permissions = readEnginePermissions() ?? (status && status.permissions ? normalizePermissions(status.permissions) : null);
+    report.permissions = permissions;
+    if (permissions) {
+      if (!permissions.screenRecording || !permissions.accessibility) {
+        ok = false;
+        if (options.open) {
+          // 先让 bundle 主动请求，系统才会把 dev.fde2e.engine 列进隐私面板。
+          for (const kind of [...(!permissions.screenRecording ? ['screen' as const] : []), ...(!permissions.accessibility ? ['accessibility' as const] : [])]) {
+            await requestEnginePermission(kind);
+          }
+          openPane(!permissions.screenRecording ? 'screen' : 'accessibility');
+        }
+      }
+    } else {
+      report.permissionsError = 'desk-engine.app 尚未上报权限快照（启动后重试）';
+      ok = false;
+    }
+  } else {
+    const binary = resolveEngineBinary();
+    report.engine = binary ? { binary } : null;
+    if (!binary) {
+      report.engineError = '未找到 relay-engine 内核（DESK_ENGINE_BIN 或发布包内置）';
+      ok = false;
+    }
   }
-
-  const status = await screenRelayStatus();
-  report.session = status ? { state: status.state, port: status.port, url: status.url } : null;
 
   const config = loadConfig();
   report.enrolled = Boolean(config);
@@ -67,26 +88,26 @@ export async function runDoctor(options: { json: boolean; open: boolean; port: n
     console.log(`  ${BRAND} doctor`);
     console.log('');
     line('version', report.version);
-    line('screen-relay', report.screenRelayCli ?? '未找到');
-    line('session', status ? `${status.state} :${status.port}` : '未启动');
+    if (isMac) line('desk-engine.app', report.engineApp ?? '未找到');
+    else line('relay-engine', report.engine ? (report.engine as { binary?: string }).binary ?? '未找到' : '未找到');
+    const perms = report.permissions as ReturnType<typeof normalizePermissions> | null | undefined;
+    if (perms) {
+      line('屏幕录制', perms.screenRecording ? '已授权' : '未授权');
+      line('辅助功能', perms.accessibility ? '已授权' : '未授权');
+    }
     line('enrolled', config ? `${config.name} (${config.slug})` : '否');
     if (config) line('relay', config.serverUrl);
     line('relay reachable', report.relayReachable ?? '未知');
     console.log('');
-    if (typeof report.screenRelayDoctor === 'string') {
-      console.log('  screen-relay doctor:');
-      for (const textLine of report.screenRelayDoctor.split('\n')) console.log(`    ${textLine}`);
-      console.log('');
-    }
     if (!ok) {
       console.log('  需要处理:');
-      if (typeof report.screenRelayDoctor === 'string' && /permission is missing/i.test(report.screenRelayDoctor)) {
-        console.log('    macOS 权限未授予。请到「系统设置 > 隐私与安全性」打开:');
-        console.log('      · 屏幕与系统音频录制');
-        console.log('      · 辅助功能');
-        console.log('    勾选「启动本命令的终端 App」（Terminal / iTerm / DeepSeek Harness 等），');
-        console.log('    然后完全退出并重新打开该 App，再运行 desk up / desk lan。');
-        if (isMac) console.log('    （加 --open 可直接打开对应设置面板）');
+      if (isMac && report.engineAppError) console.log('    ' + report.engineAppError);
+      if (perms && (!perms.screenRecording || !perms.accessibility)) {
+        console.log('    macOS 权限未授予。权限归 desk-engine.app（dev.fde2e.engine）所有，请到「系统设置 > 隐私与安全性」打开:');
+        if (!perms.screenRecording) console.log('      · 屏幕录制：勾选 desk-engine');
+        if (!perms.accessibility) console.log('      · 辅助功能：勾选 desk-engine');
+        console.log('    勾选后重启 desk-engine.app（desk down && desk up 或重启服务）即可生效。');
+        if (isMac) console.log('    （加 --open 可直接请求权限并打开对应设置面板）');
       }
       if (!config) console.log('    先注册设备: desk enroll <serverUrl> --code <CODE>');
       console.log('');

@@ -88,10 +88,22 @@ for (const target of nativeTargets) {
   }
 }
 
+// 自研引擎内核：宿主平台本地编译（跨平台二进制由各平台 CI job 产出）。
+// 设 DESK_SKIP_ENGINE=1 可跳过（测试/无工具链场景；agent 会明确报未找到内核）。
+{
+  const engineBuild = await import('./build-engine.mjs');
+  if (engineBuild.engineBuildable()) {
+    engineBuild.buildEngineBinary({ outDir: join(out, 'bin', `${process.platform}-${process.arch}`) });
+    console.log(`relay-engine ${pkgVersion} 已打入 bin/${process.platform}-${process.arch}`);
+  } else {
+    console.warn(`警告: 当前环境无法构建 relay-engine 内核（缺 pkg-config 依赖或 DESK_SKIP_ENGINE=1）；本平台发布包不含内核`);
+  }
+}
+
 const pkg = {
   name: '@fde2e/desk',
   version,
-  description: 'Register NATed devices with your own relay and control them from a browser (screen-relay based).',
+  description: 'Register NATed devices with your own relay and control them from a browser (self-hosted desk engine).',
   license: 'MIT',
   author: 'jixoai',
   repository: { type: 'git', url: 'git+https://github.com/jixoai/desk.git' },
@@ -102,7 +114,7 @@ const pkg = {
   bin: { desk: './dist/desk.js', 'desk-relay': './dist/desk-relay.js' },
   files: ['dist', 'bin', 'README.md', 'LICENSE'],
   dependencies: { ws: '^8.18.3' },
-  keywords: ['remote-desktop', 'screen-relay', 'self-hosted', 'reverse-tunnel', 'webrtc', 'remote-control', 'cli'],
+  keywords: ['remote-desktop', 'self-hosted', 'reverse-tunnel', 'webrtc', 'remote-control', 'cli'],
   publishConfig: { access: 'public' },
 };
 writeFileSync(join(out, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
@@ -113,4 +125,4 @@ for (const file of ['README.md', 'LICENSE']) {
 }
 for (const file of ['desk.js', 'desk-relay.js']) chmodSync(join(dist, file), 0o755);
 
-console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${nativeTargets.length * 2} 个平台二进制：desk-rtc/desk-cu，依赖仅 ws）`);
+console.log(`release/ 已生成：@fde2e/desk@${version}（2 个 CLI、${nativeTargets.length * 2} 个平台二进制 desk-rtc/desk-cu、宿主平台 relay-engine 内核，依赖仅 ws）`);
